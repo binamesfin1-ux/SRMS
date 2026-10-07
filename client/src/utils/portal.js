@@ -1,4 +1,5 @@
 import { useAuth } from '../context/AuthContext';
+import { useWorkspaceScope } from '../context/WorkspaceScope';
 import { P, sessionPermissions } from '../auth/permissions';
 
 // The three staff workspaces share most of their pages (Students, Class List,
