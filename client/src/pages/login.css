@@ -1,0 +1,25 @@
+.login-wrap {
+  min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.login-card { width: 100%; max-width: 400px; padding: 36px; }
+.lb { display: block; font-size: 13px; color: var(--text-muted); margin-bottom: 6px; font-weight: 500; }
+.login-foot { margin-top: 18px; text-align: center; }
+
+.login-title {
+  font-size: 30px; font-family: 'Outfit'; font-weight: 700; text-align: center;
+  background: linear-gradient(135deg, #6366f1, #8b5cf6, #10b981);
+  -webkit-background-clip: text; -webkit-text-fill-color: transparent; margin-bottom: 6px;
+}
+
+/* Explains what to type, and why the school box is or is not needed. */
+.login-hint { font-size: 12px; color: var(--text-muted); margin-top: 6px; line-height: 1.5; }
+
+.login-links {
+  display: flex; flex-direction: column; gap: 8px; align-items: center;
+  font-size: 13px; margin-bottom: 12px;
+}
+
+.login-back { display: inline-block; font-size: 12px; color: var(--text-muted); margin-top: 10px; }
+.login-back:hover { color: var(--text); }
+
+.login-card input::placeholder { color: var(--text-muted); opacity: 0.75; }

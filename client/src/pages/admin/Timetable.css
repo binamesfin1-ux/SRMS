@@ -1,0 +1,110 @@
+.tt-grid {
+  display: grid;
+  grid-template-columns: 64px repeat(5, 1fr);
+  gap: 8px;
+  overflow-x: auto;
+  min-width: 760px;
+}
+.tt-grid.tt-weekend {
+  grid-template-columns: 64px repeat(5, 1fr);
+}
+.tt-corner,
+.tt-period-label,
+.tt-day-head,
+.tt-cell {
+  border-radius: 10px;
+  padding: 8px;
+}
+.tt-corner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--text-muted, #94a3b8);
+}
+.tt-day-head {
+  text-align: center;
+  font-weight: 700;
+  font-size: 12px;
+  color: var(--text, #e2e8f0);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.tt-period-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted, #94a3b8);
+  background: rgba(255, 255, 255, 0.03);
+}
+.tt-cell {
+  min-height: 56px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px dashed rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.tt-cell.addable {
+  cursor: pointer;
+}
+.tt-cell.addable:hover {
+  border-color: var(--accent, #6366f1);
+  background: rgba(99, 102, 241, 0.08);
+}
+.tt-card {
+  padding: 8px 10px;
+  border-radius: 8px;
+  color: #fff;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+  animation: fadeIn 0.25s ease;
+}
+.tt-card .tt-subject {
+  font-weight: 700;
+  line-height: 1.2;
+}
+.tt-card .tt-meta {
+  font-size: 10px;
+  opacity: 0.9;
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+}
+.tt-card .tt-del {
+  align-self: flex-end;
+  background: rgba(0, 0, 0, 0.25);
+  border: none;
+  color: #fff;
+  font-size: 11px;
+  border-radius: 6px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.tt-card .tt-del:hover {
+  background: rgba(0, 0, 0, 0.4);
+}
+.tt-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+.tt-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted, #94a3b8);
+}
+.tt-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 4px;
+}

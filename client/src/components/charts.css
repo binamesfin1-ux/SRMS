@@ -1,0 +1,86 @@
+/* ==========================================================================
+   Analytics chart primitives.
+
+   Sized in rem / % rather than px where possible so the charts sit correctly
+   inside the glass panels in both themes. Colors come from the design tokens in
+   index.css, so nothing here needs a light-theme override.
+   ========================================================================== */
+
+/* ---------- Donut ---------- */
+.viz-donut-wrap { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; }
+.viz-donut { flex: 0 0 auto; }
+.viz-donut-value { fill: var(--text-main); font-family: 'Outfit'; font-size: 26px; font-weight: 700; }
+.viz-donut-label { fill: var(--text-muted); font-size: 10px; }
+.viz-donut-empty { fill: var(--text-faint); font-size: 12px; }
+.viz-legend { list-style: none; display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 170px; }
+.viz-legend li { display: flex; align-items: center; gap: 9px; font-size: 13px; }
+.viz-swatch { width: 11px; height: 11px; border-radius: 3px; flex: 0 0 11px; }
+.viz-legend-label { color: var(--text-muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viz-legend-value { font-family: 'Outfit'; font-weight: 700; }
+.viz-legend-pct { color: var(--text-faint); font-size: 12px; min-width: 44px; text-align: right; }
+
+/* ---------- Chart frame ---------- */
+/* preserveAspectRatio="none" stretches the viewBox to fill the box, so the SVG
+   must be allowed to take the full width of its column. */
+.viz-chart-scroll { width: 100%; overflow-x: auto; }
+.viz-bars, .viz-scatter, .viz-diverge { display: block; width: 100%; }
+.viz-axis { fill: var(--text-faint); font-size: 5px; }
+.viz-axis-sub { fill: var(--text-muted); font-size: 4.4px; }
+.viz-axis-title { fill: var(--text-muted); font-size: 5px; font-weight: 600; }
+.viz-bar-value { fill: var(--text-muted); font-size: 4.2px; font-weight: 600; }
+.viz-group { transition: opacity .15s ease; }
+.viz-clickable { cursor: pointer; }
+.viz-clickable:hover { opacity: .82; }
+
+/* ---------- Horizontal bars ---------- */
+.viz-hbars { display: flex; flex-direction: column; gap: 12px; }
+.viz-hbar-row { padding: 2px 0; border-radius: 8px; }
+.viz-hbar-head { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+.viz-hbar-label { font-size: 13px; font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viz-hbar-value { font-family: 'Outfit'; font-size: 14px; min-width: 34px; text-align: right; }
+.viz-hbar-track { height: 8px; border-radius: 8px; background: var(--card-border); overflow: hidden; }
+.viz-hbar-fill { display: block; height: 100%; border-radius: 8px; transition: width .4s ease; }
+.viz-hbar-sub { color: var(--text-faint); font-size: 11px; margin-top: 4px; }
+
+/* ---------- Stacked proportion bar ---------- */
+.viz-stack { display: flex; width: 100%; border-radius: 8px; overflow: hidden; background: var(--card-border); }
+.viz-stack span { display: block; height: 100%; transition: width .4s ease; }
+.viz-stack-empty { color: var(--text-faint); font-size: 11px; }
+
+/* ---------- Insight cards ---------- */
+.viz-insight { border: 1px solid var(--card-border); border-left-width: 3px; border-radius: 12px; padding: 14px 16px; background: var(--surface-hover); }
+.viz-insight + .viz-insight { margin-top: 10px; }
+.viz-insight.sev-critical { border-left-color: var(--danger); }
+.viz-insight.sev-warning { border-left-color: var(--amber); }
+.viz-insight.sev-info { border-left-color: var(--primary); }
+.viz-insight-title { font-weight: 600; font-size: 14px; margin-bottom: 5px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.viz-insight-detail { font-size: 13px; color: var(--text-muted); }
+.viz-insight-rec { font-size: 13px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--divider); }
+.viz-insight-rec strong { color: var(--accent); }
+.viz-insight-cat { font-size: 11px; color: var(--text-faint); text-transform: uppercase; letter-spacing: .5px; }
+
+/* ---------- Section scaffold ---------- */
+/* Each category in the report is a titled block so a reader can scan down the
+   page and know which question a given chart answers. */
+.viz-section { margin-bottom: 20px; }
+.viz-section-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.viz-section-title { font-family: 'Outfit'; font-size: 17px; font-weight: 700; }
+.viz-section-note { color: var(--text-faint); font-size: 12px; }
+.viz-card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.viz-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+.viz-panel { padding: 18px; border-radius: 14px; border: 1px solid var(--card-border); background: var(--surface-hover); }
+.viz-panel-title { font-size: 13px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: .5px; margin-bottom: 14px; }
+
+.viz-avatar { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; flex: 0 0 30px; display: inline-flex; align-items: center; justify-content: center; background: linear-gradient(135deg, var(--primary), var(--secondary)); font-size: 11px; font-weight: 700; color: #fff; }
+.viz-person { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--divider); }
+.viz-person:first-child { border-top: none; }
+.viz-person-main { flex: 1; min-width: 0; }
+.viz-person-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viz-person-meta { color: var(--text-faint); font-size: 11px; }
+.viz-person-score { font-family: 'Outfit'; font-weight: 700; font-size: 15px; text-align: right; }
+.viz-rank { width: 20px; color: var(--text-faint); font-family: 'Outfit'; font-weight: 700; font-size: 12px; flex: 0 0 20px; }
+
+@media (max-width: 640px) {
+  .viz-donut-wrap { justify-content: center; }
+  .viz-legend { min-width: 100%; }
+}

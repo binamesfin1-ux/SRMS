@@ -1,0 +1,201 @@
+import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../../context/AuthContext';
+import api from '../../api';
+import '../pages.css';
+
+// Each role lands in a different workspace, so the director needs to know what
+// the account will actually be able to reach.
+const ROLE_HINTS = {
+  admin: 'Full oversight of the school, billing, settings and both staff workspaces.',
+  academics: 'Runs the Academics workspace: curriculum, grade scales, exams and mark oversight.',
+  registrar: 'Runs the Registrar workspace: admissions queue, enrollments and payment settings.',
+  cafeteria_manager: 'Runs the Cafeteria workspace: meal station, weekly menu and serving roster.',
+  homeroom_teacher: 'Class teacher for one grade/section, with marks entry for that class.',
+  subject_teacher: 'Teaches assigned subjects and enters their marks.'
+};
+
+export default function AdminTeacherAdd() {
+  const { session } = useAuth();
+  const navigate = useNavigate();
+  const [form, setForm] = useState({
+    username: '', fullName: '', password: '', role: 'subject_teacher',
+    hsEnabled: true, homeroomGrade: '', homeroomSection: '', selectedSubjects: []
+  });
+  const [subjects, setSubjects] = useState([]);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (form.role === 'subject_teacher' || form.role === 'homeroom_teacher') {
+      api.get('/admin/subjects')
+        .then((res) => setSubjects(res.data.subjects || []))
+        .catch(() => {});
+    }
+  }, [form.role]);
+
+  if (session?.role !== 'admin') {
+    return (
+      <div className="page fade-in">
+        <div className="empty" style={{ paddingTop: 80 }}>
+          <div style={{ fontSize: 48, marginBottom: 16 }}>🔒</div>
+          <div style={{ fontSize: 18, fontWeight: 600, marginBottom: 8 }}>Directors Only</div>
+          <div className="text-muted">You do not have permission to add staff.</div>
+        </div>
+      </div>
+    );
+  }
+
+  const handleChange = (e) => {
+    const { name, value } = e.target;
+    setForm((prev) => ({ ...prev, [name]: value }));
+  };
+
+  const toggleSubject = (subjectId) => {
+    setForm((prev) => {
+      const exists = prev.selectedSubjects.includes(subjectId);
+      return {
+        ...prev,
+        selectedSubjects: exists
+          ? prev.selectedSubjects.filter((s) => s !== subjectId)
+          : [...prev.selectedSubjects, subjectId]
+      };
+    });
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      const payload = {
+        username: form.username,
+        fullName: form.fullName,
+        password: form.password,
+        role: form.role,
+        assignments: []
+      };
+      if (form.role === 'homeroom_teacher') {
+        payload.homeroomGrade = Number(form.homeroomGrade);
+        payload.homeroomSection = form.homeroomSection;
+      }
+      // A teacher may be assigned a homeroom class AND subjects at once,
+      // regardless of their primary role.
+      if (form.hsEnabled && form.homeroomGrade && form.homeroomSection) {
+        payload.assignments.push({
+          assignmentType: 'homeroom',
+          gradeLevel: Number(form.homeroomGrade),
+          section: form.homeroomSection
+        });
+      }
+      form.selectedSubjects.forEach((sid) => {
+        payload.assignments.push({ assignmentType: 'subject', subjectId: sid });
+      });
+      await api.post('/admin/teachers', payload);
+      navigate('/admin/teachers');
+    } catch (err) {
+      setError(err.response?.data?.error || 'Failed to add teacher.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="page fade-in">
+      <div className="page-head">
+        <h2 className="page-title" style={{ marginBottom: 0 }}>Add Teacher</h2>
+      </div>
+
+      <div className="glass panel" style={{ maxWidth: 560 }}>
+        <form onSubmit={handleSubmit} className="flex flex-col gap-3">
+          <div>
+            <label style={{ fontSize: 13, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>Username</label>
+            <input name="username" value={form.username} onChange={handleChange} required />
+          </div>
+          <div>
+            <label style={{ fontSize: 13, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>Full Name</label>
+            <input name="fullName" value={form.fullName} onChange={handleChange} required />
+          </div>
+          <div>
+            <label style={{ fontSize: 13, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>Password</label>
+            <input name="password" type="password" value={form.password} onChange={handleChange} required />
+          </div>
+          <div>
+            <label style={{ fontSize: 13, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>Primary Role</label>
+            <select name="role" value={form.role} onChange={handleChange}>
+              <option value="admin">Director</option>
+              <option value="academics">Academics Coordinator</option>
+              <option value="registrar">Registrar</option>
+              <option value="cafeteria_manager">Cafeteria Manager</option>
+              <option value="homeroom_teacher">Homeroom Teacher</option>
+              <option value="subject_teacher">Subject Teacher</option>
+            </select>
+            <div className="text-muted" style={{ fontSize: 12, marginTop: 6 }}>
+              {ROLE_HINTS[form.role]}
+            </div>
+          </div>
+
+          {form.role === 'subject_teacher' || form.role === 'homeroom_teacher' ? (
+            <div className="glass" style={{ padding: 14, borderRadius: 10 }}>
+              <div className="panel-title" style={{ fontSize: 14, marginBottom: 10 }}>Assignments (optional additional role)</div>
+
+              <div style={{ marginBottom: 12 }}>
+                <label className="flex items-center gap-2" style={{ fontSize: 14, marginBottom: 8, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={form.hsEnabled}
+                    onChange={() => setForm((p) => ({ ...p, hsEnabled: !p.hsEnabled }))}
+                    style={{ width: 'auto' }}
+                  />
+                  Also assign as Homeroom Teacher (grade/section)
+                </label>
+                {form.hsEnabled && (
+                  <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                    <div>
+                      <label style={{ fontSize: 13, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>Homeroom Grade</label>
+                      <select name="homeroomGrade" value={form.homeroomGrade} onChange={handleChange}>
+                        <option value="">Select</option>
+                        {[7,8,9,10,11,12].map(g => <option key={g} value={g}>Grade {g}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 13, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>Homeroom Section</label>
+                      <input name="homeroomSection" value={form.homeroomSection} onChange={handleChange} />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label style={{ fontSize: 13, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>Assign Subjects</label>
+                <div className="glass" style={{ padding: 12, borderRadius: 10, maxHeight: 200, overflowY: 'auto' }}>
+                  {subjects.length === 0 ? (
+                    <div className="text-muted" style={{ fontSize: 13 }}>No subjects available.</div>
+                  ) : (
+                    subjects.map((s) => (
+                      <label key={s._id} className="flex items-center gap-2" style={{ padding: '6px 0', cursor: 'pointer', fontSize: 14 }}>
+                        <input
+                          type="checkbox"
+                          checked={form.selectedSubjects.includes(s._id)}
+                          onChange={() => toggleSubject(s._id)}
+                          style={{ width: 'auto' }}
+                        />
+                        {s.name} <span className="text-muted" style={{ fontSize: 12 }}>({s.gradeLevel}{s.stream ? ` - ${s.stream}` : ''})</span>
+                      </label>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {error && <div className="error-text">{error}</div>}
+          <div className="flex gap-2 mt-2">
+            <button className="btn btn-primary" disabled={loading}>{loading ? 'Saving...' : 'Add Teacher'}</button>
+            <button type="button" className="btn btn-ghost" onClick={() => navigate('/admin/teachers')}>Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

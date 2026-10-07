@@ -1,0 +1,69 @@
+/* ==========================================================================
+   Shared UI primitives
+
+   Living rules only for components in ./ui. Pages keep their own classes
+   (pages.css) so importing ui.css never restyles an existing screen.
+   ========================================================================== */
+
+.ui-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--ui-modal-z, 1000);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.ui-modal {
+  width: 100%;
+  max-width: var(--ui-modal-max, 520px);
+  max-height: 86vh;
+  overflow-y: auto;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 16px;
+  box-shadow: var(--glass-shadow);
+}
+.ui-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--card-border);
+}
+.ui-modal-title { font-weight: 600; font-family: 'Outfit', sans-serif; }
+.ui-modal-close {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--card-border);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 20px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background .2s, color .2s;
+}
+.ui-modal-close:hover { background: rgba(59, 130, 246, 0.15); color: var(--text-main); }
+.ui-modal-body { padding: 18px; }
+.ui-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 18px;
+  border-top: 1px solid var(--card-border);
+}
+
+/* On phones a centered dialog eats corners and the 86vh cap leaves a slit of
+   content; a bottom sheet uses the width properly and keeps one hand free. */
+@media (max-width: 640px) {
+  .ui-modal-overlay { padding: 12px; align-items: flex-end; }
+  .ui-modal { border-radius: 16px 16px 0 0; max-height: 92vh; }
+}
