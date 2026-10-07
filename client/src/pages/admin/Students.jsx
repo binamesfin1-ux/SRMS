@@ -7,7 +7,7 @@ import Modal from '../../components/ui/Modal';
 import '../pages.css';
 
 export default function AdminStudents() {
-  const { isDirector, isRegistrar, isAcademic, base } = useRoleFlags();
+  const { isDirector, isRegistrar, isAcademic, workspaceScoped, viewAs, base } = useRoleFlags();
   const navigate = useNavigate();
   const [students, setStudents] = useState([]);
   const [loading, setLoading] = useState(true);

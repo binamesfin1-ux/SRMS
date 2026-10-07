@@ -22,10 +22,20 @@ export function usePortalBase() {
 
 export function useRoleFlags() {
   const { session } = useAuth();
+  const scope = useWorkspaceScope();
   const role = session?.role;
   const isDirector = role === 'admin' || role === 'director';
   const isAcademic = role === 'academics';
   const isRegistrar = role === 'registrar';
+
+  // A director who opens the academics or registrar workspace is there to
+  // oversee, and must see only what that role is allowed to see: no
+  // director-only actions (promote/suspend, releasing any exam's results,
+  // absence decisions the registrar cannot make) and links that stay inside
+  // the workspace. Everywhere else this is null and nothing changes.
+  const workspaceScoped = isDirector && (scope === 'academics' || scope === 'registrar');
+  const viewAs = workspaceScoped ? scope : null;
+  const scopedBase = viewAs === 'academics' ? '/academics' : viewAs === 'registrar' ? '/registrar' : null;
 
   // The server sends the caller's resolved permission list on login and on
   // GET /api/auth/me. When it is there we defer to it, so the two write-domain
@@ -45,6 +55,10 @@ export function useRoleFlags() {
     isDirector,
     isAcademic,
     isRegistrar,
+    // Set only when a director is standing inside a specialist workspace.
+    workspaceScoped,
+    // The role whose view the director is mirroring there, or null.
+    viewAs,
     // Teachers: read the pages they are shown, edit only their own marks.
     isTeacher: role === 'homeroom_teacher' || role === 'subject_teacher',
     // The director may look into both specialist workspaces but cannot change
@@ -65,6 +79,9 @@ export function useRoleFlags() {
     /** True only if the session holds every one of the given permissions. */
     canAll: (list) => (perms ? list.every((p) => perms.includes(p)) : true),
 
-    base: portalBase(session)
+    // A scoped director's links point into the workspace they are visiting,
+    // not back into /admin, so page-to-page navigation never drops them into
+    // the director's own tree mid-review.
+    base: scopedBase || portalBase(session)
   };
 }

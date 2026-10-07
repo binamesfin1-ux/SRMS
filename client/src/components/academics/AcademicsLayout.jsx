@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { NavLink, Outlet, Navigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { WorkspaceScopeProvider } from '../../context/WorkspaceScope';
 import api from '../../api';
 import Icon from '../Icon';
 import ThemeToggle from '../ThemeToggle';
@@ -99,7 +100,9 @@ const { session, setSession } = useAuth();
             </label>
           </div>
         )}
-        <Outlet />
+        <WorkspaceScopeProvider value="academics">
+          <Outlet />
+        </WorkspaceScopeProvider>
       </main>
     </div>
   );
