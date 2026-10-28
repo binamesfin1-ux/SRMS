@@ -857,9 +857,122 @@ const BehaviorEventSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 
+// ---------------------------------------------------------------------------
+// Chat moderation (student <-> student direct messages only)
+// ---------------------------------------------------------------------------
+// The review unit is a case, not a raw alert. A case groups every report or
+// automated signal about the same conversation/category while it is open, so
+// the monitor can count cases honestly instead of counting the same incident
+// once per message. Reports remain the immutable alert records and keep their
+// own source, reporter and message reference.
+const MODERATION_CATEGORIES = [
+  'bullying', 'threats', 'hate', 'unwanted_contact', 'spam',
+  'privacy', 'impersonation', 'harmful', 'other'
+];
+const MODERATION_SEVERITIES = ['low', 'medium', 'high', 'urgent'];
+const MODERATION_STATUSES = ['new', 'under_review', 'awaiting_information', 'resolved', 'dismissed'];
+const MODERATION_SOURCES = ['student_report', 'automated_rule', 'ai_assisted'];
+const CASE_REF_PATTERN = /^CM-[A-F0-9]{8}$/;
+
+const ModerationCaseSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true, index: true },
+  // Short human reference shown in the queue. The Mongo id stays internal.
+  caseRef: { type: String, required: true, match: CASE_REF_PATTERN },
+  roomId: { type: mongoose.Schema.Types.ObjectId, ref: 'Room', required: true },
+  category: { type: String, enum: MODERATION_CATEGORIES, required: true },
+  severity: { type: String, enum: MODERATION_SEVERITIES, default: 'medium' },
+  // Numeric mirror so the queue can sort urgent-first without client work.
+  severityRank: { type: Number, default: 2 },
+  status: { type: String, enum: MODERATION_STATUSES, default: 'new' },
+  // Primary source, plus every source that contributed. `sources` makes a
+  // filter for student reports keep working after an automated alert merges.
+  source: { type: String, enum: MODERATION_SOURCES, default: 'automated_rule' },
+  sources: { type: [String], default: [] },
+  participantIds: { type: [String], default: [] },
+  participantNames: { type: [String], default: [] },
+  reportedStudentIds: { type: [String], default: [] },
+  primaryMessageId: { type: mongoose.Schema.Types.ObjectId, ref: 'Message', default: null },
+  messageIds: { type: [mongoose.Schema.Types.ObjectId], default: [] },
+  reportCount: { type: Number, default: 0 },
+  occurrenceCount: { type: Number, default: 1 },
+  summary: { type: String, default: '', maxlength: 500 },
+  assignedTo: { type: String, default: '' },
+  assignedToName: { type: String, default: '' },
+  resolution: { type: String, default: '', maxlength: 2000 },
+  resolvedAt: { type: Date, default: null },
+  resolvedBy: { type: String, default: '' },
+  resolvedByName: { type: String, default: '' },
+  lastActivityAt: { type: Date, default: Date.now },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+ModerationCaseSchema.index({ schoolId: 1, caseRef: 1 }, { unique: true });
+ModerationCaseSchema.index({ schoolId: 1, status: 1, lastActivityAt: -1 });
+ModerationCaseSchema.index({ schoolId: 1, roomId: 1, category: 1, status: 1 });
+ModerationCaseSchema.index({ schoolId: 1, severityRank: -1, lastActivityAt: -1 });
+ModerationCaseSchema.index({ schoolId: 1, assignedTo: 1, lastActivityAt: -1 });
+
+// Append-only reviewer history. The case document holds current state; this
+// trail is how an investigation can reconstruct who changed what and when.
+const ModerationEventSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true, index: true },
+  caseId: { type: mongoose.Schema.Types.ObjectId, ref: 'ModerationCase', required: true, index: true },
+  actorType: { type: String, enum: ['admin', 'student', 'system', 'ai'], default: 'system' },
+  actorId: { type: String, default: '' },
+  actorName: { type: String, default: '' },
+  action: { type: String, required: true },
+  from: { type: String, default: '' },
+  to: { type: String, default: '' },
+  note: { type: String, default: '', maxlength: 4000 },
+  reason: { type: String, default: '', maxlength: 2000 },
+  metadata: { type: Object, default: {} },
+  createdAt: { type: Date, default: Date.now }
+});
+ModerationEventSchema.index({ schoolId: 1, caseId: 1, createdAt: -1 });
+ModerationEventSchema.index({ schoolId: 1, createdAt: -1 });
+
+// A proportionate, time-limited messaging restriction. It never suspends an
+// account or changes academic standing, and it always carries a reason and an
+// expiry so the student can see exactly what happened and when it ends.
+const ChatRestrictionSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true, index: true },
+  studentId: { type: String, required: true, index: true },
+  caseId: { type: mongoose.Schema.Types.ObjectId, ref: 'ModerationCase', default: null },
+  scope: { type: String, enum: ['messaging'], default: 'messaging' },
+  reason: { type: String, required: true, maxlength: 1000 },
+  startsAt: { type: Date, default: Date.now },
+  expiresAt: { type: Date, required: true },
+  createdBy: { type: String, default: '' },
+  createdByName: { type: String, default: '' },
+  revokedAt: { type: Date, default: null },
+  revokedBy: { type: String, default: '' },
+  revokedByName: { type: String, default: '' },
+  revokedReason: { type: String, default: '', maxlength: 1000 },
+  createdAt: { type: Date, default: Date.now }
+});
+ChatRestrictionSchema.index({ schoolId: 1, studentId: 1, revokedAt: 1, expiresAt: 1 });
+
+// Per-school detection thresholds. Values are school policy, not client input;
+// the reviewer UI can change them but the server owns the defaults and limits.
+const ChatModerationSettingSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true, unique: true },
+  spamWindowMinutes: { type: Number, default: 1, min: 1, max: 60 },
+  spamMessageLimit: { type: Number, default: 8, min: 3, max: 50 },
+  repeatAlertWindowHours: { type: Number, default: 24, min: 1, max: 168 },
+  rulesEnabled: { type: Boolean, default: true },
+  aiEnabled: { type: Boolean, default: true },
+  // The report taxonomy offered to students. Detection categories are fixed by
+  // the safety code; this list only controls which reasons the school exposes
+  // in the report dialog, so turning one off never disables threat detection.
+  enabledCategories: { type: [String], enum: MODERATION_CATEGORIES, default: () => [...MODERATION_CATEGORIES] },
+  updatedBy: { type: String, default: '' },
+  updatedByName: { type: String, default: '' },
+  updatedAt: { type: Date, default: Date.now }
+});
+
 const ReportSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
-  type: { type: String, enum: ['chat_flag', 'cheat_flag'], required: true },
+  type: { type: String, enum: ['chat_flag', 'cheat_flag', 'chat_report'], required: true },
   targetId: { type: String, default: '' },
   roomId: { type: mongoose.Schema.Types.ObjectId, ref: 'Room', default: null },
   msgId: { type: mongoose.Schema.Types.ObjectId, ref: 'Message', default: null },
@@ -868,8 +981,25 @@ const ReportSchema = new mongoose.Schema({
   adminViewed: { type: Boolean, default: false },
   viewedBy: { type: String, default: '' },
   viewedAt: { type: Date, default: null },
+  // Review linkage and provenance. Legacy reports simply have no caseId and are
+  // deliberately not surfaced by the student-to-student monitor.
+  caseId: { type: mongoose.Schema.Types.ObjectId, ref: 'ModerationCase', default: null },
+  source: { type: String, enum: ['student_report', 'automated_rule', 'ai_assisted', 'legacy'], default: 'legacy' },
+  category: { type: String, enum: MODERATION_CATEGORIES, default: 'other' },
+  severity: { type: String, enum: MODERATION_SEVERITIES, default: 'low' },
+  reporterType: { type: String, enum: ['student', 'system', 'ai'], default: 'system' },
+  reporterId: { type: String, default: '' },
+  reporterName: { type: String, default: '' },
+  reportedStudentId: { type: String, default: '' },
+  explanation: { type: String, default: '', maxlength: 1000 },
+  ongoing: { type: Boolean, default: false },
+  dedupeKey: { type: String, default: undefined },
   createdAt: { type: Date, default: Date.now }
 });
+ReportSchema.index({ schoolId: 1, caseId: 1, createdAt: -1 });
+ReportSchema.index({ schoolId: 1, type: 1, createdAt: -1 });
+ReportSchema.index({ schoolId: 1, roomId: 1, createdAt: -1 });
+ReportSchema.index({ dedupeKey: 1 }, { unique: true, sparse: true });
 
 const AuditLogSchema = new mongoose.Schema({
   // Nullable: platform-level events belong to no single school. School-scoped
@@ -2597,6 +2727,10 @@ module.exports = {
   StaffWarning: mongoose.model('StaffWarning', StaffWarningSchema),
   BehaviorEvent: mongoose.model('BehaviorEvent', BehaviorEventSchema),
   Report: mongoose.model('Report', ReportSchema),
+  ModerationCase: mongoose.model('ModerationCase', ModerationCaseSchema),
+  ModerationEvent: mongoose.model('ModerationEvent', ModerationEventSchema),
+  ChatRestriction: mongoose.model('ChatRestriction', ChatRestrictionSchema),
+  ChatModerationSetting: mongoose.model('ChatModerationSetting', ChatModerationSettingSchema),
   AuditLog: mongoose.model('AuditLog', AuditLogSchema),
   LearningResource: mongoose.model('LearningResource', LearningResourceSchema),
   ResourceReaction: mongoose.model('ResourceReaction', ResourceReactionSchema),

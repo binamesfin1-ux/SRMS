@@ -83,6 +83,10 @@ export const P = Object.freeze({
   NOTIFICATIONS_SEND: 'notifications.send',
   NOTIFICATIONS_CONFIG: 'notifications.config',
 
+  CHAT_MONITOR_VIEW: 'chat.monitor.view',
+  CHAT_MONITOR_MANAGE: 'chat.monitor.manage',
+  CHAT_MODERATION_CONFIG: 'chat.moderation.config',
+
   DASHBOARD_EXEC: 'dashboard.exec',
   REPORTS_VIEW: 'reports.view',
   REPORTS_EXPORT: 'reports.export',

@@ -4,7 +4,15 @@
 //                      Parent <-> School Admin
 //                      Teacher <-> Teacher
 //                      Student <-> Teacher
-//   Not allowed:        Student <-> Student
+//                      Student <-> Student (direct, monitored)
+//   Not allowed:        Parent <-> Parent
+//
+// Student <-> Student is deliberately limited to a direct two-person room. It
+// is allowed so classmates can collaborate, and the safety boundary lives in
+// services/chatModeration.js: only direct conversations with exactly two active
+// students in the same school are monitored. Student-only groups remain
+// disallowed (a staff member must be present), so opening direct messages does
+// not silently expand the monitored surface.
 //
 // Every direct-message path funnels through canMessage(). Adding a pairing later
 // is a one-line change here rather than a hunt through the chat routes.
@@ -23,6 +31,9 @@ const ALLOWED_PAIRS = new Set([
   'parent|school_admin',
   'teacher|teacher',
   'student|teacher',
+  // Direct classmate messaging. Group student-only rooms are still refused by
+  // the chat route; this pair only authorises a two-person direct room.
+  'student|student',
   // A director is a school admin and is also staff, so they may reach teachers,
   // students and families. The pairs below are the transitive consequences of
   // the four rules above.
@@ -43,7 +54,6 @@ function canMessage(fromColumn, toColumn) {
 // Human-readable reason, used for the 403 body so the UI can explain the rule
 // instead of showing a bare "forbidden".
 const DENIAL_REASONS = {
-  'student|student': 'Students cannot message each other directly. Use a teacher if you need help.',
   'parent|parent': 'Parents cannot message each other directly. Contact the school office instead.'
 };
 
@@ -83,8 +93,13 @@ function actorFromSession(session) {
 async function columnForUserType(userType, identifier, schoolId) {
   const scope = schoolId ? { schoolId } : {};
   if (userType === 'student') {
-    const s = await Student.findOne({ ...scope, studentId: identifier }).select('studentId');
-    return s ? 'student' : null;
+    const s = await Student.findOne({ ...scope, studentId: identifier })
+      .select('studentId status isSuspended');
+    // A transferred, graduated or suspended account can no longer be the other
+    // side of a new or continuing chat conversation. The live record is the
+    // source of truth; a stale room membership is not enough.
+    if (!s || s.status !== 'active' || s.isSuspended) return null;
+    return 'student';
   }
   if (userType === 'parent') {
     const p = await Parent.findOne({ ...scope, username: identifier }).select('username');
@@ -160,11 +175,22 @@ async function listContacts(schoolId, actor, query) {
   }
 
   let studentsOut = [];
-  if (canMessage(actor.column, 'student') && actor.userType === 'admin') {
-    const students = await Student.find({
+  if (canMessage(actor.column, 'student') && (actor.userType === 'admin' || actor.userType === 'student')) {
+    const base = {
       schoolId,
+      status: 'active',
+      isSuspended: { $ne: true }
+    };
+    // A student can discover classmates in their own school, but never returns
+    // their own account. The directory is intentionally minimal: name, grade,
+    // section, avatar and presence only -- no phone, email or address.
+    if (actor.userType === 'student') base.studentId = { $ne: actor.id };
+    const students = await Student.find({
+      ...base,
       ...(rx ? { $or: [{ firstName: rx }, { lastName: rx }, { studentId: rx }] } : {})
-    }).select('firstName lastName studentId grade section profileImage isOnline').limit(60);
+    })
+      .select('firstName lastName studentId grade section profileImage isOnline')
+      .limit(actor.userType === 'student' ? 30 : 60);
     studentsOut = students.map(s => ({
       userType: 'student',
       id: s.studentId,
@@ -173,7 +199,9 @@ async function listContacts(schoolId, actor, query) {
       roleLabel: 'Student',
       avatar: s.profileImage || '',
       online: !!s.isOnline,
-      subtitle: `Grade ${s.grade ?? '—'}${s.section ? ' ' + s.section : ''} · ${s.studentId}`
+      subtitle: actor.userType === 'admin'
+        ? `Grade ${s.grade ?? '—'}${s.section ? ' ' + s.section : ''} · ${s.studentId}`
+        : `Grade ${s.grade ?? '—'}${s.section ? ' ' + s.section : ''}`
     }));
   }
 
@@ -195,8 +223,9 @@ async function listContacts(schoolId, actor, query) {
     }));
   }
 
-  // Families never see each other, and students never see each other, so the
-  // student list above is admin-only and the parent list is admin-only too.
+  // Families never see each other. Students can now see active classmates in
+  // their own school; the list above is school-scoped and excludes suspended,
+  // transferred or inactive accounts. Parent lists remain admin-only.
   return [...adminsOut, ...studentsOut, ...parentsOut];
 }
 

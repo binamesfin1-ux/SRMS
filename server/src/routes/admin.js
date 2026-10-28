@@ -4636,50 +4636,6 @@ router.get('/behavior', requireAdmin, async (req, res) => {
   }
 });
 
-// ---------- Chat Monitor ----------
-router.get('/chat-monitor', requireAdmin, async (req, res) => {
-  const { token } = req.query;
-  try {
-    const report = await Report.findOne({ schoolId: req.session.school_id, secureLinkToken: token });
-    if (!report) return res.status(404).json({ error: 'Report not found or invalid link.' });
-
-    report.adminViewed = true;
-    report.viewedBy = req.session.full_name || req.session.username;
-    report.viewedAt = new Date();
-    await report.save();
-
-    await logAudit({ schoolId: req.session.school_id, actorType: 'admin', actorId: req.session.admin_id, action: 'chat_monitor_view', targetType: 'report', targetId: String(report._id) });
-
-    let message = null;
-    let student = null;
-    if (report.msgId) message = await Message.findById(report.msgId);
-    if (report.targetId) student = await Student.findOne({ schoolId: req.session.school_id, studentId: report.targetId });
-
-    res.json({ report, message, student });
-  } catch (err) {
-    console.error('[admin.js]', req.method, req.originalUrl, err);
-    res.status(500).json({ error: 'Server error' });
-  }
-});
-
-router.get('/chat-monitor/alerts', requireAdmin, async (req, res) => {
-  try {
-    const reports = await Report.find({ schoolId: req.session.school_id, type: 'chat_flag' }).sort({ createdAt: -1 }).limit(30);
-    const studentIds = reports.map(r => r.targetId);
-    const students = await Student.find({ schoolId: req.session.school_id, studentId: { $in: studentIds } });
-    const studentMap = {};
-    students.forEach(s => studentMap[s.studentId] = s);
-    const result = reports.map(r => ({
-      ...r.toObject(),
-      studentName: studentMap[r.targetId] ? `${studentMap[r.targetId].firstName} ${studentMap[r.targetId].lastName}` : r.targetId
-    }));
-    res.json({ reports: result });
-  } catch (err) {
-    console.error('[admin.js]', req.method, req.originalUrl, err);
-    res.status(500).json({ error: 'Server error' });
-  }
-});
-
 // ---------- Settings ----------
 // Director audit centre.
 //

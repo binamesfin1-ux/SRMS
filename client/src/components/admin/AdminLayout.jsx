@@ -41,7 +41,7 @@ const directorGroups = [
     label: 'Campus',
     items: [
       { to: '/admin/events', label: 'Events', icon: 'calendar' },
-      { to: '/admin/chat-monitor', label: 'Chat Monitor', icon: 'search' },
+      { to: '/admin/chat-monitor', label: 'Chat Monitor', icon: 'shield' },
       { to: '/admin/discussion-moderation', label: 'Discussion Moderation', icon: 'comment' },
       { to: '/admin/family-portal', label: 'Family Portal', icon: 'chat' },
       { to: '/admin/polls', label: 'Polls', icon: 'poll' },

@@ -123,6 +123,12 @@ const PERMISSIONS = Object.freeze({
   NOTIFICATIONS_SEND: 'notifications.send',
   NOTIFICATIONS_CONFIG: 'notifications.config',
 
+  // Student-to-student chat safety. View is deliberately separate from manage
+  // so a school can later add a read-only reviewer without granting actions.
+  CHAT_MONITOR_VIEW: 'chat.monitor.view',
+  CHAT_MONITOR_MANAGE: 'chat.monitor.manage',
+  CHAT_MODERATION_CONFIG: 'chat.moderation.config',
+
   // Oversight
   DASHBOARD_EXEC: 'dashboard.exec',
   REPORTS_VIEW: 'reports.view',
@@ -176,6 +182,10 @@ const DIRECTOR_PERMISSIONS = [
   P.TRANSPORT_VIEW, P.TRANSPORT_MANAGE,
 
   P.NOTIFICATIONS_SEND, P.NOTIFICATIONS_CONFIG,
+
+  // Student welfare and safety oversight. The monitor is limited to direct
+  // student-to-student conversations and every action is audited.
+  P.CHAT_MONITOR_VIEW, P.CHAT_MONITOR_MANAGE, P.CHAT_MODERATION_CONFIG,
 
   P.DASHBOARD_EXEC, P.REPORTS_VIEW, P.REPORTS_EXPORT, P.AUDIT_VIEW,
 
@@ -233,6 +243,11 @@ const ACADEMICS_PERMISSIONS = [
   P.TEACHERS_VIEW, P.TEACHERS_MANAGE,
   P.TRANSPORT_VIEW,
   P.EVENTS_VIEW, P.EVENTS_MANAGE,
+
+  // The academic coordinator shares responsibility for student welfare, so
+  // they can review cases and use proportionate actions. The director keeps
+  // the same capability; teachers and the registrar do not.
+  P.CHAT_MONITOR_VIEW, P.CHAT_MONITOR_MANAGE, P.CHAT_MODERATION_CONFIG,
 
   P.REPORTS_VIEW, P.REPORTS_EXPORT,
   P.SETTINGS_VIEW

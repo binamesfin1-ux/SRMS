@@ -320,6 +320,7 @@ export default function App() {
         <Route path="attendance" element={<AdminAttendance />} />
         <Route path="learning-resources" element={<AdminLearningResources />} />
         <Route path="chat" element={<StaffChat />} />
+        <Route path="chat-monitor" element={<AdminChatMonitor />} />
         <Route path="family-portal" element={<AdminFamilyPortal />} />
         <Route path="bnexus" element={<AdminBnexus />} />
         <Route path="ai-tools" element={<AdminAiTools />} />

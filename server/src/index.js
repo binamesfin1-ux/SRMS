@@ -146,6 +146,7 @@ app.use('/uploads', (req, res, next) => {
 
 const authRoutes = require('./routes/auth');
 const chatRoutes = require('./routes/chat');
+const chatModerationRoutes = require('./routes/chatModeration');
 const examRoutes = require('./routes/exams');
 const adminRoutes = require('./routes/admin');
 const timetableRoutes = require('./routes/timetable');
@@ -203,6 +204,9 @@ app.use('/api/exams', proctorRoutes);
 // conflict and publication rules stay in one place. It is mounted before the
 // generic admin router; the generic router has no timetable paths.
 app.use('/api/admin/timetable', timetableRoutes);
+// Student-to-student chat safety. Mounted before the generic admin router so
+// /api/admin/chat-monitor is owned by one narrow, auditable router.
+app.use('/api/admin/chat-monitor', chatModerationRoutes);
 app.use('/api/admin', adminRoutes);
   app.use('/api/admin/practice-quizzes', practiceQuizRoutes);
   // Cross-school exam generation (item 18). Its own mount because the whole

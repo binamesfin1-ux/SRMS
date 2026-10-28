@@ -6,13 +6,12 @@ const fs = require('fs');
 const crypto = require('crypto');
 const multer = require('multer');
 const {
-  Room, RoomParticipant, Message, Student, Admin, Parent, Notification
+  Room, RoomParticipant, Message, Student, Admin, Parent, Notification, Report,
+  ModerationCase
 } = require('../models');
 const { requireStudent, requireStudentActive, getToken, verifyToken } = require('../middleware/auth');
-const { moderateMessage } = require('../services/ai');
-const { updateBehaviorScore, issueProgressiveWarning } = require('../services/behavior');
 const communication = require('../services/communication');
-const { generateSecureToken } = require('../utils/tokens');
+const chatModeration = require('../services/chatModeration');
 const { broadcastToRoom, notifyAdmins, notifyStudents, notifyParent } = require('../ws');
 
 const ALLOWED_EXT = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.pdf', '.doc', '.docx', '.txt', '.zip', '.mp3', '.mp4', '.aac', '.ppt', '.pptx',
@@ -20,6 +19,7 @@ const ALLOWED_EXT = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.pdf', '.doc', '
   '.webm', '.ogg', '.oga', '.opus', '.wav', '.m4a', '.3gp'];
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 const MAX_VOICE_SIZE = 8 * 1024 * 1024;
+const MAX_MESSAGE_LENGTH = 4000;
 const UPLOAD_DIR = path.resolve(__dirname, '..', '..', 'uploads', 'chat');
 
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -104,10 +104,33 @@ async function roomInSchool(roomId, schoolId) {
   return Room.findOne({ _id: roomId, schoolId });
 }
 
+function cleanMessageContent(value) {
+  const text = String(value == null ? '' : value).split('\u0000').join('').trim();
+  return text.slice(0, MAX_MESSAGE_LENGTH);
+}
+
+async function chatRestrictionFor(req) {
+  if (req.session?.portal !== 'student') return null;
+  return chatModeration.activeRestriction(req.session.school_id, req.session.student_id);
+}
+
+function restrictedResponse(res, restriction) {
+  return res.status(403).json({
+    error: 'Your messaging is temporarily restricted. You can read conversations but cannot send new messages.',
+    restricted: true,
+    restriction: chatModeration.restrictionForStudent(restriction)
+  });
+}
+
 // POST /api/chat/file — secure chat file upload (§15 fix): safe whitelist, 20MB cap,
 // magic-byte MIME verification for images, random server-side filename.
 router.post('/file', requireAnyUser, requireChatAllowed, upload.single('file'), async (req, res) => {
   try {
+    const restriction = await chatRestrictionFor(req);
+    if (restriction) {
+      if (req.file?.path) fs.unlink(req.file.path, () => {});
+      return restrictedResponse(res, restriction);
+    }
     if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
     const ext = path.extname(req.file.originalname || '').toLowerCase();
     const head = fs.readFileSync(req.file.path);
@@ -126,6 +149,11 @@ router.post('/file', requireAnyUser, requireChatAllowed, upload.single('file'), 
 // message. Families in particular asked for voice rather than typing.
 router.post('/voice', requireAnyUser, requireChatAllowed, voiceUpload.single('audio'), async (req, res) => {
   try {
+    const restriction = await chatRestrictionFor(req);
+    if (restriction) {
+      if (req.file?.path) fs.unlink(req.file.path, () => {});
+      return restrictedResponse(res, restriction);
+    }
     if (!req.file) return res.status(400).json({ error: 'No audio recorded' });
     const ext = path.extname(req.file.originalname || '').toLowerCase();
     const head = fs.readFileSync(req.file.path);
@@ -241,7 +269,12 @@ router.get('/rooms', requireAnyUser, requireChatAllowed, async (req, res) => {
       });
     }
     result.sort((a, b) => (b.previewAt || 0) - (a.previewAt || 0));
-    res.json({ rooms: result, policy: communication.policyFor(user.column) });
+    const restriction = await chatRestrictionFor(req);
+    res.json({
+      rooms: result,
+      policy: communication.policyFor(user.column),
+      restriction: chatModeration.restrictionForStudent(restriction)
+    });
   } catch (err) {
     console.error('[chat.js]', req.method, req.originalUrl, err);
     res.status(500).json({ error: 'Server error' });
@@ -290,53 +323,58 @@ router.get('/poll', requireAnyUser, requireChatAllowed, async (req, res) => {
 });
 
 router.post('/message', requireAnyUser, requireChatAllowed, async (req, res) => {
-  const { roomId, content, mediaUrl, fileName, messageType, durationSeconds, replyTo } = req.body;
+  const { roomId, mediaUrl, fileName, messageType, durationSeconds, replyTo } = req.body;
+  const content = cleanMessageContent(req.body.content);
   try {
     const user = currentUser(req);
     const room = await roomInSchool(roomId, req.session.school_id);
     if (!room) return res.status(404).json({ error: 'Room not found' });
     const part = await RoomParticipant.findOne({ roomId, userType: user.userType, userIdentifier: user.id });
     if (!part) return res.status(403).json({ error: 'Not a participant' });
+
+    const restriction = await chatRestrictionFor(req);
+    if (restriction) return restrictedResponse(res, restriction);
+
+    if (mediaUrl && !/^\/uploads\/(chat|family|voice)\//.test(String(mediaUrl))) {
+      return res.status(400).json({ error: 'Attachment was not uploaded.' });
+    }
+    if (!content && !mediaUrl) {
+      return res.status(400).json({ error: 'Write a message or attach a file.' });
+    }
+    if (String(req.body.content || '').length > MAX_MESSAGE_LENGTH) {
+      return res.status(400).json({ error: `Messages are limited to ${MAX_MESSAGE_LENGTH} characters.` });
+    }
+
     const type = ['text', 'file', 'image', 'voice'].includes(messageType) ? messageType : (mediaUrl ? 'file' : 'text');
     const message = await Message.create({
       roomId, senderType: user.userType, senderIdentifier: user.id,
-      content: content || '', mediaUrl: mediaUrl || '', fileName: fileName || '',
+      content, mediaUrl: mediaUrl || '', fileName: fileName || '',
       messageType: type,
       durationSeconds: type === 'voice' ? Math.max(0, Math.min(600, parseInt(durationSeconds || 0, 10) || 0)) : 0,
       replyTo: sanitizeReplyTo(replyTo)
     });
     let isFlagged = false;
-    // Only the spoken/text words of a student are moderated; a voice note is
-    // not transcribed, so it is scored on the student having sent media.
-    if (user.userType === 'student' && content && content.trim()) {
-      const moderation = await moderateMessage(content);
-      if (moderation.flagged) {
-        isFlagged = true;
-        await Message.updateOne({ _id: message._id }, { isFlagged: true, aiClassification: moderation.classification, aiSeverity: moderation.severity });
-        await updateBehaviorScore({ schoolId: req.session.school_id, studentId: user.id, impact: -(moderation.behavioral_impact || 5), description: `Chat flagged: ${moderation.classification}`, eventType: 'chat_flag' });
-        if (moderation.severity >= 50) {
-          await issueProgressiveWarning({ schoolId: req.session.school_id, studentId: user.id, classification: moderation.classification });
-        }
-        await require('../models').Report.create({
-          schoolId: req.session.school_id, type: 'chat_flag', targetId: user.id,
-          roomId, msgId: message._id,
-          details: { classification: moderation.classification, severity: moderation.severity },
-          secureLinkToken: generateSecureToken()
-        });
-      }
+    // Safety evaluation is centralised and, crucially, checks the conversation
+    // is a direct student-to-student room before looking at any content. A
+    // teacher-student or mixed group message is never sent to the moderator.
+    if (user.userType === 'student' && content) {
+      const evaluation = await chatModeration.evaluateStudentMessage({
+        schoolId: req.session.school_id,
+        roomId,
+        message,
+        senderName: `${req.session.first_name || ''} ${req.session.last_name || ''}`.trim()
+      }).catch((err) => {
+        console.error('[chat.js] moderation evaluation', err.message);
+        return { eligible: false, flagged: false };
+      });
+      isFlagged = !!evaluation.flagged;
+      if (isFlagged) message.isFlagged = true;
     }
     const populated = await populateMessage(message);
     // Broadcast to all connected room participants in realtime (HTTP fallback is still
     // realtime when other clients are on WebSocket). `roomId` is top-level because the
     // clients filter new_message frames on data.roomId.
     broadcastToRoom(req.session.school_id, roomId, { type: 'new_message', roomId, message: populated }).catch(() => {});
-    if (isFlagged) {
-      notifyAdmins(req.session.school_id, {
-        type: 'ai_alert', msgId: message._id, roomId,
-        sender: populated.senderName || '', classification: message.aiClassification || 'Inappropriate',
-        severity: message.aiSeverity || 0, secure_link: ''
-      });
-    }
     // Notify group/channel members about a new upload (media/file), excluding sender.
     if (mediaUrl) {
       try {
@@ -499,8 +537,161 @@ router.get('/contacts', requireAnyUser, requireChatAllowed, async (req, res) => 
   }
 });
 
+// The student-facing community policy and the categories they can choose when
+// reporting a message. Labels come from the same server constants the monitor
+// uses, so the two screens cannot drift.
+router.get('/community', requireAnyUser, requireChatAllowed, async (req, res) => {
+  try {
+    const user = currentUser(req);
+    const restriction = await chatRestrictionFor(req);
+    // The school can hide reasons it does not use from the student report
+    // dialog. Threat detection remains active regardless of this list.
+    const settings = await chatModeration.settingsFor(req.session.school_id);
+    const enabled = new Set(chatModeration.enabledCategoriesFor(settings));
+    res.json({
+      policy: communication.policyFor(user.column),
+      categories: chatModeration.CATEGORIES
+        .filter((value) => enabled.has(value))
+        .map((value) => ({
+          value,
+          label: chatModeration.CATEGORY_META[value].label,
+          description: chatModeration.CATEGORY_META[value].description
+        })),
+      monitoring: {
+        scope: 'Direct student-to-student conversations only. Groups, channels and mixed-role conversations are outside this monitor.',
+        humanReview: 'Reports and automated suggestions are reviewed by authorized school staff. Automation never decides discipline.'
+      },
+      confidentiality: 'Your report is visible only to authorized reviewers. The other student is not told who reported the message.',
+      restriction: chatModeration.restrictionForStudent(restriction)
+    });
+  } catch (err) {
+    console.error('[chat.js] community', err);
+    res.status(500).json({ error: 'Could not load the community policy.' });
+  }
+});
+
+// POST /api/chat/reports — a student reports a specific message in a direct
+// classmate conversation. The client never supplies a severity, sender, school
+// or reviewer; all of those are derived from trusted room/message records.
+router.post('/reports', requireStudent, requireStudentActive, async (req, res) => {
+  try {
+    const user = currentUser(req);
+    const schoolId = req.session.school_id;
+    const roomId = String(req.body.roomId || '');
+    const msgId = String(req.body.msgId || '');
+    const category = String(req.body.category || '').trim();
+    const explanation = String(req.body.explanation || '').trim().slice(0, 1000);
+    const ongoing = req.body.ongoing === true;
+
+    if (!mongoose.Types.ObjectId.isValid(roomId) || !mongoose.Types.ObjectId.isValid(msgId)) {
+      return res.status(400).json({ error: 'Choose a message to report.' });
+    }
+    if (!chatModeration.CATEGORIES.includes(category)) {
+      return res.status(400).json({ error: 'Choose a report category.' });
+    }
+    const settings = await chatModeration.settingsFor(schoolId);
+    if (!chatModeration.enabledCategoriesFor(settings).includes(category)) {
+      return res.status(400).json({ error: 'That report category is not available at your school.' });
+    }
+
+    const conversation = await chatModeration.resolveConversation(roomId, schoolId, { requireActive: true });
+    if (!conversation.ok) return res.status(403).json({ error: conversation.reason });
+
+    const participant = await RoomParticipant.findOne({
+      roomId, userType: 'student', userIdentifier: user.id
+    });
+    if (!participant) return res.status(403).json({ error: 'You are not part of this conversation.' });
+
+    const message = await Message.findOne({ _id: msgId, roomId }).select('senderType senderIdentifier content messageType createdAt');
+    if (!message) return res.status(404).json({ error: 'Message not found in this conversation.' });
+    if (message.senderType !== 'student' || String(message.senderIdentifier) === String(user.id)) {
+      return res.status(400).json({ error: 'You can only report a message sent by the other student.' });
+    }
+    if (!conversation.ids.includes(String(message.senderIdentifier))) {
+      return res.status(400).json({ error: 'The reported message does not belong to this conversation.' });
+    }
+
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const recentCount = await Report.countDocuments({
+      schoolId, type: 'chat_report', reporterId: user.id, createdAt: { $gte: since }
+    });
+    if (recentCount >= 5) {
+      return res.status(429).json({ error: 'You have sent several reports today. Please contact the school office directly if this is urgent.' });
+    }
+    const duplicate = await Report.findOne({
+      schoolId, type: 'chat_report', reporterId: user.id, msgId: message._id, createdAt: { $gte: since }
+    });
+    if (duplicate) {
+      return res.status(409).json({ error: 'You already reported this message. The school is reviewing it.' });
+    }
+
+    const reporter = await Student.findOne({ schoolId, studentId: user.id }).select('firstName lastName').lean();
+    const reporterName = reporter ? `${reporter.firstName} ${reporter.lastName}`.trim() : 'Student';
+    const result = await chatModeration.openCase({
+      schoolId,
+      roomId,
+      category,
+      severity: chatModeration.CATEGORY_META[category].severity,
+      source: 'student_report',
+      reportedStudentId: message.senderIdentifier,
+      messageId: message._id,
+      summary: `Student report: ${chatModeration.CATEGORY_META[category].label}.`,
+      reporterId: user.id,
+      reporterName,
+      reporterType: 'student',
+      explanation,
+      ongoing,
+      details: { category, reportedMessageAt: message.createdAt }
+    });
+    if (!result.ok) return res.status(403).json({ error: result.reason || 'This conversation cannot be reported.' });
+
+    res.status(201).json({
+      status: 'ok',
+      received: true,
+      message: 'Thank you. Your report has been sent to the school safety team for confidential review.'
+    });
+  } catch (err) {
+    console.error('[chat.js] report', err);
+    res.status(500).json({ error: 'Could not submit your report.' });
+  }
+});
+
+// A student can see the status of their own reports without seeing reviewer
+// notes, the other student's case history or any internal identifiers.
+router.get('/reports/mine', requireStudent, requireStudentActive, async (req, res) => {
+  try {
+    const reports = await Report.find({
+      schoolId: req.session.school_id,
+      type: 'chat_report',
+      reporterId: req.session.student_id
+    }).sort({ createdAt: -1 }).limit(20).lean();
+    const caseIds = [...new Set(reports.map((r) => String(r.caseId)).filter((id) => mongoose.Types.ObjectId.isValid(id)))];
+    const cases = await ModerationCase.find({
+      schoolId: req.session.school_id,
+      _id: { $in: caseIds }
+    }).select('caseRef status category resolvedAt').lean();
+    const map = new Map(cases.map((c) => [String(c._id), c]));
+    res.json({
+      reports: reports.map((r) => {
+        const c = r.caseId ? map.get(String(r.caseId)) : null;
+        return {
+          category: r.category,
+          categoryLabel: chatModeration.categoryLabel(r.category),
+          createdAt: r.createdAt,
+          status: c?.status || 'new',
+          statusLabel: c ? chatModeration.statusLabel(c.status) : 'New',
+          resolvedAt: c?.resolvedAt || null
+        };
+      })
+    });
+  } catch (err) {
+    console.error('[chat.js] my reports', err);
+    res.status(500).json({ error: 'Could not load your reports.' });
+  }
+});
+
 // Kept for older clients, but it now returns only matrix-permitted people, so
-// it can no longer be used to reach a classmate.
+// it can no longer be used to reach someone outside the communication policy.
 router.get('/search-students', requireStudent, requireStudentActive, async (req, res) => {
   const { query } = req.query;
   try {
@@ -537,16 +728,26 @@ router.post('/room/create', requireAnyUser, requireChatAllowed, async (req, res)
     if (!verdict.ok) {
       return res.status(403).json({ error: verdict.reason, code: 'communication_matrix' });
     }
+    const restriction = await chatRestrictionFor(req);
+    if (restriction) return restrictedResponse(res, restriction);
 
-    // Reuse the existing direct room if there is one.
+    // Reuse an existing direct room if there is one. The previous query could
+    // match a group the target belonged to and return that group as the "direct
+    // conversation", so the room type and the exact two-person membership are
+    // checked here as well.
     const myRooms = await RoomParticipant.find({ userType: user.userType, userIdentifier: user.id }).select('roomId');
-    const schoolRoomIds = await Room.find({ _id: { $in: myRooms.map(r => r.roomId) }, schoolId: req.session.school_id }).distinct('_id');
+    const myRoomIds = myRooms.map((r) => r.roomId);
+    const directRoomIds = await Room.find({
+      _id: { $in: myRoomIds },
+      schoolId: req.session.school_id,
+      type: 'direct'
+    }).distinct('_id');
     const existing = await RoomParticipant.findOne({
-      roomId: { $in: schoolRoomIds },
+      roomId: { $in: directRoomIds },
       userType: target.userType,
       userIdentifier: String(target.id)
     });
-    if (existing) {
+    if (existing && await RoomParticipant.countDocuments({ roomId: existing.roomId }) === 2) {
       return res.json({ roomId: existing.roomId, existing: true });
     }
 
@@ -636,8 +837,9 @@ router.get('/room/:id/info', requireAnyUser, requireChatAllowed, async (req, res
 });
 
 // ---------- Actions: edit/delete/clear ----------
-router.post('/actions', requireAnyUser, async (req, res) => {
-  const { action, msgId, roomId, content } = req.body;
+router.post('/actions', requireAnyUser, requireChatAllowed, async (req, res) => {
+  const { action, msgId, roomId } = req.body;
+  const content = cleanMessageContent(req.body.content);
   const user = currentUser(req);
   try {
     if (action === 'edit') {
@@ -649,9 +851,23 @@ router.post('/actions', requireAnyUser, async (req, res) => {
       if (!(await roomInSchool(msg.roomId, req.session.school_id))) {
         return res.status(404).json({ error: 'Not found' });
       }
+      const restriction = await chatRestrictionFor(req);
+      if (restriction) return restrictedResponse(res, restriction);
+      if (!content) return res.status(400).json({ error: 'A message cannot be empty.' });
+      if (String(req.body.content || '').length > MAX_MESSAGE_LENGTH) {
+        return res.status(400).json({ error: `Messages are limited to ${MAX_MESSAGE_LENGTH} characters.` });
+      }
       msg.content = content;
       msg.isEdited = true;
       await msg.save();
+      if (user.userType === 'student') {
+        await chatModeration.evaluateStudentMessage({
+          schoolId: req.session.school_id,
+          roomId: msg.roomId,
+          message: msg,
+          senderName: `${req.session.first_name || ''} ${req.session.last_name || ''}`.trim()
+        }).catch((err) => console.error('[chat.js] edit moderation', err.message));
+      }
       const editedMsg = await populateMessage(msg);
       broadcastToRoom(req.session.school_id, msg.roomId, { type: 'message_edited', msgId: msg._id, content: msg.content, message: editedMsg }).catch(() => {});
       return res.json({ message: editedMsg });
@@ -694,10 +910,17 @@ router.post('/actions', requireAnyUser, async (req, res) => {
 });
 
 // ---------- Group / Channel actions ----------
-router.post('/group', requireStudent, async (req, res) => {
+router.post('/group', requireStudent, requireStudentActive, async (req, res) => {
   const { action } = req.body;
   const { school_id } = req.session;
   try {
+    // A messaging restriction stops new messages and new memberships, but it
+    // must not trap a student in a group: reading, searching and leaving stay
+    // available.
+    const restriction = await chatRestrictionFor(req);
+    if (restriction && ['create', 'join', 'add_members', 'remove_member'].includes(action)) {
+      return restrictedResponse(res, restriction);
+    }
     if (action === 'create') {
       const { name, description, type, avatar, isPublic, memberIds, staffIds } = req.body;
       const studentIds = Array.isArray(memberIds) ? memberIds : [];
@@ -710,13 +933,14 @@ router.post('/group', requireStudent, async (req, res) => {
       const validStudents = studentIds.length
         ? (await Student.find({ schoolId: school_id, studentId: { $in: studentIds } }).select('studentId')).map(s => String(s.studentId))
         : [];
-      // A student-led group would be Student <-> Student, which the matrix does
-      // not allow. A student group must therefore be run with a member of staff
-      // in it, so a teacher is always part of the conversation. The staff member
-      // must be a real in-school account -- a bogus id cannot satisfy the rule.
+      // Direct classmate messages are allowed, but a student-only group is
+      // still outside the monitored surface: only two-person direct rooms are
+      // reviewed. Keeping a staff member in every student group means opening
+      // direct chat did not silently create an unmonitored student space. The
+      // staff member must be a real in-school account.
       if (validStudents.length > 0 && validStaff.length === 0) {
         return res.status(403).json({
-          error: 'Students cannot form groups among themselves. Add a teacher to the group first.',
+          error: 'Student groups need a teacher in the group. Direct messages between two students are available separately.',
           code: 'communication_matrix'
         });
       }

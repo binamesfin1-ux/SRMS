@@ -36,6 +36,18 @@ const EMOJIS = [
 const POLICY_LABELS = { teacher: 'teachers', school_admin: 'the school office', student: 'students', parent: 'parents' };
 const labelForPolicy = (col) => POLICY_LABELS[col] || String(col || '').replace('_', ' ');
 
+const FALLBACK_REPORT_CATEGORIES = [
+  { value: 'bullying', label: 'Bullying or harassment' },
+  { value: 'threats', label: 'Threats or safety risk' },
+  { value: 'hate', label: 'Hate or discrimination' },
+  { value: 'unwanted_contact', label: 'Unwanted contact' },
+  { value: 'spam', label: 'Spam or flooding' },
+  { value: 'privacy', label: 'Privacy or personal information' },
+  { value: 'impersonation', label: 'Impersonation' },
+  { value: 'harmful', label: 'Other harmful content' },
+  { value: 'other', label: 'Other concern' }
+];
+
 function initials(name) {
   return (name || '?').split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
 }
@@ -144,6 +156,16 @@ function ConnectContent({ portal = 'student' }) {
   const [uploading, setUploading] = useState(false);
   const [sendFailed, setSendFailed] = useState(false);
   const [policy, setPolicy] = useState(null);
+  const [roomsError, setRoomsError] = useState('');
+  const [restriction, setRestriction] = useState(null);
+  const [community, setCommunity] = useState(null);
+  const [reportTarget, setReportTarget] = useState(null);
+  const [reportCategory, setReportCategory] = useState('bullying');
+  const [reportExplanation, setReportExplanation] = useState('');
+  const [reportOngoing, setReportOngoing] = useState(false);
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportError, setReportError] = useState('');
+  const [reportSent, setReportSent] = useState('');
   const [query, setQuery] = useState('');
   const [section, setSection] = useState('all');
   const [collapsed, setCollapsed] = useState({});
@@ -200,8 +222,26 @@ function ConnectContent({ portal = 'student' }) {
       const res = await api.get('/chat/rooms');
       setRooms(res.data.rooms || []);
       if (res.data.policy) setPolicy(res.data.policy);
-    } catch { /* keep last known list */ }
-    setLoadingRooms(false);
+      setRestriction(res.data.restriction || null);
+      setRoomsError('');
+    } catch (err) {
+      // Keep the last known room list, but tell the student the refresh failed
+      // instead of silently pretending the conversation is current.
+      setRoomsError(err?.response?.data?.error || 'Could not refresh conversations.');
+    } finally {
+      setLoadingRooms(false);
+    }
+  }, []);
+
+  const fetchCommunity = useCallback(async () => {
+    try {
+      const res = await api.get('/chat/community');
+      setCommunity(res.data);
+      if (res.data?.restriction) setRestriction(res.data.restriction);
+    } catch {
+      // The policy page still exists, so a failed metadata fetch is not fatal.
+      setCommunity(null);
+    }
   }, []);
 
   const fetchMessages = useCallback(async (room) => {
@@ -263,6 +303,7 @@ function ConnectContent({ portal = 'student' }) {
   }, [fetchMessages, fetchRoomInfo]);
 
   useEffect(() => { fetchRooms(); }, [fetchRooms]);
+  useEffect(() => { fetchCommunity(); }, [fetchCommunity]);
 
   // ------------------------------------------------------------- websocket
   // A socket send is declined when the pair is not allowed, the caller is not a
@@ -324,6 +365,15 @@ function ConnectContent({ portal = 'student' }) {
         if (room && data.roomId === room._id) setMessages([]);
         break;
       case 'chat_message_rejected':
+        if (data.restricted) {
+          setRestriction(data.restriction || { reason: data.reason });
+          setInput(prev => prev || lastSentRef.current?.content || '');
+          lastSentRef.current = null;
+          setSendFailed(false);
+          break;
+        }
+        if (data.roomId && room && data.roomId === room._id) retryOverRest(lastSentRef.current);
+        break;
       case 'error':
         if (data.roomId && room && data.roomId === room._id) retryOverRest(lastSentRef.current);
         break;
@@ -391,6 +441,10 @@ function ConnectContent({ portal = 'student' }) {
     : undefined;
 
   const sendPayload = async (payload) => {
+    if (restriction) {
+      setSendFailed(false);
+      return;
+    }
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       lastSentRef.current = payload;
       wsRef.current.send(JSON.stringify({ type: 'chat_message', ...payload }));
@@ -407,7 +461,7 @@ function ConnectContent({ portal = 'student' }) {
 
   const sendMessage = async () => {
     const content = input.trim();
-    if (!content || !activeRoom) return;
+    if (!content || !activeRoom || restriction) return;
     if (!isEnglish(content)) { alert('Please type in English only.'); return; }
     const replyTo = buildReply();
     setInput('');
@@ -436,7 +490,7 @@ function ConnectContent({ portal = 'student' }) {
 
   const handleFile = async (e) => {
     const file = e.target.files?.[0];
-    if (!file || !activeRoom) return;
+    if (!file || !activeRoom || restriction) return;
     setUploading(true);
     const formData = new FormData();
     formData.append('file', file);
@@ -459,7 +513,7 @@ function ConnectContent({ portal = 'student' }) {
   };
 
   const sendVoice = async (formData) => {
-    if (!activeRoom) return;
+    if (!activeRoom || restriction) return;
     const res = await api.post('/chat/voice', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
     await sendPayload({
       roomId: activeRoom._id,
@@ -497,6 +551,48 @@ function ConnectContent({ portal = 'student' }) {
       setMessages([]);
       setClearOpen(false);
     } catch { /* no-op */ }
+  };
+
+  const closeReport = () => {
+    setReportTarget(null);
+    setReportError('');
+    setReportSent('');
+    setReportExplanation('');
+    setReportOngoing(false);
+  };
+
+  const openReport = (msg) => {
+    const firstCategory = community?.categories?.[0]?.value || 'bullying';
+    setReportTarget(msg);
+    setReportCategory(firstCategory);
+    setReportExplanation('');
+    setReportOngoing(false);
+    setReportError('');
+    setReportSent('');
+  };
+
+  const submitReport = async () => {
+    if (!reportTarget || !activeRoom) return;
+    if (reportCategory === 'other' && reportExplanation.trim().length < 3) {
+      setReportError('Please explain the concern so a reviewer has context.');
+      return;
+    }
+    setReportBusy(true);
+    setReportError('');
+    try {
+      const res = await api.post('/chat/reports', {
+        roomId: activeRoom._id,
+        msgId: reportTarget._id,
+        category: reportCategory,
+        explanation: reportExplanation,
+        ongoing: reportOngoing
+      });
+      setReportSent(res.data?.message || 'Thank you. Your report has been sent for confidential review.');
+    } catch (err) {
+      setReportError(err?.response?.data?.error || 'Could not submit your report. Please try again.');
+    } finally {
+      setReportBusy(false);
+    }
   };
 
   const translate = async (msg) => {
@@ -566,6 +662,10 @@ function ConnectContent({ portal = 'student' }) {
   };
 
   const openConversation = async (contact) => {
+    if (restriction) {
+      setContactsError('Your messaging is temporarily restricted. You can still read existing conversations.');
+      return;
+    }
     try {
       const res = await api.post('/chat/room/create', { targetUserType: contact.userType, targetId: contact.id });
       setShowNewChat(false);
@@ -582,6 +682,7 @@ function ConnectContent({ portal = 'student' }) {
 
   const createGroup = async () => {
     if (!groupForm.name.trim()) return;
+    if (restriction) { setGroupError('Your messaging is temporarily restricted.'); return; }
     setGroupError('');
     try {
       const res = await api.post('/chat/group', {
@@ -681,6 +782,12 @@ function ConnectContent({ portal = 'student' }) {
           </Link>
         </div>
 
+        {roomsError && (
+          <div className="cx-list-error" role="alert">
+            <span>{roomsError}</span>
+            <button className="cx-meta-btn" onClick={fetchRooms}>Retry</button>
+          </div>
+        )}
         {loadingRooms ? (
           <>{[0, 1, 2, 3, 4].map(i => <div key={i} className="cx-skel cx-skel-room" />)}</>
         ) : groupedSections.length === 0 ? (
@@ -721,6 +828,7 @@ function ConnectContent({ portal = 'student' }) {
   );
 
   // ------------------------------------------------------------- message row
+  const canReport = portal === 'student' && activeRoom?.type === 'direct' && activeRoom?.other?.userType === 'student';
   const renderMessage = (m) => {
     const mine = isMine(m);
     if (m.senderType === 'system') {
@@ -742,8 +850,6 @@ function ConnectContent({ portal = 'student' }) {
             )}
             {deleted ? (
               <span>This message was deleted</span>
-            ) : flagged ? (
-              <span>Hidden by the safety moderator</span>
             ) : (
               <>
                 {m.messageType === 'voice' ? (
@@ -752,17 +858,23 @@ function ConnectContent({ portal = 'student' }) {
                   m.content && <div style={{ whiteSpace: 'pre-wrap' }}>{linkify(m.content)}</div>
                 )}
                 {m.mediaUrl && m.messageType !== 'voice' && renderMedia(m.mediaUrl, m.fileName)}
+                {flagged && (
+                  <div className="cx-review-note">
+                    <Icon name="shield" size={12} /> Flagged for human review. This is a suggestion, not a disciplinary decision.
+                  </div>
+                )}
               </>
             )}
           </div>
-          {!deleted && !flagged && (
+          {!deleted && (
             <div className="cx-meta">
               <span className="cx-time">{timeOf(m.createdAt)}{m.isEdited ? ' · edited' : ''}</span>
               {m.content && m.messageType !== 'voice' && (
                 <button className="cx-meta-btn" onClick={() => translate(m)}>{translatingId === m._id ? '…' : translated[m._id] ? 'Hide translation' : 'Translate'}</button>
               )}
               {!mine && <button className="cx-meta-btn" onClick={() => setReplyTarget(m)}>Reply</button>}
-              {mine && m.messageType === 'text' && <button className="cx-meta-btn" onClick={() => { setEditModal(m); setEditContent(m.content); }}>Edit</button>}
+              {!mine && canReport && <button className="cx-meta-btn cx-report-btn" onClick={() => openReport(m)}>Report</button>}
+              {mine && m.messageType === 'text' && !restriction && <button className="cx-meta-btn" onClick={() => { setEditModal(m); setEditContent(m.content); }}>Edit</button>}
               {mine && <button className="cx-meta-btn cx-danger" onClick={() => deleteMessage(m._id)}>Delete</button>}
             </div>
           )}
@@ -829,6 +941,20 @@ function ConnectContent({ portal = 'student' }) {
         <div ref={endRef} />
       </div>
 
+      {restriction && (
+        <div className="cx-restriction-banner" role="status">
+          <Icon name="lock" size={16} />
+          <div>
+            <b>Messaging temporarily restricted</b>
+            <span>
+              {restriction.reason || 'A school reviewer restricted messaging.'}
+              {restriction.expiresAt ? ` Until ${new Date(restriction.expiresAt).toLocaleString()}.` : ''}
+              {' '}You can still read this conversation.
+            </span>
+          </div>
+        </div>
+      )}
+
       <div className="cx-composer" style={{ position: 'relative' }}>
         {replyTarget && (
           <div className="cx-reply-strip">
@@ -839,7 +965,7 @@ function ConnectContent({ portal = 'student' }) {
           </div>
         )}
         <div className="cx-composer-inner">
-          <button className="cx-tool" onClick={() => fileRef.current?.click()} aria-label="Attach file" title="Attach file"><Icon name="file" size={18} /></button>
+          <button className="cx-tool" onClick={() => fileRef.current?.click()} aria-label="Attach file" title="Attach file" disabled={!!restriction}><Icon name="file" size={18} /></button>
           <input ref={fileRef} type="file" onChange={handleFile} style={{ display: 'none' }} aria-hidden="true" />
           <textarea
             ref={textareaRef}
@@ -848,12 +974,13 @@ function ConnectContent({ portal = 'student' }) {
             onKeyDown={onKeyDown}
             onInput={handleTyping}
             rows={1}
-            placeholder="Write a message…"
+            placeholder={restriction ? 'Messaging is temporarily restricted' : 'Write a message…'}
             aria-label="Message"
+            disabled={!!restriction}
           />
-          <button className="cx-tool" onClick={() => setEmojiOpen(o => !o)} aria-label="Emoji" title="Emoji"><Icon name="heart" size={18} /></button>
-          <VoiceRecorder onSend={sendVoice} disabled={!activeRoom} />
-          <button className="cx-send" onClick={sendMessage} disabled={!input.trim()} aria-label="Send message"><Icon name="send" size={18} /></button>
+          <button className="cx-tool" onClick={() => setEmojiOpen(o => !o)} aria-label="Emoji" title="Emoji" disabled={!!restriction}><Icon name="heart" size={18} /></button>
+          <VoiceRecorder onSend={sendVoice} disabled={!activeRoom || !!restriction} />
+          <button className="cx-send" onClick={sendMessage} disabled={!input.trim() || !!restriction} aria-label="Send message"><Icon name="send" size={18} /></button>
         </div>
         {sendFailed && <div className="cx-composer-note" style={{ color: 'var(--danger)' }}>Message failed to send. Press send again to retry.</div>}
         {emojiOpen && (
@@ -929,7 +1056,10 @@ function ConnectContent({ portal = 'student' }) {
         <div className="cx-panel-section">
           <div className="cx-panel-label">Safety</div>
           <div className="text-muted" style={{ fontSize: 12.5, lineHeight: 1.6 }}>
-            Messages are monitored by an AI safety moderator. You can report harmful content to the school office.
+            Direct messages between students can be flagged by transparent rules or BnexusAI and are reviewed by trained staff. Automation never decides discipline on its own.
+          </div>
+          <div className="text-muted" style={{ fontSize: 11.5, lineHeight: 1.55, marginTop: 6 }}>
+            Reports are confidential. Use the Report action on a message that breaches the community guidelines.
           </div>
           <Link to="/student/community-policy" className="btn btn-ghost btn-sm" style={{ marginTop: 8 }}>Community guidelines</Link>
         </div>
@@ -943,14 +1073,29 @@ function ConnectContent({ portal = 'student' }) {
       <div className="cx-hero">
         <div className="cx-hero-mark"><Icon name="chat" size={34} /></div>
         <h2>Welcome to Connect</h2>
-        <p>Message your teachers and the school office, keep up with class groups and official channels, all in one place.</p>
+        <p>Message classmates, teachers and the school office, and keep up with class groups and official channels in one place.</p>
         <div className="cx-hero-actions">
-          <button className="btn btn-primary" onClick={() => setShowNewChat(true)}><Icon name="edit" size={15} /> New message</button>
-          <button className="btn btn-outline" onClick={() => setShowGroup(true)}><Icon name="users" size={15} /> New group</button>
+          <button className="btn btn-primary" onClick={() => setShowNewChat(true)} disabled={!!restriction}><Icon name="edit" size={15} /> New message</button>
+          <button className="btn btn-outline" onClick={() => setShowGroup(true)} disabled={!!restriction}><Icon name="users" size={15} /> New group</button>
           <Link className="btn btn-ghost" to="/student/discussion">Community discussions</Link>
         </div>
         {policy && (
           <p style={{ fontSize: 12 }}>You can currently message {(policy.allowed || []).map(labelForPolicy).join(', ')}.</p>
+        )}
+        <p className="cx-hero-safety">
+          <Icon name="shield" size={13} /> Direct messages between students are protected by a human-reviewed safety process. Reports are confidential, and automated suggestions never decide discipline.
+        </p>
+        {restriction && (
+          <div className="cx-hero-restriction">
+            <Icon name="lock" size={15} />
+            <span>Messaging is temporarily restricted{restriction.expiresAt ? ` until ${new Date(restriction.expiresAt).toLocaleString()}` : ''}. You can still read conversations.</span>
+          </div>
+        )}
+        {roomsError && (
+          <div className="cx-hero-error" role="alert">
+            <span>{roomsError}</span>
+            <button className="btn btn-ghost btn-sm" onClick={fetchRooms}>Retry</button>
+          </div>
         )}
         {totalUnread > 0 && <p style={{ fontSize: 12 }}>{totalUnread} unread message{totalUnread === 1 ? '' : 's'} waiting.</p>}
       </div>
@@ -966,7 +1111,7 @@ function ConnectContent({ portal = 'student' }) {
       <Modal open={showNewChat} onClose={() => setShowNewChat(false)} title="New conversation" maxWidth={440}>
         <p className="text-muted" style={{ fontSize: 12.5, marginTop: 0 }}>
           {portal === 'student'
-            ? 'You can message your teachers and the school office. Other students are not listed.'
+            ? 'You can message active classmates in your school, your teachers and the school office. Groups must include a teacher.'
             : 'Search for a colleague, student or family contact you are permitted to message.'}
         </p>
         <input placeholder="Search by name…" value={contactQuery} onChange={e => searchContacts(e.target.value)} autoFocus />
@@ -1014,7 +1159,7 @@ function ConnectContent({ portal = 'student' }) {
         </label>
         {portal === 'student' && (
           <p className="text-muted" style={{ fontSize: 12, marginTop: 8 }}>
-            A student group must include a teacher, since students cannot hold conversations among themselves.
+            A student group must include a teacher. Direct messages between two students are available separately and are covered by the school safety process.
           </p>
         )}
         {groupError && <div style={{ color: 'var(--danger)', fontSize: 12, marginTop: 8 }}>{groupError}</div>}
@@ -1022,6 +1167,61 @@ function ConnectContent({ portal = 'student' }) {
           <button className="btn btn-ghost" onClick={() => setShowGroup(false)}>Cancel</button>
           <button className="btn btn-primary" onClick={createGroup} disabled={!groupForm.name.trim()}>Create</button>
         </div>
+      </Modal>
+
+      <Modal open={!!reportTarget} onClose={closeReport} title={reportSent ? 'Report received' : 'Report a message'} maxWidth={480}>
+        {reportSent ? (
+          <div className="cx-report-success">
+            <div className="cx-report-success-icon"><Icon name="checkCircle" size={28} /></div>
+            <h3>Thank you for speaking up</h3>
+            <p>{reportSent}</p>
+            <p className="text-muted">The other student is not told who reported the message. You can keep using Connect normally.</p>
+            <div className="flex gap-2" style={{ justifyContent: 'flex-end', marginTop: 14 }}>
+              <button className="btn btn-primary" onClick={closeReport}>Done</button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <p className="text-muted" style={{ fontSize: 12.5, marginTop: 0 }}>
+              Reports go only to authorized school reviewers. You do not need to share more than you are comfortable with.
+            </p>
+            {reportTarget && (
+              <div className="cx-report-preview">
+                <b>{reportTarget.senderName || 'Message'}</b>
+                <span>{previewOf(reportTarget)}</span>
+              </div>
+            )}
+            <label className="cx-field-label">What is the concern?</label>
+            <select value={reportCategory} onChange={e => setReportCategory(e.target.value)} disabled={reportBusy}>
+              {(community?.categories?.length ? community.categories : FALLBACK_REPORT_CATEGORIES).map(category => (
+                <option key={category.value} value={category.value}>{category.label}</option>
+              ))}
+            </select>
+            <label className="cx-field-label" style={{ marginTop: 10 }}>What happened? (optional)</label>
+            <textarea
+              rows={3}
+              value={reportExplanation}
+              onChange={e => setReportExplanation(e.target.value)}
+              placeholder="Add context that would help a reviewer understand the conversation."
+              maxLength={1000}
+              disabled={reportBusy}
+            />
+            <label className="cx-report-check">
+              <input type="checkbox" checked={reportOngoing} onChange={e => setReportOngoing(e.target.checked)} disabled={reportBusy} />
+              This is still happening or I am concerned for someone’s safety.
+            </label>
+            <div className="cx-report-confidential">
+              <Icon name="lock" size={13} /> Your identity is visible only to authorized reviewers. The other student is not told who reported the message.
+            </div>
+            {reportError && <div className="cx-report-error" role="alert">{reportError}</div>}
+            <div className="flex gap-2" style={{ justifyContent: 'flex-end', marginTop: 14 }}>
+              <button className="btn btn-ghost" onClick={closeReport} disabled={reportBusy}>Cancel</button>
+              <button className="btn btn-primary" onClick={submitReport} disabled={reportBusy}>
+                {reportBusy ? 'Sending…' : 'Send report'}
+              </button>
+            </div>
+          </>
+        )}
       </Modal>
 
       <Modal open={!!editModal} onClose={() => setEditModal(null)} title="Edit message" maxWidth={440}>

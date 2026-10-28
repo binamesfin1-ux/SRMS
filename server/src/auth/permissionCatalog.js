@@ -316,6 +316,29 @@ const PERMISSION_GROUPS = Object.freeze([
     ]
   },
   {
+    key: 'student-safety',
+    label: 'Student Safety',
+    icon: 'shield',
+    description: 'Human review of direct student-to-student conversations.',
+    capabilities: [
+      {
+        key: P.CHAT_MONITOR_VIEW,
+        label: 'View Chat Monitor',
+        description: 'Open safety cases and read reviewed conversation context for direct student-to-student chats.'
+      },
+      {
+        key: P.CHAT_MONITOR_MANAGE,
+        label: 'Manage safety cases',
+        description: 'Assign reviewers, record notes, resolve or dismiss cases, and apply proportionate messaging actions.'
+      },
+      {
+        key: P.CHAT_MODERATION_CONFIG,
+        label: 'Configure detection',
+        description: 'Change the school’s flooding and repeat-alert thresholds and toggle advisory detection.'
+      }
+    ]
+  },
+  {
     key: 'finance-reports',
     label: 'Finance & Reports',
     icon: 'trend',
@@ -403,6 +426,12 @@ const RESTRICTED_PERMISSIONS = Object.freeze({
     'Audit history is restricted to director oversight.',
   [P.SETTINGS_EDIT]:
     'Security and school configuration are not delegated through categories.',
+  [P.CHAT_MONITOR_VIEW]:
+    'Conversation safety is restricted to the director and academic coordinator; a staff category cannot grant access to student messages.',
+  [P.CHAT_MONITOR_MANAGE]:
+    'Case actions affect a student’s messaging access, so they stay with the director and academic coordinator roles.',
+  [P.CHAT_MODERATION_CONFIG]:
+    'Detection thresholds apply across the school and are not delegated through a staff category.',
   [P.BACKUPS_RUN]:
     'Backup operations affect platform data and are not delegated through categories.'
 });

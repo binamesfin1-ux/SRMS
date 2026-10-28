@@ -2,16 +2,11 @@ const { WebSocketServer: WSS, WebSocket } = require('ws');
 const {
   RoomParticipant, Message, Exam, ExamSession, Student, Admin, Notification
 } = require('./models');
-const { moderateMessage } = require('./services/ai');
 const communication = require('./services/communication');
-const {
-  updateBehaviorScore, issueProgressiveWarning
-} = require('./services/behavior');
-const { generateSecureToken } = require('./utils/tokens');
+const chatModeration = require('./services/chatModeration');
 const { archiveExamToBankSafe } = require('./services/examArchive');
 const { can, PERMISSIONS } = require('./auth/permissions');
 const { canonicalEventType, normalizeProctorEvent } = require('./services/proctor');
-const crypto = require('crypto');
 
 const clients = {};
 
@@ -170,7 +165,8 @@ function sanitizeReplyTo(replyTo) {
 }
 
 async function handleChatMessage(schoolId, userType, userId, data, ws) {
-  const { roomId, content, mediaUrl, fileName, messageType, durationSeconds } = data;
+  const { roomId, mediaUrl, fileName, messageType, durationSeconds } = data;
+  const content = String(data.content == null ? '' : data.content).split('\u0000').join('').trim().slice(0, 4000);
   const replyTo = sanitizeReplyTo(data.replyTo);
 
   // Every early exit used to be a bare `return`, so a message the server declined
@@ -186,8 +182,33 @@ async function handleChatMessage(schoolId, userType, userId, data, ws) {
 
   if (!roomId) return;
 
+  // The room is the tenant boundary. A crafted room id from another school must
+  // never resolve through a participant row that happens to share an id.
+  const room = await require('./models').Room.findOne({ _id: roomId, schoolId }).select('_id type').lean();
+  if (!room) return reject('Conversation not found.');
+
   const participant = await RoomParticipant.findOne({ roomId, userType, userIdentifier: userId });
   if (!participant) return reject('You are not a participant in this conversation.');
+
+  if (userType === 'student') {
+    const restriction = await chatModeration.activeRestriction(schoolId, userId);
+    if (restriction) {
+      ws.send(JSON.stringify({
+        type: 'chat_message_rejected',
+        roomId,
+        reason: 'Your messaging is temporarily restricted. You can read conversations but cannot send new messages.',
+        restricted: true,
+        restriction: chatModeration.restrictionForStudent(restriction)
+      }));
+      return;
+    }
+  }
+
+  if ((!content && !mediaUrl) || String(data.content || '').length > 4000) {
+    return reject(!content && !mediaUrl
+      ? 'Write a message or attach a file.'
+      : 'Messages are limited to 4,000 characters.');
+  }
 
   // Being in a room is not enough of a check: an older room could still hold a
   // pair the matrix no longer allows, so the pair is re-checked on every message.
@@ -258,60 +279,15 @@ async function handleChatMessage(schoolId, userType, userId, data, ws) {
   sendTo(schoolId, userType, userId, frame);
   await broadcastToRoom(schoolId, roomId, frame, ws);
 
-  // async moderation for student non-empty text messages
-  if (userType === 'student' && content && content.trim()) {
-    moderationPipeline(schoolId, message, identity).catch(err => console.error('moderation error', err.message));
-  }
-}
-
-async function moderationPipeline(schoolId, message, identity) {
-  const moderation = await moderateMessage(message.content);
-  if (moderation.flagged) {
-    await Message.updateOne({ _id: message._id }, {
-      isFlagged: true,
-      aiClassification: moderation.classification,
-      aiSeverity: moderation.severity
-    });
-
-    const impact = -(moderation.behavioral_impact || 5);
-    await updateBehaviorScore({
+  // Safety evaluation is advisory and scoped: it returns immediately unless
+  // this is a direct conversation between two active students in this school.
+  if (userType === 'student' && content) {
+    chatModeration.evaluateStudentMessage({
       schoolId,
-      studentId: message.senderIdentifier,
-      impact,
-      description: `Chat flagged: ${moderation.classification}`,
-      eventType: 'chat_flag'
-    });
-
-    if (moderation.severity >= 50) {
-      await issueProgressiveWarning({
-        schoolId,
-        studentId: message.senderIdentifier,
-        classification: moderation.classification
-      });
-    }
-
-    const reportId = crypto.randomBytes(12).toString('hex');
-    await require('./models').Report.create({
-      schoolId,
-      type: 'chat_flag',
-      targetId: message.senderIdentifier,
-      roomId: message.roomId,
-      msgId: message._id,
-      details: { msgId: String(message._id), classification: moderation.classification, severity: moderation.severity },
-      secureLinkToken: generateSecureToken()
-    });
-
-    const report = await require('./models').Report.findOne({ msgId: message._id }).sort({ createdAt: -1 });
-    notifyAdmins(schoolId, {
-      type: 'ai_alert',
-      msgId: message._id,
-      roomId: message.roomId,
-      sender: identity.name,
-      classification: moderation.classification,
-      severity: moderation.severity,
-      reportId: reportId,
-      secure_link: report ? report.secureLinkToken : ''
-    });
+      roomId,
+      message,
+      senderName: identity.name
+    }).catch((err) => console.error('chat moderation error', err.message));
   }
 }
 
