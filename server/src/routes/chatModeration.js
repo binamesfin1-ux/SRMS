@@ -973,7 +973,7 @@ router.patch('/settings', configure, async (req, res) => {
     const saved = await ChatModerationSetting.findOneAndUpdate(
       { schoolId: req.session.school_id },
       { $set: updates },
-      { new: true, upsert: true, setDefaultsOnInsert: true }
+      { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true }
     );
     await logAudit({
       schoolId: req.session.school_id,

@@ -191,7 +191,7 @@ async function settingsFor(schoolId) {
     const doc = await ChatModerationSetting.findOneAndUpdate(
       { schoolId },
       { $setOnInsert: { ...DEFAULT_SETTINGS } },
-      { new: true, upsert: true, setDefaultsOnInsert: true }
+      { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true }
     );
     return doc;
   } catch {
@@ -371,7 +371,7 @@ async function openCase({
     if (reported) update.$addToSet.reportedStudentIds = reported;
     if (!Object.keys(update.$addToSet).length) delete update.$addToSet;
 
-    caseDoc = await ModerationCase.findByIdAndUpdate(existing._id, update, { new: true });
+    caseDoc = await ModerationCase.findByIdAndUpdate(existing._id, update, { returnDocument: 'after' });
   } else {
     caseDoc = await ModerationCase.create({
       schoolId,
