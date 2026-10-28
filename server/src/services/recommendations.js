@@ -16,9 +16,10 @@
 
 const crypto = require('crypto');
 const {
-  Student, Subject, Mark, Exam, ExamSession, PassRule, ExamSchedule, Attendance,
+  Student, Subject, Mark, Exam, ExamSession, ExamSchedule, Attendance,
   StudentGoal, PlannerTask, StudyPlan, RecommendationState
 } = require('../models');
+const { defaultPassMark, passMarkFor } = require('./passMark');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const UPCOMING_WINDOW_DAYS = 45;
@@ -32,16 +33,8 @@ function round2(n) {
   return n === null || n === undefined ? null : Math.round(n * 100) / 100;
 }
 
-function defaultPassMark(grade) {
-  if (grade >= 1 && grade <= 8) return 50;
-  if (grade >= 9 && grade <= 10) return 80;
-  return 75;
-}
-
 async function getPassMark(schoolId, grade) {
-  const rule = await PassRule.findOne({ schoolId, grade });
-  if (rule) return rule.passMark;
-  return defaultPassMark(grade);
+  return passMarkFor(schoolId, grade);
 }
 
 // A student's own subject rows, matching the report card and analytics so every

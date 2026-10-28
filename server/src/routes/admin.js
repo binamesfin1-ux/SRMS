@@ -24,6 +24,7 @@ const { makeUploader } = require('../utils/upload');
 const { extractFromText } = require('../services/receiptExtractor');
 const { DOC_MB, PHOTO_MB, describeUploadError } = require('../utils/uploadLimits');
 const { logAudit } = require('../services/audit');
+const { DEFAULT_PASS_RULES } = require('../services/passMark');
 const {
   ACTOR_TYPE_LABELS, CATEGORY_LABELS, ROLE_LABELS, STAFF_ACTOR_TYPES,
   categoryCondition, classificationCondition, describeAction,
@@ -4945,23 +4946,189 @@ router.get('/audit', requireAdmin, requirePermission(PERMISSIONS.AUDIT_VIEW), as
   }
 });
 
+// One settings write touches two things: the school's last-saved stamp and the
+// activity trail. Neither may fail the configuration save itself, so this helper
+// reports but swallows its own errors.
+async function recordSettingsChange(req, section, details = {}) {
+  const at = new Date();
+  const schoolId = req.session.school_id;
+  try {
+    await School.updateOne({ _id: schoolId }, { $set: { settingsUpdatedAt: at } });
+  } catch (err) {
+    console.error('[admin.js] settings timestamp failed:', err.message);
+  }
+  try {
+    await logAudit({
+      schoolId,
+      actorType: req.session.role || 'admin',
+      actorId: String(req.session.admin_id || ''),
+      action: 'settings_update',
+      targetType: 'settings',
+      targetId: section,
+      details: { section, ...details }
+    });
+  } catch (err) {
+    console.error('[admin.js] settings audit failed:', err.message);
+  }
+  return at;
+}
+
+router.get('/settings/overview', requireAdmin, academicLeadershipView, async (req, res) => {
+  try {
+    const schoolId = req.session.school_id;
+    const [school, rules, subjectCount, lastChange] = await Promise.all([
+      School.findById(schoolId).select('name code logo settingsUpdatedAt').lean(),
+      PassRule.find({ schoolId }).sort({ grade: 1 }).lean(),
+      Subject.countDocuments({ schoolId }),
+      AuditLog.findOne({ schoolId, targetType: 'settings' })
+        .sort({ createdAt: -1 })
+        .select('createdAt details actorType')
+        .lean()
+    ]);
+    res.json({
+      school: school ? {
+        name: school.name,
+        code: school.code || '',
+        logo: school.logo || '',
+        settingsUpdatedAt: school.settingsUpdatedAt || null
+      } : null,
+      rules: rules.map((rule) => ({
+        grade: rule.grade,
+        passMark: rule.passMark,
+        updatedAt: rule.updatedAt || null
+      })),
+      defaults: DEFAULT_PASS_RULES,
+      stats: { subjects: subjectCount, configuredGrades: rules.length },
+      lastSaved: {
+        at: (lastChange && lastChange.createdAt) || (school && school.settingsUpdatedAt) || null,
+        section: (lastChange && lastChange.details && lastChange.details.section) || '',
+        actorType: (lastChange && lastChange.actorType) || ''
+      }
+    });
+  } catch (err) {
+    console.error('[admin.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
 router.get('/settings/pass-rules', requireAdmin, academicLeadershipView, async (req, res) => {
-  const rules = await PassRule.find({ schoolId: req.session.school_id });
-  res.json({ rules });
+  try {
+    const rules = await PassRule.find({ schoolId: req.session.school_id }).sort({ grade: 1 });
+    res.json({ rules, defaults: DEFAULT_PASS_RULES });
+  } catch (err) {
+    console.error('[admin.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
 });
 
 router.post('/settings/pass-rules', requireAdmin, academicLeadershipOnly, async (req, res) => {
-  const { rules } = req.body;
+  const { rules } = req.body || {};
   try {
-    const ops = rules.map(r => ({
+    if (!Array.isArray(rules) || rules.length === 0) {
+      return res.status(400).json({ error: 'Provide at least one grade pass rule.', field: 'rules' });
+    }
+    if (rules.length > 12) {
+      return res.status(400).json({ error: 'A school has at most 12 grade pass rules.', field: 'rules' });
+    }
+
+    const seen = new Set();
+    const clean = [];
+    for (const rule of rules) {
+      const grade = Number(rule && rule.grade);
+      const passMark = Number(rule && rule.passMark);
+      if (!Number.isInteger(grade) || grade < 1 || grade > 12) {
+        return res.status(400).json({ error: 'Every pass rule needs a grade between 1 and 12.', field: 'grade' });
+      }
+      if (!Number.isFinite(passMark) || passMark < 0 || passMark > 100) {
+        return res.status(400).json({ error: `Grade ${grade} needs a pass mark between 0 and 100.`, field: 'passMark' });
+      }
+      if (seen.has(grade)) {
+        return res.status(400).json({ error: `Grade ${grade} was submitted more than once.`, field: 'grade' });
+      }
+      seen.add(grade);
+      // Percentages are stored to two decimal places; the UI sends whole marks.
+      clean.push({ grade, passMark: Math.round(passMark * 100) / 100 });
+    }
+
+    const schoolId = req.session.school_id;
+    await PassRule.bulkWrite(clean.map((rule) => ({
       updateOne: {
-        filter: { schoolId: req.session.school_id, grade: r.grade },
-        update: { $set: { passMark: r.passMark } },
+        filter: { schoolId, grade: rule.grade },
+        update: { $set: { passMark: rule.passMark } },
         upsert: true
       }
-    }));
-    await PassRule.bulkWrite(ops);
-    res.json({ ok: true });
+    })));
+
+    const saved = await PassRule.find({ schoolId }).sort({ grade: 1 }).lean();
+    const savedAt = await recordSettingsChange(req, 'Academic rules', {
+      part: 'pass-rules',
+      grades: clean.map((rule) => rule.grade)
+    });
+    res.json({
+      ok: true,
+      savedAt,
+      rules: saved.map((rule) => ({
+        grade: rule.grade,
+        passMark: rule.passMark,
+        updatedAt: rule.updatedAt || null
+      }))
+    });
+  } catch (err) {
+    if (err && err.code === 11000) {
+      return res.status(409).json({ error: 'Another request changed these pass rules. Reload and try again.' });
+    }
+    console.error('[admin.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// The Settings screen edits the whole EES selection at once. This deliberately
+// writes the existing Subject.isEes field rather than introducing a second
+// pass/fail configuration: the marks engine, report cards and analytics already
+// read that field.
+router.put('/settings/pass-fail-subjects', requireAdmin, academicLeadershipOnly, async (req, res) => {
+  const { selectedIds } = req.body || {};
+  try {
+    if (!Array.isArray(selectedIds)) {
+      return res.status(400).json({ error: 'selectedIds must be an array of subject identifiers.', field: 'selectedIds' });
+    }
+    if (selectedIds.length > 2000) {
+      return res.status(400).json({ error: 'Too many subjects selected at once.', field: 'selectedIds' });
+    }
+    const ids = [...new Set(selectedIds.map((id) => String(id || '').trim()).filter(Boolean))];
+    if (ids.some((id) => !mongoose.isValidObjectId(id))) {
+      return res.status(400).json({ error: 'One or more subject identifiers are invalid.', field: 'selectedIds' });
+    }
+
+    const schoolId = req.session.school_id;
+    if (ids.length) {
+      const found = await Subject.countDocuments({ schoolId, _id: { $in: ids } });
+      if (found !== ids.length) {
+        return res.status(400).json({ error: 'One or more selected subjects no longer exist in this school.', field: 'selectedIds' });
+      }
+    }
+
+    const objectIds = ids.map((id) => new mongoose.Types.ObjectId(id));
+    // A single pipeline update sets the flag on every subject for this school in
+    // one statement, so there is no window in which the old and new selections
+    // are both partly applied.
+    const result = await Subject.updateMany(
+      { schoolId },
+      [{ $set: { isEes: { $in: ['$_id', objectIds] } } }],
+      { updatePipeline: true }
+    );
+    const saved = await Subject.find({ schoolId, isEes: true }).select('_id').lean();
+    const savedAt = await recordSettingsChange(req, 'Academic rules', {
+      part: 'pass-fail-subjects',
+      selected: saved.length,
+      changed: result.modifiedCount
+    });
+    res.json({
+      ok: true,
+      savedAt,
+      selectedIds: saved.map((subject) => String(subject._id)),
+      updated: result.modifiedCount
+    });
   } catch (err) {
     console.error('[admin.js]', req.method, req.originalUrl, err);
     res.status(500).json({ error: 'Server error' });
@@ -4980,20 +5147,72 @@ function removeLogoFile(oldLogo) {
   try {
     const fs = require('fs');
     const path = require('path');
-    fs.unlinkSync(path.resolve(__dirname, '..', '..', oldLogo.slice('/uploads/'.length)));
+    fs.unlinkSync(path.resolve(__dirname, '..', '..', 'uploads', oldLogo.slice('/uploads/'.length)));
   } catch { /* file already gone */ }
+}
+
+// Multer only sees the filename and the browser-supplied MIME type. A renamed
+// executable can pass an extension whitelist, so the first bytes decide whether
+// this really is a JPEG, PNG or WebP. Returns the detected kind or ''.
+function detectImageKind(filePath) {
+  const fs = require('fs');
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const head = Buffer.alloc(12);
+    fs.readSync(fd, head, 0, 12, 0);
+    if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return 'jpg';
+    if (head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png';
+    if (head.subarray(0, 4).toString('ascii') === 'RIFF'
+      && head.subarray(8, 12).toString('ascii') === 'WEBP') return 'webp';
+    return '';
+  } catch {
+    return '';
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* already closed */ }
+    }
+  }
+}
+
+function extensionMatchesKind(originalName, kind) {
+  const path = require('path');
+  const ext = path.extname(originalName || '').toLowerCase();
+  if (kind === 'jpg') return ext === '.jpg' || ext === '.jpeg';
+  if (kind === 'png') return ext === '.png';
+  if (kind === 'webp') return ext === '.webp';
+  return false;
+}
+
+function discardUploadedFile(file) {
+  if (!file || !file.path) return;
+  try { require('fs').unlinkSync(file.path); } catch { /* already gone */ }
 }
 
 router.put('/school-logo', requireAdmin, ensureDirectorsOnly, logoUpload, async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'Choose a JPG, PNG or WebP image to upload.' });
+    const kind = detectImageKind(req.file.path);
+    if (!kind || !extensionMatchesKind(req.file.originalname, kind)) {
+      discardUploadedFile(req.file);
+      return res.status(400).json({ error: 'The file is not a valid JPG, PNG or WebP image.' });
+    }
     const school = await School.findById(req.session.school_id);
-    if (!school) return res.status(404).json({ error: 'School not found.' });
+    if (!school) {
+      discardUploadedFile(req.file);
+      return res.status(404).json({ error: 'School not found.' });
+    }
     const old = school.logo;
     school.logo = '/uploads/branding/' + req.file.filename;
-    await school.save();
+    try {
+      await school.save();
+    } catch (err) {
+      discardUploadedFile(req.file);
+      throw err;
+    }
     removeLogoFile(old);
-    res.json({ logo: school.logo });
+    const savedAt = await recordSettingsChange(req, 'School identity', { part: 'logo' });
+    res.json({ logo: school.logo, savedAt });
   } catch (err) {
     console.error('[admin.js]', req.method, req.originalUrl, err);
     res.status(500).json({ error: 'Server error' });
@@ -5008,7 +5227,8 @@ router.delete('/school-logo', requireAdmin, ensureDirectorsOnly, async (req, res
     school.logo = '';
     await school.save();
     removeLogoFile(old);
-    res.json({ logo: '' });
+    const savedAt = await recordSettingsChange(req, 'School identity', { part: 'logo-remove' });
+    res.json({ logo: '', savedAt });
   } catch (err) {
     console.error('[admin.js]', req.method, req.originalUrl, err);
     res.status(500).json({ error: 'Server error' });

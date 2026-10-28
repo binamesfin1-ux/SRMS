@@ -23,27 +23,15 @@
 //     correction explicitly (applyPendingCorrection below).
 //   * Every replacement of a stored snapshot is archived in `revisions`.
 
-const { Student, Subject, Mark, PassRule, Attendance, ReportCard } = require('../models');
+const { Student, Subject, Mark, Attendance, ReportCard } = require('../models');
+const { defaultPassMark, passMarkMap } = require('./passMark');
 
 // How many superseded snapshots to keep per card. Enough to audit a term's worth
 // of corrections without letting one card grow without bound.
 const MAX_REVISIONS = 20;
 
-function defaultPassMark(grade) {
-  if (grade >= 1 && grade <= 8) return 50;
-  if (grade >= 9 && grade <= 10) return 80;
-  return 75;
-}
-
 function round2(n) {
   return n === null || n === undefined ? null : Math.round(n * 100) / 100;
-}
-
-async function passMarkMap(schoolId, grades) {
-  const wanted = [...new Set(grades.map(Number).filter(g => Number.isInteger(g)))];
-  const rules = await PassRule.find({ schoolId, grade: { $in: wanted } }).select('grade passMark').lean();
-  const byGrade = new Map(rules.map(r => [r.grade, r.passMark]));
-  return new Map(wanted.map(g => [g, byGrade.has(g) ? byGrade.get(g) : defaultPassMark(g)]));
 }
 
 // One student's subject rows and headline averages, from their subject list and

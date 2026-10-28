@@ -64,7 +64,6 @@ const AdminExamAnalytics = lazy(() => import('./pages/admin/ExamAnalytics'));
 const AdminExamCommandCenter = lazy(() => import('./pages/admin/exams/ExamCommandCenter'));
 const StudentExamHistory = lazy(() => import('./pages/student/ExamHistory'));
 const AdminBehavior = lazy(() => import('./pages/admin/Behavior'));
-const AdminPrintClassResults = lazy(() => import('./pages/admin/PrintClassResults'));
 const AdminReportCards = lazy(() => import('./pages/admin/ReportCards'));
 const AdminAttendance = lazy(() => import('./pages/admin/Attendance'));
 const AdminTimetable = lazy(() => import('./pages/admin/Timetable'));
@@ -109,6 +108,7 @@ const ParentDashboard = lazy(() => import('./pages/parent/Dashboard'));
 const ParentMessages = lazy(() => import('./pages/parent/Messages'));
 const ParentAnalytics = lazy(() => import('./pages/parent/Analytics'));
 const ParentReports = lazy(() => import('./pages/parent/Reports'));
+const ParentAttentionReports = lazy(() => import('./pages/parent/AttentionReports'));
 const ParentAbsence = lazy(() => import('./pages/parent/Absence'));
 const ParentChangePassword = lazy(() => import('./pages/parent/ChangePassword'));
 
@@ -322,6 +322,7 @@ export default function App() {
         <Route path="chat" element={<StaffChat />} />
         <Route path="chat-monitor" element={<AdminChatMonitor />} />
         <Route path="family-portal" element={<AdminFamilyPortal />} />
+        <Route path="settings" element={<AdminSettings />} />
         <Route path="bnexus" element={<AdminBnexus />} />
         <Route path="ai-tools" element={<AdminAiTools />} />
         <Route path="notifications" element={<NotificationCenter isAdmin />} />
@@ -365,6 +366,7 @@ export default function App() {
         <Route path="messages" element={<ParentMessages />} />
         <Route path="analytics" element={<ParentAnalytics />} />
         <Route path="reports" element={<ParentReports />} />
+        <Route path="attention-reports" element={<ParentAttentionReports />} />
         <Route path="absence" element={<ParentAbsence />} />
         <Route path="change-password" element={<ParentChangePassword />} />
 <Route path="profile" element={<StaffProfile />} />

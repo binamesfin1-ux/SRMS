@@ -3,9 +3,10 @@ const mongoose = require('mongoose');
 const router = express.Router();
 const {
   Rating, RatingCriteria, RatingRestriction, Subject, Admin, Exam, LearningResource,
-  TeacherAssignment, Student
+  TeacherAssignment, Student, School
 } = require('../models');
-const { requireStudent, requireAdmin } = require('../middleware/auth');
+const { requireStudent, requireAdmin, requireDirector } = require('../middleware/auth');
+const { logAudit } = require('../services/audit');
 
 // Roles that teach by definition. Administrators and academic coordinators are
 // only rating targets when the school has actually assigned them a class or
@@ -57,10 +58,63 @@ async function getCriteria(schoolId) {
   return await RatingCriteria.find({ schoolId }).sort({ order: 1, createdAt: 1 });
 }
 
+// Rating configuration is edited only from School Settings. Keep the same
+// last-saved stamp and activity entry that the other settings sections write.
+async function recordRatingSettings(schoolId, req, section, details = {}) {
+  const at = new Date();
+  try {
+    await School.updateOne({ _id: schoolId }, { $set: { settingsUpdatedAt: at } });
+  } catch (err) {
+    console.error('[ratings.js] settings timestamp failed:', err.message);
+  }
+  try {
+    await logAudit({
+      schoolId,
+      actorType: req.session.role || 'admin',
+      actorId: String(req.session.admin_id || ''),
+      action: 'settings_update',
+      targetType: 'settings',
+      targetId: section,
+      details: { section, ...details }
+    });
+  } catch (err) {
+    console.error('[ratings.js] settings audit failed:', err.message);
+  }
+  return at;
+}
+
+function ratingDateRange(query) {
+  const from = query && query.from ? new Date(query.from) : null;
+  const to = query && query.to ? new Date(query.to) : null;
+  if (from && Number.isNaN(from.getTime())) return { error: 'Invalid from date.' };
+  if (to && Number.isNaN(to.getTime())) return { error: 'Invalid to date.' };
+  const range = {};
+  if (from) range.$gte = from;
+  if (to) {
+    // A date input sends YYYY-MM-DD. Include the whole chosen day rather than
+    // midnight, which would silently drop everything after 00:00.
+    if (typeof query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(query.to)) {
+      to.setHours(23, 59, 59, 999);
+    }
+    range.$lte = to;
+  }
+  return { range: Object.keys(range).length ? { createdAt: range } : null };
+}
+
+function criterionNameKey(name) {
+  return String(name || '').trim().toLowerCase();
+}
+
+function validCriterionName(name) {
+  const value = String(name || '').trim();
+  return value.length > 0 && value.length <= 80 ? value : '';
+}
+
 // Aggregate per-criterion averages + overall for a target. Reviews are never
 // included here: only the aggregate leaves the server for student requests.
-async function aggregate(schoolId, targetType, targetId) {
-  const ratings = await Rating.find({ schoolId, targetType, targetId }).lean();
+async function aggregate(schoolId, targetType, targetId, range = null) {
+  const filter = { schoolId, targetType, targetId, ...(range || {}) };
+  const ratings = await Rating.find(filter).lean();
   const count = ratings.length;
   const sums = {};
   const counts = {};
@@ -82,8 +136,11 @@ async function aggregate(schoolId, targetType, targetId) {
 // Reviews for the staff-facing summaries. The voter id is deliberately not
 // returned: the database keeps it to enforce one rating per member, but exposing
 // it would turn anonymous feedback into an identified review.
-async function reviews(schoolId, targetType, targetId) {
-  const rs = await Rating.find({ schoolId, targetType, targetId }).sort({ createdAt: -1 }).limit(100).lean();
+async function reviews(schoolId, targetType, targetId, range = null) {
+  const rs = await Rating.find({ schoolId, targetType, targetId, ...(range || {}) })
+    .sort({ createdAt: -1 })
+    .limit(100)
+    .lean();
   return rs.map(r => ({
     criteria: toCrit(r),
     review: r.review,
@@ -274,57 +331,271 @@ router.get('/criteria', (req, res, next) => {
   }
 });
 
-router.post('/criteria', requireAdmin, async (req, res) => {
-  const { targetType, name, active, order } = req.body;
+router.get('/criteria-usage', requireDirector, async (req, res) => {
+  const { school_id } = req.session;
+  try {
+    const criteria = await RatingCriteria.find({ schoolId: school_id }).lean();
+    const counts = await Rating.aggregate([
+      { $match: { schoolId: new mongoose.Types.ObjectId(school_id) } },
+      { $unwind: '$criteria' },
+      {
+        $group: {
+          _id: { targetType: '$targetType', name: '$criteria.name' },
+          count: { $sum: 1 }
+        }
+      }
+    ]);
+    const byKey = new Map(counts.map((row) => [
+      `${row._id.targetType}:${criterionNameKey(row._id.name)}`,
+      row.count
+    ]));
+    const usage = {};
+    for (const criterion of criteria) {
+      usage[String(criterion._id)] = byKey.get(
+        `${criterion.targetType}:${criterionNameKey(criterion.name)}`
+      ) || 0;
+    }
+    res.json({ usage });
+  } catch (err) {
+    console.error('[ratings.js] criteria usage', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.post('/criteria', requireDirector, async (req, res) => {
+  const { targetType, name, active, order } = req.body || {};
   const { school_id } = req.session;
   try {
     if (!TARGET_TYPES.includes(targetType)) {
-      return res.status(400).json({ error: 'Invalid target type.' });
+      return res.status(400).json({ error: 'Choose a valid rating category.', field: 'targetType' });
     }
-    if (!name || !name.trim()) return res.status(400).json({ error: 'Criterion name required.' });
-    const c = await RatingCriteria.create({
-      schoolId: school_id, targetType, name: name.trim(),
-      active: active !== false, order: Number(order) || 0
+    const cleanName = validCriterionName(name);
+    if (!cleanName) {
+      return res.status(400).json({ error: 'Criterion name is required (maximum 80 characters).', field: 'name' });
+    }
+
+    const existing = await RatingCriteria.find({ schoolId: school_id, targetType })
+      .select('name order')
+      .lean();
+    if (existing.some((c) => criterionNameKey(c.name) === criterionNameKey(cleanName))) {
+      return res.status(409).json({ error: `“${cleanName}” already exists in this category.`, field: 'name' });
+    }
+
+    let nextOrder;
+    if (order === undefined || order === null || order === '') {
+      const max = existing.reduce((value, c) => Math.max(value, Number(c.order) || 0), 0);
+      nextOrder = max + 10;
+    } else {
+      nextOrder = Number(order);
+      if (!Number.isInteger(nextOrder) || nextOrder < 0 || nextOrder > 100000) {
+        return res.status(400).json({ error: 'Display order must be a whole number between 0 and 100000.', field: 'order' });
+      }
+    }
+
+    const criterion = await RatingCriteria.create({
+      schoolId: school_id,
+      targetType,
+      name: cleanName,
+      active: active !== false,
+      order: nextOrder
     });
-    res.json({ criterion: c });
-  } catch {
+    await recordRatingSettings(school_id, req, 'Ratings & feedback', {
+      part: 'criterion-create',
+      targetType,
+      name: cleanName
+    });
+    res.json({ criterion });
+  } catch (err) {
+    console.error('[ratings.js] criterion create', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
 
-router.put('/criteria/:id', requireAdmin, async (req, res) => {
+router.put('/criteria/:id', requireDirector, async (req, res) => {
   const { id } = req.params;
-  const { name, active, order } = req.body;
+  const { name, active, order } = req.body || {};
   const { school_id } = req.session;
   try {
-    if (!isObjectId(id)) return res.status(404).json({ error: 'Not found' });
-    const c = await RatingCriteria.findOne({ _id: id, schoolId: school_id });
-    if (!c) return res.status(404).json({ error: 'Not found' });
-    if (typeof name === 'string' && name.trim()) c.name = name.trim();
-    if (typeof active === 'boolean') c.active = active;
-    if (typeof order === 'number') c.order = order;
-    await c.save();
-    res.json({ criterion: c });
-  } catch {
+    if (!isObjectId(id)) return res.status(404).json({ error: 'Criterion not found.' });
+    const criterion = await RatingCriteria.findOne({ _id: id, schoolId: school_id });
+    if (!criterion) return res.status(404).json({ error: 'Criterion not found.' });
+
+    // Optimistic concurrency: the Settings list sends the updatedAt it last
+    // saw. A second admin editing from a stale list is refused instead of
+    // silently overwriting the first admin's change.
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'expectedUpdatedAt')) {
+      const expected = req.body.expectedUpdatedAt || null;
+      const current = criterion.updatedAt ? criterion.updatedAt.toISOString() : null;
+      if (String(expected || '') !== String(current || '')) {
+        return res.status(409).json({
+          error: 'This criterion was changed by someone else. Reload the list and try again.',
+          code: 'criterion_changed'
+        });
+      }
+    }
+
+    let changed = false;
+    if (typeof name === 'string') {
+      const cleanName = validCriterionName(name);
+      if (!cleanName) {
+        return res.status(400).json({ error: 'Criterion name is required (maximum 80 characters).', field: 'name' });
+      }
+      const duplicates = await RatingCriteria.find({
+        schoolId: school_id,
+        targetType: criterion.targetType,
+        _id: { $ne: criterion._id }
+      }).select('name').lean();
+      if (duplicates.some((c) => criterionNameKey(c.name) === criterionNameKey(cleanName))) {
+        return res.status(409).json({ error: `“${cleanName}” already exists in this category.`, field: 'name' });
+      }
+      if (criterion.name !== cleanName) {
+        criterion.name = cleanName;
+        changed = true;
+      }
+    }
+    if (typeof active === 'boolean' && criterion.active !== active) {
+      criterion.active = active;
+      changed = true;
+    }
+    if (order !== undefined) {
+      const nextOrder = Number(order);
+      if (!Number.isInteger(nextOrder) || nextOrder < 0 || nextOrder > 100000) {
+        return res.status(400).json({ error: 'Display order must be a whole number between 0 and 100000.', field: 'order' });
+      }
+      if (criterion.order !== nextOrder) {
+        criterion.order = nextOrder;
+        changed = true;
+      }
+    }
+    if (!changed) {
+      return res.json({ criterion, unchanged: true });
+    }
+
+    await criterion.save();
+    await recordRatingSettings(school_id, req, 'Ratings & feedback', {
+      part: 'criterion-update',
+      targetType: criterion.targetType,
+      name: criterion.name
+    });
+    res.json({ criterion });
+  } catch (err) {
+    console.error('[ratings.js] criterion update', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
 
-router.delete('/criteria/:id', requireAdmin, async (req, res) => {
+router.delete('/criteria/:id', requireDirector, async (req, res) => {
   const { id } = req.params;
   const { school_id } = req.session;
   try {
-    if (!isObjectId(id)) return res.json({ ok: true });
-    await RatingCriteria.deleteOne({ _id: id, schoolId: school_id });
+    if (!isObjectId(id)) return res.status(404).json({ error: 'Criterion not found.' });
+    const criterion = await RatingCriteria.findOne({ _id: id, schoolId: school_id });
+    if (!criterion) return res.status(404).json({ error: 'Criterion not found.' });
+
+    // Ratings store the criterion NAME inside each submission. Deleting the
+    // catalogue row does not erase those values, but it would stop the summary
+    // from displaying a criterion whose history still exists. Deactivation is
+    // the safe action once a criterion has been used.
+    const usage = await Rating.countDocuments({
+      schoolId: school_id,
+      targetType: criterion.targetType,
+      'criteria.name': criterion.name
+    });
+    if (usage > 0) {
+      return res.status(409).json({
+        error: `This criterion is used by ${usage} submitted rating${usage === 1 ? '' : 's'}. Deactivate it instead to preserve the historical results.`,
+        code: 'criterion_in_use',
+        usage
+      });
+    }
+
+    await criterion.deleteOne();
+    await recordRatingSettings(school_id, req, 'Ratings & feedback', {
+      part: 'criterion-delete',
+      targetType: criterion.targetType,
+      name: criterion.name
+    });
     res.json({ ok: true });
-  } catch {
+  } catch (err) {
+    console.error('[ratings.js] criterion delete', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.post('/criteria/reorder', requireDirector, async (req, res) => {
+  const { targetType, orderedIds, expectedOrders } = req.body || {};
+  const { school_id } = req.session;
+  try {
+    if (!TARGET_TYPES.includes(targetType)) {
+      return res.status(400).json({ error: 'Choose a valid rating category.', field: 'targetType' });
+    }
+    if (!Array.isArray(orderedIds)) {
+      return res.status(400).json({ error: 'orderedIds must be an array.', field: 'orderedIds' });
+    }
+    if (orderedIds.length > 500) {
+      return res.status(400).json({ error: 'Too many criteria in one reorder.', field: 'orderedIds' });
+    }
+    const ids = orderedIds.map((value) => String(value || ''));
+    if (new Set(ids).size !== ids.length) {
+      return res.status(400).json({ error: 'A criterion was listed twice.', field: 'orderedIds' });
+    }
+
+    const current = await RatingCriteria.find({ schoolId: school_id, targetType })
+      .sort({ order: 1, createdAt: 1 })
+      .lean();
+    const currentById = new Map(current.map((criterion) => [String(criterion._id), criterion]));
+    if (current.length !== ids.length || ids.some((id) => !currentById.has(id))) {
+      return res.status(409).json({
+        error: 'The criteria list changed while you were reordering. Reload and try again.',
+        code: 'criteria_changed'
+      });
+    }
+
+    if (expectedOrders && typeof expectedOrders === 'object') {
+      for (const criterion of current) {
+        const key = String(criterion._id);
+        if (Object.prototype.hasOwnProperty.call(expectedOrders, key)) {
+          if (Number(expectedOrders[key]) !== Number(criterion.order)) {
+            return res.status(409).json({
+              error: 'The criteria order changed while you were reordering. Reload and try again.',
+              code: 'criteria_changed'
+            });
+          }
+        }
+      }
+    }
+
+    const ops = [];
+    ids.forEach((id, index) => {
+      const criterion = currentById.get(id);
+      const nextOrder = (index + 1) * 10;
+      if (Number(criterion.order) !== nextOrder) {
+        ops.push({
+          updateOne: {
+            filter: { _id: criterion._id, schoolId: school_id },
+            update: { $set: { order: nextOrder } }
+          }
+        });
+      }
+    });
+    if (ops.length) await RatingCriteria.bulkWrite(ops);
+
+    const saved = await RatingCriteria.find({ schoolId: school_id, targetType })
+      .sort({ order: 1, createdAt: 1 });
+    await recordRatingSettings(school_id, req, 'Ratings & feedback', {
+      part: 'criteria-reorder',
+      targetType
+    });
+    res.json({ criteria: saved });
+  } catch (err) {
+    console.error('[ratings.js] criteria reorder', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
 
 // ---------- class restrictions (admin) ----------
 
-router.get('/restrictions', requireAdmin, async (req, res) => {
+router.get('/restrictions', requireDirector, async (req, res) => {
   const { school_id } = req.session;
   try {
     const all = await RatingRestriction.find({ schoolId: school_id }).lean();
@@ -336,20 +607,31 @@ router.get('/restrictions', requireAdmin, async (req, res) => {
   }
 });
 
-router.post('/restrictions', requireAdmin, async (req, res) => {
-  const { targetType, excludedGrades } = req.body;
+router.post('/restrictions', requireDirector, async (req, res) => {
+  const { targetType, excludedGrades } = req.body || {};
   const { school_id } = req.session;
   try {
     if (!TARGET_TYPES.includes(targetType)) {
-      return res.status(400).json({ error: 'Invalid target type.' });
+      return res.status(400).json({ error: 'Choose a valid rating category.', field: 'targetType' });
     }
-    const grades = Array.isArray(excludedGrades) ? excludedGrades.map(Number).filter(n => !isNaN(n)) : [];
+    if (!Array.isArray(excludedGrades)) {
+      return res.status(400).json({ error: 'excludedGrades must be an array of grades.', field: 'excludedGrades' });
+    }
+    const grades = [...new Set(excludedGrades.map(Number))].sort((a, b) => a - b);
+    if (grades.some((grade) => !Number.isInteger(grade) || grade < 1 || grade > 12)) {
+      return res.status(400).json({ error: 'Restricted classes must be grades 1 to 12.', field: 'excludedGrades' });
+    }
     await RatingRestriction.updateOne(
       { schoolId: school_id, targetType },
-      { $set: { excludedGrades: [...new Set(grades)] } },
+      { $set: { excludedGrades: grades } },
       { upsert: true }
     );
-    res.json({ ok: true, targetType, excludedGrades: [...new Set(grades)] });
+    await recordRatingSettings(school_id, req, 'Ratings & feedback', {
+      part: 'class-restrictions',
+      targetType,
+      excludedGrades: grades
+    });
+    res.json({ ok: true, targetType, excludedGrades: grades });
   } catch {
     res.status(500).json({ error: 'Server error' });
   }
@@ -698,8 +980,10 @@ router.get('/my-history', requireStudent, async (req, res) => {
 
 // ---------- admin / teacher summaries ----------
 
-// Per-teacher aggregate + reviews, for admin only.
-router.get('/admin-teacher-summary', requireAdmin, async (req, res) => {
+// Per-teacher aggregate + reviews, for the director only. Teacher feedback is
+// private: other staff with an admin portal must not be able to read it just by
+// knowing this URL.
+router.get('/admin-teacher-summary', requireDirector, async (req, res) => {
   const { school_id } = req.session;
   try {
     const teachers = await teacherList(school_id);
@@ -717,15 +1001,19 @@ router.get('/admin-teacher-summary', requireAdmin, async (req, res) => {
 // Full summary of all rated things for the school (admin). Includes teachers,
 // subjects, exams, services and learning resources with per-criterion averages,
 // overall score and recent anonymous reviews.
-router.get('/admin-summary', requireAdmin, async (req, res) => {
+router.get('/admin-summary', requireDirector, async (req, res) => {
   const { school_id } = req.session;
   try {
+    const rangeInfo = ratingDateRange(req.query);
+    if (rangeInfo.error) return res.status(400).json({ error: rangeInfo.error });
+    const range = rangeInfo.range;
+
     const [teachers, subjects, exams, services, resources] = await Promise.all([
       (async () => {
         const list = await teacherList(school_id);
         return Promise.all(list.map(async (t) => {
-          const s = await aggregate(school_id, 'teacher', t.targetId);
-          const revs = await reviews(school_id, 'teacher', t.targetId);
+          const s = await aggregate(school_id, 'teacher', t.targetId, range);
+          const revs = await reviews(school_id, 'teacher', t.targetId, range);
           return { targetType: 'teacher', targetId: t.targetId, name: t.name, role: t.role, ...s, reviews: revs };
         }));
       })(),
@@ -733,8 +1021,8 @@ router.get('/admin-summary', requireAdmin, async (req, res) => {
         const subs = await Subject.find({ schoolId: school_id }).lean();
         return Promise.all(subs.map(async (sub) => {
           const t = String(sub._id);
-          const s = await aggregate(school_id, 'subject', t);
-          const revs = await reviews(school_id, 'subject', t);
+          const s = await aggregate(school_id, 'subject', t, range);
+          const revs = await reviews(school_id, 'subject', t, range);
           return { targetType: 'subject', targetId: t, name: sub.name, gradeLevel: sub.gradeLevel, ...s, reviews: revs };
         }));
       })(),
@@ -742,8 +1030,8 @@ router.get('/admin-summary', requireAdmin, async (req, res) => {
         const exs = await Exam.find({ schoolId: school_id }).lean();
         return Promise.all(exs.map(async (ex) => {
           const t = String(ex._id);
-          const s = await aggregate(school_id, 'exam', t);
-          const revs = await reviews(school_id, 'exam', t);
+          const s = await aggregate(school_id, 'exam', t, range);
+          const revs = await reviews(school_id, 'exam', t, range);
           const subject = ex.subjectId
             ? await Subject.findOne({ _id: ex.subjectId, schoolId: school_id }).select('name').lean()
             : null;
@@ -751,22 +1039,58 @@ router.get('/admin-summary', requireAdmin, async (req, res) => {
         }));
       })(),
       (async () => Promise.all(SERVICES.map(async (sv) => {
-        const s = await aggregate(school_id, 'service', sv.id);
-        const revs = await reviews(school_id, 'service', sv.id);
+        const s = await aggregate(school_id, 'service', sv.id, range);
+        const revs = await reviews(school_id, 'service', sv.id, range);
         return { targetType: 'service', targetId: sv.id, name: sv.name, ...s, reviews: revs };
       })))(),
       (async () => {
         const list = await LearningResource.find({ schoolId: school_id }).lean();
         return Promise.all(list.map(async (r) => {
           const t = String(r._id);
-          const s = await aggregate(school_id, 'learningResource', t);
-          const revs = await reviews(school_id, 'learningResource', t);
+          const s = await aggregate(school_id, 'learningResource', t, range);
+          const revs = await reviews(school_id, 'learningResource', t, range);
           return { targetType: 'learningResource', targetId: t, name: r.title || 'Resource', ...s, reviews: revs };
         }));
       })()
     ]);
-    res.json({ teachers, subjects, exams, services, resources });
-  } catch {
+
+    // Headline figures for the Settings summary. They are derived from the same
+    // rows returned above, so a category's count always matches its card list.
+    const categories = {
+      teacher: teachers,
+      subject: subjects,
+      exam: exams,
+      service: services,
+      learningResource: resources
+    };
+    const stats = { totalRatings: 0, categories: {} };
+    for (const [key, rows] of Object.entries(categories)) {
+      const ratings = rows.reduce((sum, row) => sum + Number(row.ratingCount || 0), 0);
+      const scored = rows.reduce((sum, row) => sum + Number(row.ratingCount || 0), 0);
+      const weighted = rows.reduce((sum, row) => sum + Number(row.overall || 0) * Number(row.ratingCount || 0), 0);
+      stats.totalRatings += ratings;
+      stats.categories[key] = {
+        targets: rows.length,
+        ratedTargets: rows.filter((row) => Number(row.ratingCount || 0) > 0).length,
+        ratings,
+        average: scored ? +(weighted / scored).toFixed(2) : 0
+      };
+    }
+
+    res.json({
+      teachers,
+      subjects,
+      exams,
+      services,
+      resources,
+      stats,
+      range: {
+        from: req.query.from || null,
+        to: req.query.to || null
+      }
+    });
+  } catch (err) {
+    console.error('[ratings.js] admin summary', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

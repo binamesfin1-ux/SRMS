@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { assetUrl } from '../../api';
 import Icon from '../Icon';
 import BrandMark from '../BrandMark';
 import ThemeToggle from '../ThemeToggle';
@@ -134,17 +135,19 @@ export default function AppShell({
   const name = session ? displayName(session) : '';
   const roleLabel = ROLE_LABELS[session?.role] || session?.portal || '';
 
-  // School Settings is the director's screen; teachers and the other staff
-  // roles have no business there, so the account-menu shortcut is shown only
-  // to the director (whose session role is the literal 'admin').
-  const canOpenSettings = session?.role === 'admin' || session?.role === 'director';
+  // Settings belongs to the director and the academic coordinator. They own
+  // different parts of it, and the server still enforces each part, but both
+  // need a direct route to the workspace they can change.
+  const canOpenSettings = ['admin', 'director', 'academics'].includes(session?.role);
+  const settingsPath = session?.role === 'academics' ? '/academics/settings' : '/admin/settings';
+  const logoSrc = logo ? assetUrl(logo) : '';
 
   return (
     <div className={rootClass} style={style}>
       <aside className="shell-sidebar" aria-label="Main navigation">
         <div className="shell-brand">
           <span className="shell-mark">
-            {logo ? <img src={logo} alt="" /> : <BrandMark fill />}
+            {logoSrc ? <img src={logoSrc} alt="" /> : <BrandMark fill />}
           </span>
           <span className="shell-brand-text">
             <strong>EduOS</strong>
@@ -249,7 +252,7 @@ export default function AppShell({
                       type="button"
                       role="menuitem"
                       className="shell-account-item"
-                      onClick={() => { setAccountMenu(false); navigate('/admin/settings'); }}
+                      onClick={() => { setAccountMenu(false); navigate(settingsPath); }}
                     >
                       <Icon name="settings" size={15} /> Settings
                     </button>

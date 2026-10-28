@@ -34,6 +34,7 @@ export const academicsLinks = [
   { to: 'chat', label: 'Messages', icon: 'chat' },
   { to: 'chat-monitor', label: 'Chat Monitor', icon: 'shield' },
   { to: 'family-portal', label: 'Family Portal', icon: 'chat' },
+  { to: 'settings', label: 'School Settings', icon: 'settings' },
   { to: 'profile', label: 'Me', icon: 'user', avatar: true },
   { to: 'bnexus', label: 'BnexusAI', icon: 'bot' }
 ];
@@ -44,7 +45,7 @@ const SECTIONS = {
   People: ['students', 'teachers', 'staff-categories'],
   Grading: ['marks-entry', 'exams', 'practice-quizzes', 'report-cards'],
   Operations: ['absence', 'attendance', 'learning-resources', 'chat', 'chat-monitor', 'family-portal', 'bnexus'],
-  Account: ['profile']
+  Account: ['settings', 'profile']
 };
 
 export default function AcademicsLayout() {

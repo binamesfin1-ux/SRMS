@@ -1,7 +1,8 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import api, { fetchMe } from '../api';
 
 const AuthContext = createContext(null);
+const BRANDING_KEY = 'eduos.school-branding';
 
 // A dev cold start (or a brief network drop) can make the first /auth/me fail
 // with a transport error while the API is still binding its port. That is not
@@ -32,6 +33,7 @@ async function fetchSession() {
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(null);
   const [loading, setLoading] = useState(true);
+  const lastRefresh = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -41,6 +43,48 @@ export function AuthProvider({ children }) {
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, []);
+
+  // School branding is stored on the school, not inside each user's token. A
+  // director who uploads a new logo updates their own session immediately, but
+  // every other signed-in person would keep the old mark until they signed out.
+  // Refresh quietly when the window regains focus, when another tab announces a
+  // branding change, or when the tab becomes visible again. The throttle keeps
+  // ordinary alt-tabbing from turning into a request storm.
+  useEffect(() => {
+    if (!session) return undefined;
+    let cancelled = false;
+
+    const refresh = async () => {
+      if (Date.now() - lastRefresh.current < 15000) return;
+      lastRefresh.current = Date.now();
+      try {
+        const response = await fetchMe();
+        if (!cancelled && response.data.loggedIn && response.data.session) {
+          setSession(response.data.session);
+        }
+      } catch {
+        // A focus refresh is best effort; the existing session stays usable.
+      }
+    };
+
+    const onFocus = () => refresh();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    const onStorage = (event) => {
+      if (event.key === BRANDING_KEY) refresh();
+    };
+
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [session]);
 
   const logout = async () => {
     try { await api.post('/auth/logout'); } catch { /* signing out locally regardless */ }

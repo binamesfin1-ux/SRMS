@@ -8,7 +8,8 @@ const groups = [
     items: [
       { to: '/parent/dashboard', label: 'Dashboard', icon: 'dashboard' },
       { to: '/parent/analytics', label: 'Subject Analytics', icon: 'trend' },
-      { to: '/parent/reports', label: 'AI Reports', icon: 'bot' }
+      { to: '/parent/attention-reports', label: 'Attention Reports', icon: 'alert' },
+      { to: '/parent/reports', label: 'Report Cards', icon: 'award' }
     ]
   },
   {

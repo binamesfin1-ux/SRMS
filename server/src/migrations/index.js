@@ -29,7 +29,9 @@ const migrations = [
   require('./005-transfer-register'),
   require('./006-absence-workflow-types'),
   require('./007-report-card-revisions'),
-  require('./008-school-event-management')
+  require('./008-school-event-management'),
+  require('./009-family-attention-unique'),
+  require('./010-settings-integrity')
 ];
 
 function isMigration(m) {

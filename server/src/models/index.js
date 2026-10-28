@@ -137,6 +137,11 @@ const SchoolSchema = new mongoose.Schema({
   // School branding chosen by the director under Settings. A path under
   // /uploads/branding (publicly served) so every workspace shell can render it.
   logo: { type: String, default: '' },
+  // When any school-wide setting last changed. Settings are edited from several
+  // places (logo, pass rules, EES subjects, rating criteria), so this one stamp
+  // is what the Settings header reports as "last saved" instead of each page
+  // guessing from its own local state.
+  settingsUpdatedAt: { type: Date, default: null },
   // Per-school atomic counters for generated student IDs, keyed
   // "<PREFIX>-<year>". Incremented with $inc so two concurrent approvals
   // cannot be handed the same ID.
@@ -483,9 +488,13 @@ MarkSchema.index({ schoolId: 1, studentId: 1, subjectId: 1, semester: 1, academi
 
 const PassRuleSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
-  grade: { type: Number, required: true },
+  grade: { type: Number, required: true, min: 1, max: 12 },
   passMark: { type: Number, required: true, min: 0, max: 100 }
-});
+}, { timestamps: true });
+// One rule per grade per school. Without this a repeated save or two concurrent
+// settings requests could create two rows and make the academic calculations
+// dependent on which row Mongo happened to return first.
+PassRuleSchema.index({ schoolId: 1, grade: 1 }, { unique: true });
 
 const ExamSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
@@ -1381,11 +1390,14 @@ RatingSchema.index({ schoolId: 1, voterId: 1, targetType: 1, createdAt: -1 });
 const RatingCriteriaSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
   targetType: { type: String, enum: ['learningResource', 'teacher', 'subject', 'exam', 'service'], required: true },
-  name: { type: String, required: true },
+  name: { type: String, required: true, trim: true, maxlength: 80 },
   active: { type: Boolean, default: true },
   order: { type: Number, default: 0 }
-});
+}, { timestamps: true });
 RatingCriteriaSchema.index({ schoolId: 1, targetType: 1, order: 1 });
+// Duplicate checks and usage lookups both ask "is this name already used by this
+// target type in this school?"; keep that a covered query.
+RatingCriteriaSchema.index({ schoolId: 1, targetType: 1, name: 1 });
 
 // Classes (grades) the admin blocks from rating a given target type.
 // One restriction doc per (school, targetType). Admin chooses WHAT to restrict
@@ -2329,6 +2341,52 @@ const FamilyReportSchema = new mongoose.Schema({
 });
 FamilyReportSchema.index({ schoolId: 1, studentId: 1, semester: 1, academicYear: 1 }, { unique: true });
 
+// ---------------- Family attention reports (automatic) ----------------
+// The system auto-generates one of these per child when something needs the
+// family's attention: frequent absences, marks below the pass mark, a grade
+// decline vs the previous semester, or an unacknowledged attendance alert.
+// Parents see these on /parent/attention-reports and can acknowledge them.
+// Staff can view and (re)generate them on the staff family-portal side.
+const FamilyAttentionReportSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  studentId: { type: String, required: true },
+  semester: { type: Number, enum: [1, 2], required: true },
+  academicYear: { type: String, default: '' },
+  // What triggered the report. Multiple triggers can fire at once.
+  type: {
+    type: String,
+    enum: ['frequent_absence', 'low_marks', 'grade_decline', 'unacknowledged_absence'],
+    required: true
+  },
+  severity: { type: String, enum: ['watch', 'high', 'critical'], default: 'watch' },
+  // Human-readable summary of why this report exists.
+  title: { type: String, default: '' },
+  body: { type: String, default: '' },
+  // Structured triggers so the UI can show "3 absences this month" etc.
+  triggers: [{
+    kind: { type: String, default: '' },
+    label: { type: String, default: '' },
+    value: { type: mongoose.Schema.Types.Mixed, default: null }
+  }],
+  status: { type: String, enum: ['generated', 'acknowledged', 'dismissed', 'resolved'], default: 'generated' },
+  acknowledgedBy: { type: String, default: '' },
+  acknowledgedAt: { type: Date, default: null },
+  // Set when the daily run no longer detects the problem, so a family is not
+  // left staring at a flag that has been fixed.
+  resolvedAt: { type: Date, default: null },
+  // Whether an in-app + email nudge was sent to the linked parent(s).
+  notified: { type: Boolean, default: false },
+  notifiedAt: { type: Date, default: null },
+  link: { type: String, default: '/parent/attention-reports' },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+FamilyAttentionReportSchema.index(
+  { schoolId: 1, studentId: 1, semester: 1, academicYear: 1, type: 1 },
+  { unique: true }
+);
+FamilyAttentionReportSchema.index({ schoolId: 1, status: 1, createdAt: -1 });
+
 // One row per student per academic year; regenerating refreshes the numbers
 // while preserving the comments already written. A transcript is simply every
 // published row for a student, in order.
@@ -2777,6 +2835,7 @@ module.exports = {
   PlatformAlertState: mongoose.model('PlatformAlertState', PlatformAlertStateSchema),
   FamilyMessage: mongoose.model('FamilyMessage', FamilyMessageSchema),
   FamilyReport: mongoose.model('FamilyReport', FamilyReportSchema),
+  FamilyAttentionReport: mongoose.model('FamilyAttentionReport', FamilyAttentionReportSchema),
   ReportCard: mongoose.model('ReportCard', ReportCardSchema),
   StudentCard: mongoose.model('StudentCard', StudentCardSchema),
   TransferRequest: mongoose.model('TransferRequest', TransferRequestSchema),

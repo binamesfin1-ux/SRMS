@@ -7,6 +7,7 @@ const {
 const { requireAdmin, requireStudentOrParent, isDirector } = require('../middleware/auth');
 const { buildSchoolAnalytics } = require('../services/schoolAnalytics');
 const { buildInsights } = require('../services/analyticsInsights');
+const { defaultPassMark, passMarkFor } = require('../services/passMark');
 
 // Academic analytics belong to the academic coordinator and the teachers who
 // teach the classes. Directors may read them for oversight; the registrar has
@@ -21,8 +22,7 @@ function academicDataOnly(req, res, next) {
 const CURRENT_YEAR = () => String(new Date().getFullYear());
 
 async function getPassRule(schoolId, grade) {
-  const rule = await PassRule.findOne({ schoolId, grade });
-  return rule ? rule.passMark : (grade >= 9 ? 80 : 50);
+  return passMarkFor(schoolId, grade);
 }
 
 async function subjectPlan(schoolId, grade, stream) {
@@ -175,7 +175,7 @@ router.get('/grades', requireAdmin, academicDataOnly, async (req, res) => {
     const passRules = await PassRule.find({ schoolId });
     const ruleMap = {};
     passRules.forEach(r => { ruleMap[r.grade] = r.passMark; });
-    const passFor = g => (ruleMap[g] != null ? ruleMap[g] : (g >= 9 ? 80 : 50));
+    const passFor = g => (ruleMap[g] != null ? ruleMap[g] : defaultPassMark(g));
 
     const active = students.filter(s => !s.isSuspended && s.status !== 'inactive');
 
@@ -430,7 +430,7 @@ router.get('/school/legacy', requireAdmin, academicDataOnly, async (req, res) =>
     const passRules = await PassRule.find({ schoolId });
     const ruleMap = {};
     passRules.forEach(r => { ruleMap[r.grade] = r.passMark; });
-    const passFor = g => ruleMap[g] != null ? ruleMap[g] : (g >= 9 ? 80 : 50);
+    const passFor = g => ruleMap[g] != null ? ruleMap[g] : defaultPassMark(g);
 
     // Pass-rate by evaluated average per student (all recorded subjects).
     const studentsEvaluated = students.map(s => {
@@ -513,7 +513,7 @@ router.get('/failed-students', requireAdmin, academicDataOnly, async (req, res) 
     const passRules = await PassRule.find({ schoolId });
     const ruleMap = {};
     passRules.forEach(r => { ruleMap[r.grade] = r.passMark; });
-    const passFor = g => ruleMap[g] != null ? ruleMap[g] : (g >= 9 ? 80 : 50);
+    const passFor = g => ruleMap[g] != null ? ruleMap[g] : defaultPassMark(g);
 
     const subjectsByGrade = {};
     const allSubjects = await Subject.find({ schoolId }).select('name isEes gradeLevel');

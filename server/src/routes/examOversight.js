@@ -18,6 +18,7 @@ const { requirePermission } = require('../middleware/auth');
 const { PERMISSIONS } = require('../auth/permissions');
 const { applyScheduleBulk } = require('../services/examSchedule');
 const { getPassMark } = require('../services/recommendations');
+const { defaultPassMark } = require('../services/passMark');
 
 function isOversightRole(session) {
   return isDirector(session) || isAcademic(session);
@@ -374,15 +375,31 @@ router.get('/insights', requirePermission(PERMISSIONS.EXAMS_VIEW), async (req, r
     ]);
     const qMap = new Map(questionCounts.map(x => [String(x._id), x.count]));
     const rMap = new Map(results.map(x => [String(x._id), x]));
+    // The aggregate above used to hardcode a 50% pass threshold, which
+    // contradicted the school's own pass rules (Grade 9-10 default to 80). The
+    // submitted scores are already loaded, so the pass count is computed with
+    // the same per-grade mark the report card uses.
+    const scoresByExam = new Map();
+    for (const row of submitted) {
+      const key = String(row.examId);
+      const list = scoresByExam.get(key) || [];
+      list.push(Number(row.score));
+      scoresByExam.set(key, list);
+    }
     const passMarks = {};
     for (const g of [...new Set(exams.map(e => e.gradeLevel))]) {
       passMarks[g] = await getPassMark(schoolId, g);
     }
     const examSummaries = exams.map(exam => {
       const r = rMap.get(String(exam._id));
-      const pm = passMarks[exam.gradeLevel] != null ? passMarks[exam.gradeLevel] : 50;
-      const passed = r ? r.passed : 0;
-      const count = r ? r.count : 0;
+      const pm = passMarks[exam.gradeLevel] != null
+        ? passMarks[exam.gradeLevel]
+        : defaultPassMark(exam.gradeLevel);
+      const scores = scoresByExam.get(String(exam._id)) || [];
+      const count = scores.length || (r ? r.count : 0);
+      const passed = scores.length
+        ? scores.filter(score => score >= pm).length
+        : (r ? r.passed : 0);
       return {
         examId: exam._id,
         title: exam.title,

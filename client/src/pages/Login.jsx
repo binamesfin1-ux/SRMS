@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import api from '../api';
+import api, { assetUrl } from '../api';
 import { useAuth } from '../context/AuthContext';
 import BrandMark from '../components/BrandMark';
 import { staffLanding } from '../components/RootRedirect';
@@ -149,7 +149,7 @@ export default function UnifiedLogin() {
       <div className="login-card glass">
         <div style={{ textAlign: 'center', marginBottom: 20 }}>
           {selectedSchool && selectedSchool.logo
-            ? <img src={selectedSchool.logo} alt={selectedSchool.name} className="login-school-logo" />
+            ? <img src={assetUrl(selectedSchool.logo)} alt={selectedSchool.name} className="login-school-logo" />
             : (
               <>
                 <BrandMark size={34} style={{ margin: '0 auto 10px' }} />

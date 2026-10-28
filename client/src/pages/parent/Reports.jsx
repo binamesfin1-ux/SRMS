@@ -1,142 +1,191 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import api from '../../api';
 import ReportCardDocument from '../../components/report/ReportCardDocument';
 import '../pages.css';
+import './familyPortal.css';
+
+const TYPE_LABEL = {
+  frequent_absence: 'Frequent absences',
+  low_marks: 'Low marks',
+  grade_decline: 'Grade decline',
+  unacknowledged_absence: 'Unanswered absence alert'
+};
+
+function isOpen(report) {
+  return report.status !== 'acknowledged' && report.status !== 'dismissed' && report.status !== 'resolved';
+}
+
+function fmtDate(value) {
+  if (!value) return '—';
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
 
 export default function ParentReports() {
-  const [reports, setReports] = useState([]);
+  const navigate = useNavigate();
   const [children, setChildren] = useState([]);
-  const [active, setActive] = useState(null);
-  const [studentSel, setStudentSel] = useState('');
-  const [sem, setSem] = useState(1);
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState('');
-  // Official, published report cards (item 15) — the school's record, as
-  // opposed to the AI narrative below.
   const [cards, setCards] = useState([]);
-  const [openCard, setOpenCard] = useState(null);
+  const [attention, setAttention] = useState([]);
+  const [openCardId, setOpenCardId] = useState('');
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    api.get('/family/children').then(res => {
-      setChildren((res.data.children || []).map(c => c.student));
-    }).catch(() => {});
-    api.get('/family/reports').then(res => setReports(res.data.reports || [])).catch(() => {});
-    api.get('/family/report-cards').then(res => setCards(res.data.cards || [])).catch(() => {});
+    Promise.all([
+      api.get('/family/children').then(res => {
+        setChildren((res.data.children || []).map(c => c.student).filter(Boolean));
+      }).catch(() => setChildren([])),
+      api.get('/family/report-cards').then(res => setCards(res.data.cards || [])).catch(() => setCards([])),
+      api.get('/family/attention-reports').then(res => setAttention(res.data.reports || [])).catch(() => setAttention([]))
+    ]).finally(() => setLoading(false));
   }, []);
 
-  const refresh = useCallback(async (id) => {
-    const res = await api.get('/family/reports').catch(() => null);
-    if (!res) return;
-    const list = res.data.reports || [];
-    setReports(list);
-    const found = list.find(r => r._id === id);
-    if (found) setActive(found);
-  }, []);
-
-  // Poll only while a report is actually still generating. This effect had no
-  // dependency array, so it re-ran after every render and re-scheduled a
-  // timeout each time — an unbounded render loop.
-  useEffect(() => {
-    if (!active || active.status !== 'generating') return;
-    const timer = setTimeout(() => refresh(active._id), 2500);
-    return () => clearTimeout(timer);
-  }, [active, refresh]);
-
-  const generate = async () => {
-    if (!studentSel) return setMsg('Select a child first.');
-    setBusy(true); setMsg('');
-    try {
-      const res = await api.post(`/family/staff/report/${studentSel}/${sem}`, null, {
-        headers: { 'Content-Type': 'application/json' }
-      });
-      setMsg('Report generation started. It appears here when ready.');
-      setActive(res.data.report);
-    } catch (e) {
-      setMsg(e.response?.data?.error || 'Generation failed.');
-    }
-    setBusy(false);
-  };
+  const openCards = useMemo(() => attention.filter(isOpen), [attention]);
+  const selectedCard = cards.find(card => card._id === openCardId) || cards[0] || null;
 
   return (
     <div className="page fade-in">
-      <h2 className="page-title">Reports</h2>
-
-      <div className="glass panel" style={{ marginBottom: 16 }}>
-        <div className="panel-title">Official report cards</div>
-        {cards.length === 0 ? (
-          <div className="text-muted" style={{ fontSize: 13 }}>
-            Your school has not published a report card for your children yet. Published cards appear
-            here with the exact grades, rank and attendance the school released.
+      <section className="fp-hero">
+        <div className="fp-hero-kicker">Records</div>
+        <h1>Reports</h1>
+        <p>
+          The official report cards the school has published for your children, plus the
+          automatic attention reports that explain where support may be needed.
+        </p>
+        <div className="fp-hero-stats">
+          <div className="fp-hero-stat">
+            <b>{cards.length}</b>
+            <span>Published report cards</span>
           </div>
-        ) : (
-          <>
-            <div className="filters" style={{ marginBottom: 10, flexWrap: 'wrap' }}>
-              {cards.map(c => (
+          <div className="fp-hero-stat">
+            <b style={{ color: openCards.length ? 'var(--danger)' : 'var(--accent)' }}>{openCards.length}</b>
+            <span>Open attention reports</span>
+          </div>
+          <div className="fp-hero-stat">
+            <b>{children.length}</b>
+            <span>{children.length === 1 ? 'Child linked' : 'Children linked'}</span>
+          </div>
+        </div>
+      </section>
+
+      <div className="fp-section-head">
+        <div>
+          <h2 className="fp-section-title">
+            Attention reports
+            {openCards.length > 0 && <span className="fp-count">{openCards.length}</span>}
+          </h2>
+          <p className="fp-section-sub">Created automatically by the school system — frequent absence, low marks, grade decline or an unanswered absence alert.</p>
+        </div>
+        <button className="fp-link" onClick={() => navigate('/parent/attention-reports')}>
+          Manage reports →
+        </button>
+      </div>
+
+      {attention.length === 0 ? (
+        <div className="fp-card">
+          <div className="fp-empty">
+            <div className="fp-empty-icon" aria-hidden="true">✅</div>
+            <div className="fp-empty-title">No attention reports</div>
+            <div className="fp-empty-hint">Nothing needs your attention right now. New reports appear here automatically.</div>
+          </div>
+        </div>
+      ) : (
+        <div className="fp-grid fp-grid--attention">
+          {attention.slice(0, 6).map(report => {
+            const open = isOpen(report);
+            return (
+              <article
+                key={report._id}
+                className="fp-card fp-card--attention"
+                style={{ '--sev-color': open ? 'var(--amber)' : 'var(--divider)' }}
+              >
+                <div className="fp-attention-head">
+                  <span className="fp-attention-icon" aria-hidden="true">{open ? '⚠️' : '✅'}</span>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="fp-attention-title">{TYPE_LABEL[report.type] || report.type}</div>
+                    <div className="fp-attention-child">{report.studentName}</div>
+                  </div>
+                  <span className={`fp-pill ${open ? `fp-pill--${report.severity || 'watch'}` : report.status === 'resolved' ? 'fp-pill--muted' : 'fp-pill--ok'}`} style={{ marginLeft: 'auto' }}>
+                    {open ? report.severity : report.status === 'resolved' ? 'Resolved' : 'Acknowledged'}
+                  </span>
+                </div>
+                <p className="fp-attention-body">{report.body || report.title}</p>
+                <div className="fp-attention-foot">
+                  <span className="fp-attention-date">{fmtDate(report.createdAt)}</span>
+                  <button className="btn btn-ghost btn-sm" onClick={() => navigate('/parent/attention-reports')}>
+                    {open ? 'Acknowledge' : 'Open'}
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="fp-section-head">
+        <div>
+          <h2 className="fp-section-title">Official report cards</h2>
+          <p className="fp-section-sub">Frozen, published records — the exact grades, rank and attendance the school released.</p>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="fp-skeleton" />
+      ) : cards.length === 0 ? (
+        <div className="fp-card">
+          <div className="fp-empty">
+            <div className="fp-empty-icon" aria-hidden="true">🏅</div>
+            <div className="fp-empty-title">No published report card yet</div>
+            <div className="fp-empty-hint">
+              Your school has not published a report card for your children. When it does, the full
+              document appears here to view and print.
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="fp-split">
+          <div className="fp-card">
+            <div className="fp-section-title" style={{ fontSize: 14, marginBottom: 12 }}>Available cards</div>
+            <div className="fp-thread-list" style={{ maxHeight: 520 }}>
+              {cards.map(card => (
                 <button
-                  key={c._id}
-                  className={`btn btn-sm ${openCard?._id === c._id ? 'btn-primary' : 'btn-ghost'}`}
-                  onClick={() => setOpenCard(c)}
+                  key={card._id}
+                  type="button"
+                  className={`fp-thread${selectedCard?._id === card._id ? ' is-active' : ''}`}
+                  onClick={() => setOpenCardId(card._id)}
                 >
-                  {c.studentName} · {c.academicYear || `Grade ${c.grade}`}
+                  <span className="fp-thread-avatar">{(card.studentName || '?')[0]?.toUpperCase()}</span>
+                  <span className="fp-thread-main">
+                    <span className="fp-thread-name" style={{ display: 'block' }}>{card.studentName || card.studentId}</span>
+                    <span className="fp-thread-sub" style={{ display: 'block' }}>
+                      {card.academicYear || `Grade ${card.grade}`}
+                      {card.semester ? ` · Semester ${card.semester}` : ''}
+                    </span>
+                  </span>
+                  <span className={`fp-pill ${card.status === 'published' ? 'fp-pill--ok' : 'fp-pill--muted'}`}>
+                    {card.status === 'published' ? 'Published' : 'Draft'}
+                  </span>
                 </button>
               ))}
             </div>
-            {openCard && (
-              <>
-                <ReportCardDocument report={openCard.presentation} rawCard={openCard} />
-              </>
-            )}
-          </>
-        )}
-      </div>
-
-      <div className="glass panel" style={{ marginBottom: 16, display: 'flex', alignItems: 'flex-end', gap: 12, flexWrap: 'wrap' }}>
-        <div>
-          <label className="lb">Child</label>
-          <select value={studentSel} onChange={e => setStudentSel(e.target.value)}>
-            <option value="">Select…</option>
-            {children.map(c => <option key={c.studentId} value={c.studentId}>{c.firstName} {c.lastName}</option>)}
-          </select>
-        </div>
-        <div>
-          <label className="lb">Semester</label>
-          <select value={sem} onChange={e => setSem(Number(e.target.value))}>
-            <option value={1}>Semester 1</option>
-            <option value={2}>Semester 2</option>
-          </select>
-        </div>
-        <button className="btn btn-primary" onClick={generate} disabled={busy}>
-          {busy ? 'Requesting…' : 'Generate AI Report'}
-        </button>
-        {msg && <div className="text-muted" style={{ fontSize: 13 }}>{msg}</div>}
-      </div>
-
-      {reports.length === 0 ? <div className="empty">No reports yet. Use the form above to request one from your school.</div> : (
-        <div style={{ display: 'grid', gridTemplateColumns: '300px 1fr', gap: 20 }} className="respons-grid">
-          <div className="glass panel">
-            <div className="panel-title">Generated Reports</div>
-            {reports.map(r => (
-              <button key={r._id} className="btn btn-ghost btn-block" style={{ textAlign: 'left', marginBottom: 8 }}
-                onClick={() => { setActive(r); setMsg(''); }}>
-                <div><strong>{r.studentId}</strong> · Sem {r.semester} · {r.academicYear}</div>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  {r.status === 'ready' ? 'Ready' : r.status === 'failed' ? 'Failed' : 'Generating…'}
-                </div>
-              </button>
-            ))}
           </div>
 
-          <div className="glass panel">
-            {!active ? <div className="empty">Select a report to read it.</div> : (
-              <>
-                <div className="panel-title">Report · {active.studentId} · Semester {active.semester} · {active.academicYear}</div>
-                {active.status === 'generating' && <div className="text-muted" style={{ marginTop: 8 }}>Generating… this can take a minute. This page refreshes automatically.</div>}
-                {active.status === 'failed' && <div className="error-text" style={{ marginTop: 8 }}>{active.error || 'Generation failed. BnexusAI may be offline.'}</div>}
-                {active.status === 'ready' && (
-                  <pre style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', lineHeight: 1.7, fontSize: 14 }}>{active.html}</pre>
-                )}
-                <div className="text-muted" style={{ fontSize: 12, marginTop: 12 }}>Generated {new Date(active.updatedAt || active.createdAt).toLocaleString()}</div>
-              </>
+          <div className="fp-card">
+            <div className="fp-row" style={{ marginBottom: 12 }}>
+              <div>
+                <div className="fp-section-title" style={{ fontSize: 14 }}>{selectedCard?.studentName || 'Report card'}</div>
+                <div className="fp-muted">
+                  {selectedCard?.academicYear || ''}
+                  {selectedCard?.semester ? ` · Semester ${selectedCard.semester}` : ''}
+                </div>
+              </div>
+              <span className="fp-spacer" />
+              <button className="btn btn-ghost btn-sm" onClick={() => window.print()}>Print</button>
+            </div>
+            {selectedCard ? (
+              <ReportCardDocument report={selectedCard.presentation} rawCard={selectedCard} />
+            ) : (
+              <div className="fp-muted">Select a card to view it.</div>
             )}
           </div>
         </div>

@@ -1,13 +1,15 @@
 const express = require('express');
 const router = express.Router();
 const {
-  Parent, Student, Subject, Mark, PassRule, Attendance,
-  FamilyMessage, FamilyReport
+  Parent, Student, Subject, Mark, Attendance,
+  FamilyMessage, FamilyReport, FamilyAttentionReport
 } = require('../models');
-const { requireParent, requireStudent, requireAdmin, isTeacher } = require('../middleware/auth');
+const { requireParent, requireStudent, requireAdmin, isTeacher, isRegistrar } = require('../middleware/auth');
 const { makeUploader } = require('../utils/upload');
 const { VOICE_MB, describeUploadError } = require('../utils/uploadLimits');
 const { logAudit } = require('../services/audit');
+const { generateForSchool } = require('../services/familyAttention');
+const { passMarkFor } = require('../services/passMark');
 
 const { upload: voiceUpload } = makeUploader('family', ['.mp3', '.aac', '.wav', '.ogg', '.webm', '.m4a'], VOICE_MB);
 
@@ -42,8 +44,7 @@ function guardThread(req, res, next) {
 
 async function studentDashboardQuiet(schoolId, student) {
   try {
-    const passRule = await PassRule.findOne({ schoolId, grade: student.grade });
-    const passMark = passRule ? passRule.passMark : (student.grade >= 9 ? 80 : 50);
+    const passMark = await passMarkFor(schoolId, student.grade);
     const subjectFilter = { schoolId, gradeLevel: student.grade };
     if (student.grade > 10 && student.stream) subjectFilter.stream = student.stream;
     const subjects = await Subject.find(subjectFilter);
@@ -122,6 +123,129 @@ router.get('/reports/:studentId', requireParent, async (req, res) => {
     res.status(500).json({ error: 'Server error' });
   }
 });
+
+// ---------- Automatic family attention reports ----------
+// System-generated flags (frequent absence, low marks, grade decline,
+// unacknowledged absence) that the family should see. Each report is created
+// once per (student, semester, type) so repeat runs don't spam the family.
+
+router.get('/attention-reports', requireParent, async (req, res) => {
+  try {
+    const studentIds = req.parent.studentIds || [];
+    const reports = await FamilyAttentionReport.find({
+      schoolId: req.session.school_id,
+      studentId: { $in: studentIds }
+    }).sort({ createdAt: -1 }).lean();
+    const students = await Student.find({
+      schoolId: req.session.school_id,
+      studentId: { $in: studentIds }
+    }).select('studentId firstName lastName grade section stream').lean();
+    const sMap = {};
+    students.forEach(s => { sMap[s.studentId] = s; });
+    res.json({
+      reports: reports.map(r => {
+        const s = sMap[r.studentId];
+        return {
+          ...r,
+          studentName: s ? `${s.firstName} ${s.lastName}` : r.studentId,
+          grade: s ? s.grade : null,
+          section: s ? s.section : ''
+        };
+      })
+    });
+  } catch  {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.get('/attention-reports/:id', requireParent, async (req, res) => {
+  try {
+    const studentIds = req.parent.studentIds || [];
+    const report = await FamilyAttentionReport.findOne({
+      _id: req.params.id,
+      schoolId: req.session.school_id,
+      studentId: { $in: studentIds }
+    }).lean();
+    if (!report) return res.status(404).json({ error: 'Report not found.' });
+    const student = await Student.findOne({
+      schoolId: req.session.school_id,
+      studentId: report.studentId
+    }).select('studentId firstName lastName grade section stream').lean();
+    res.json({ report: { ...report, studentName: student ? `${student.firstName} ${student.lastName}` : report.studentId } });
+  } catch  {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.post('/attention-reports/:id/acknowledge', requireParent, async (req, res) => {
+  try {
+    const studentIds = req.parent.studentIds || [];
+    const report = await FamilyAttentionReport.findOne({
+      _id: req.params.id,
+      schoolId: req.session.school_id,
+      studentId: { $in: studentIds }
+    });
+    if (!report) return res.status(404).json({ error: 'Report not found.' });
+    report.status = 'acknowledged';
+    report.acknowledgedBy = req.session.username;
+    report.acknowledgedAt = new Date();
+    await report.save();
+    await logAudit({
+      schoolId: req.session.school_id, actorType: 'parent', actorId: req.session.username,
+      action: 'family_attention_acknowledge', targetType: 'familyAttentionReport', targetId: String(report._id),
+      details: { studentId: report.studentId, type: report.type }
+    });
+    res.json({ ok: true, report });
+  } catch  {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// ---------- Staff side: view and (re)generate attention reports ----------
+
+router.get('/staff/attention-reports', requireAdmin, staffOnly, async (req, res) => {
+  try {
+    const reports = await FamilyAttentionReport.find({ schoolId: req.session.school_id })
+      .sort({ createdAt: -1 }).limit(200).lean();
+    const studentIds = [...new Set(reports.map(r => r.studentId))];
+    const students = await Student.find({ schoolId: req.session.school_id, studentId: { $in: studentIds } })
+      .select('studentId firstName lastName grade section stream').lean();
+    const sMap = {};
+    students.forEach(s => { sMap[s.studentId] = s; });
+    res.json({
+      reports: reports.map(r => {
+        const s = sMap[r.studentId];
+        return {
+          ...r,
+          studentName: s ? `${s.firstName} ${s.lastName}` : r.studentId,
+          grade: s ? s.grade : null,
+          section: s ? s.section : ''
+        };
+      })
+    });
+  } catch  {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.post('/staff/attention-reports/generate', requireAdmin, staffOnly, async (req, res) => {
+  try {
+    const academicYear = req.body.academicYear || String(new Date().getFullYear());
+    const semester = parseInt(req.body.semester || '1', 10);
+    if (![1, 2].includes(semester)) return res.status(400).json({ error: 'Semester must be 1 or 2.' });
+    const created = await generateForSchool(req.session.school_id, academicYear, semester);
+    await logAudit({
+      schoolId: req.session.school_id, actorType: 'admin', actorId: req.session.admin_id,
+      action: 'family_attention_generate', targetType: 'familyAttentionReport', targetId: 'bulk',
+      details: { academicYear, semester, count: created.length }
+    });
+    res.json({ ok: true, generated: created.length, reports: created });
+  } catch (err) {
+    console.error('[family.js] attention generate', err);
+    res.status(500).json({ error: err.message || 'Failed to generate attention reports.' });
+  }
+});
+
 
 // ---------- Messaging ----------
 // GET /api/family/search — search message text in this parent's own family
@@ -260,8 +384,13 @@ router.post('/voice/:studentId', requireParent, guardThread, voiceUpload.single(
 });
 
 // ---------- Admin / teacher side of the family portal ----------
+// Teaching staff and the admissions office both have a Family Portal entry in
+// their own workspace, so both may read threads and attention reports. The
+// cafeteria manager has no family-facing duties and stays out.
 function staffOnly(req, res, next) {
-  if (!isTeacher(req.session)) return res.status(403).json({ error: 'Forbidden. Staff access required.' });
+  if (!isTeacher(req.session) && !isRegistrar(req.session)) {
+    return res.status(403).json({ error: 'Forbidden. Staff access required.' });
+  }
   next();
 }
 

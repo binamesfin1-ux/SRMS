@@ -2,13 +2,14 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const router = express.Router();
 const {
-  Student, Subject, Mark, PassRule, Exam, ExamSession, ExamQuestion,
+  Student, Subject, Mark, Exam, ExamSession, ExamQuestion,
   StudentWarning, ExamAnswer, AcademicYear, Term, Semester, ExamSchedule, SchoolEvent, Attendance, School
 } = require('../models');
 const { requireStudent } = require('../middleware/auth');
 const { applySchedule, applyScheduleBulk } = require('../services/examSchedule');
 const eventService = require('../services/events');
 const { cardFromDashboard, buildPresentation } = require('../services/reportPresentation');
+const { passMarkFor, passMarkMap } = require('../services/passMark');
 
 // A student editing their own record is reported to the academic office and
 // the director — the body the record belongs to — and lands in the audit trail.
@@ -36,28 +37,14 @@ async function reportStudentProfileChange(schoolId, studentId, summary) {
 const CALCULATOR_MAX_ATTEMPTS = 8;
 
 async function getPassMark(schoolId, grade) {
-  const rule = await PassRule.findOne({ schoolId, grade });
-  if (rule) return rule.passMark;
-  if (grade >= 1 && grade <= 8) return 50;
-  if (grade >= 9 && grade <= 10) return 80;
-  return 75;
+  return passMarkFor(schoolId, grade);
 }
 
 // Pass marks in one batch. A student's archive spans several grade levels, and
 // the threshold is a property of the grade, not of the student — so Grade 5's
 // 50% must not be applied to a paper they sat in Grade 9 against an 80% rule.
 async function getPassMarks(schoolId, grades) {
-  const wanted = [...new Set(grades.map(Number).filter(g => Number.isInteger(g)))];
-  if (wanted.length === 0) return new Map();
-  const rules = await PassRule.find({ schoolId, grade: { $in: wanted } }).select('grade passMark');
-  const byGrade = new Map(rules.map(r => [r.grade, r.passMark]));
-  return new Map(wanted.map(g => [g, byGrade.has(g) ? byGrade.get(g) : defaultPassMark(g)]));
-}
-
-function defaultPassMark(grade) {
-  if (grade >= 1 && grade <= 8) return 50;
-  if (grade >= 9 && grade <= 10) return 80;
-  return 75;
+  return passMarkMap(schoolId, grades);
 }
 
 // The exam-day timetable for the student's own grade. Read-only: the academic

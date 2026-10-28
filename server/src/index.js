@@ -14,6 +14,7 @@ const { WebSocketServer } = require('./ws');
 const { verifyToken } = require('./middleware/auth');
 const { oversightGate } = require('./middleware/oversight');
 const mongoose_models = require('./models');
+const { generateForSchool } = require('./services/familyAttention');
 
 // Paths that must keep working while a school is suspended, otherwise nobody
 // can sign in or resolve the suspension.
@@ -320,6 +321,50 @@ if (require.main === module) {
       // monitor is running.
       const { startPlatformAlertMonitor } = require('./services/platformAlerts');
       startPlatformAlertMonitor();
+
+      // Auto-generate family attention reports once a day at 02:00 local time so
+      // families see students who need attention (frequent absence, low marks,
+      // grade decline, unacknowledged alerts) without staff having to run it.
+      // Runs once at boot so the first login already has current flags.
+      const { School } = require('./models');
+      async function scheduleFamilyAttention() {
+        const runForAllSchools = async () => {
+          try {
+            const schools = await School.find({}).select('_id').lean();
+            const year = String(new Date().getFullYear());
+            for (const s of schools) {
+              try {
+                await generateForSchool(String(s._id), year, 1);
+                await generateForSchool(String(s._id), year, 2);
+              } catch (e) {
+                console.error(`[familyAttention] school ${s._id} failed:`, e.message);
+              }
+            }
+            console.log('[familyAttention] daily generation complete for', schools.length, 'schools');
+          } catch (e) {
+            console.error('[familyAttention] daily generation failed:', e.message);
+          }
+        };
+        await runForAllSchools();
+
+        const nextRunDelay = () => {
+          const now = new Date();
+          const target = new Date(now);
+          target.setHours(2, 0, 0, 0);
+          if (target <= now) target.setDate(target.getDate() + 1);
+          return Math.max(1000, target.getTime() - now.getTime());
+        };
+
+        const arm = () => {
+          setTimeout(async () => {
+            await runForAllSchools();
+            arm();
+          }, nextRunDelay());
+        };
+        arm();
+      }
+      scheduleFamilyAttention();
+
       WebSocketServer(server);
       server.listen(PORT, () => {
         console.log(`EduOS server running on port ${PORT}`);

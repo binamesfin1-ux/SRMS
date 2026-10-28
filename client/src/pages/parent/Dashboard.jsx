@@ -1,96 +1,305 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import api from '../../api';
+import { useAuth } from '../../context/AuthContext';
 import '../pages.css';
+import './familyPortal.css';
+
+const TYPE_META = {
+  frequent_absence: { label: 'Frequent absences', icon: '📋' },
+  low_marks: { label: 'Low marks', icon: '📉' },
+  grade_decline: { label: 'Grade decline', icon: '📊' },
+  unacknowledged_absence: { label: 'Unanswered absence alert', icon: '🔔' }
+};
+
+const SEVERITY_LABEL = { watch: 'Watch', high: 'High', critical: 'Critical' };
+const SEVERITY_COLOR = { watch: 'var(--amber)', high: '#f97316', critical: 'var(--danger)' };
+
+function initials(firstName = '', lastName = '') {
+  return `${(firstName[0] || '').toUpperCase()}${(lastName[0] || '').toUpperCase()}` || '?';
+}
+
+function fmtDate(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+
+function isOpen(report) {
+  return report.status !== 'acknowledged' && report.status !== 'dismissed' && report.status !== 'resolved';
+}
 
 export default function ParentDashboard() {
+  const { session } = useAuth();
+  const navigate = useNavigate();
   const [data, setData] = useState(null);
+  const [attention, setAttention] = useState([]);
+  const [cards, setCards] = useState([]);
   const [err, setErr] = useState('');
 
   useEffect(() => {
-    api.get('/family/children').then(res => setData(res.data)).catch(e => setErr(e.response?.data?.error || 'Failed to load.'));
+    api.get('/family/children')
+      .then(res => setData(res.data))
+      .catch(e => setErr(e.response?.data?.error || 'Failed to load your family.'));
+
+    api.get('/family/attention-reports')
+      .then(res => setAttention(res.data.reports || []))
+      .catch(() => setAttention([]));
+
+    api.get('/family/report-cards')
+      .then(res => setCards(res.data.cards || []))
+      .catch(() => setCards([]));
   }, []);
+
+  const children = data?.children || [];
+  const openAttention = useMemo(() => attention.filter(isOpen), [attention]);
+  const attendanceAvg = useMemo(() => {
+    const values = children.map(c => c.attendanceRate).filter(v => v != null);
+    return values.length ? Math.round(values.reduce((a, b) => a + b, 0) / values.length) : null;
+  }, [children]);
+
+  const name = session?.first_name || session?.full_name || session?.username || 'there';
 
   if (!data) return <div className="page fade-in"><div className="spinner" /></div>;
 
-  const statusColor = (s) => s === 'Passed' ? '#22c55e' : s === 'Failed' ? '#ef4444' : 'var(--text-muted)';
-
   return (
     <div className="page fade-in">
-      <h2 className="page-title">Family Dashboard</h2>
-      {err && <div className="error-text">{err}</div>}
+      <section className="fp-hero">
+        <div className="fp-hero-kicker">Family portal</div>
+        <h1>Welcome back, {name}</h1>
+        <p>
+          Everything your children need from school in one place — what needs your attention,
+          how they are doing, and every report the school has published.
+        </p>
 
-      {data.reports && data.reports.length > 0 && (
-        <div className="glass panel" style={{ marginBottom: 20 }}>
-          <div className="panel-title">Latest AI Progress Reports</div>
-          {data.reports.slice(0, 3).map(r => (
-            <div key={r._id} style={{ padding: '10px 0', borderBottom: '1px solid var(--card-border)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-                <div>
-                  <strong>{r.studentId}</strong> · Semester {r.semester} · {r.academicYear}
-                </div>
-                <a href={`#/parent/reports`} onClick={(e) => { e.preventDefault(); location.hash = '/parent/reports'; }}>
-                  View report
-                </a>
-              </div>
+        <div className="fp-hero-stats">
+          <div className="fp-hero-stat">
+            <b>{children.length}</b>
+            <span>{children.length === 1 ? 'Child linked' : 'Children linked'}</span>
+          </div>
+          <div className="fp-hero-stat">
+            <b style={{ color: openAttention.length ? 'var(--danger)' : 'var(--accent)' }}>{openAttention.length}</b>
+            <span>Needs your attention</span>
+          </div>
+          <div className="fp-hero-stat">
+            <b>{attendanceAvg != null ? `${attendanceAvg}%` : '—'}</b>
+            <span>Average attendance</span>
+          </div>
+          <div className="fp-hero-stat">
+            <b>{cards.length}</b>
+            <span>Published report cards</span>
+          </div>
+        </div>
+
+        {openAttention.length > 0 && (
+          <div className="fp-hero-actions">
+            <button className="btn btn-primary btn-sm" onClick={() => navigate('/parent/attention-reports')}>
+              Review {openAttention.length} attention report{openAttention.length === 1 ? '' : 's'}
+            </button>
+          </div>
+        )}
+      </section>
+
+      {err && <div className="alert alert-error">{err}</div>}
+
+      <div className="fp-section-head">
+        <div>
+          <h2 className="fp-section-title">
+            Needs your attention
+            {openAttention.length > 0 && <span className="fp-count">{openAttention.length}</span>}
+          </h2>
+          <p className="fp-section-sub">
+            Generated automatically when a child is often absent, falls below the pass mark, drops in grades, or leaves an absence alert unanswered.
+          </p>
+        </div>
+        <button className="fp-link" onClick={() => navigate('/parent/attention-reports')}>
+          View all reports →
+        </button>
+      </div>
+
+      {openAttention.length === 0 ? (
+        <div className="fp-card">
+          <div className="fp-empty">
+            <div className="fp-empty-icon" aria-hidden="true">✅</div>
+            <div className="fp-empty-title">Everything looks fine</div>
+            <div className="fp-empty-hint">
+              No open attention reports right now. The system checks your children every day and adds
+              a report here when something needs a conversation at home.
             </div>
-          ))}
+          </div>
+        </div>
+      ) : (
+        <div className="fp-grid fp-grid--attention">
+          {openAttention.slice(0, 6).map(report => {
+            const meta = TYPE_META[report.type] || { label: report.type, icon: '🔔' };
+            return (
+              <article
+                key={report._id}
+                className="fp-card fp-card--attention"
+                style={{ '--sev-color': SEVERITY_COLOR[report.severity] || 'var(--amber)' }}
+              >
+                <div className="fp-attention-head">
+                  <span className="fp-attention-icon" aria-hidden="true">{meta.icon}</span>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="fp-attention-title">{meta.label}</div>
+                    <div className="fp-attention-child">{report.studentName}</div>
+                  </div>
+                  <span className={`fp-pill fp-pill--${report.severity || 'watch'}`} style={{ marginLeft: 'auto' }}>
+                    {SEVERITY_LABEL[report.severity] || report.severity}
+                  </span>
+                </div>
+                <p className="fp-attention-body">{report.body || report.title}</p>
+                <div className="fp-attention-foot">
+                  <span className="fp-attention-date">{fmtDate(report.createdAt)}</span>
+                  <button className="btn btn-primary btn-sm" onClick={() => navigate('/parent/attention-reports')}>
+                    Open report
+                  </button>
+                </div>
+              </article>
+            );
+          })}
         </div>
       )}
 
-      {data.children && data.children.map(c => (
-        <div className="glass panel" key={c.student.studentId} style={{ marginBottom: 16 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 12 }}>
-            <div>
-              <div className="panel-title" style={{ marginBottom: 2 }}>
-                {c.student.firstName} {c.student.lastName}
-              </div>
-              <div className="text-muted" style={{ fontSize: 13 }}>
-                {c.student.studentId} · Grade {c.student.grade}{c.student.section ? ` · Section ${c.student.section}` : ''}
-                {c.student.stream ? ` · ${c.student.stream}` : ''}
-              </div>
-            </div>
-            <div style={{ textAlign: 'right' }}>
-              <div style={{ fontSize: 22, fontWeight: 800, color: statusColor(c.status) }}>
-                {c.evaluationAvg != null ? c.evaluationAvg.toFixed(2) + '%' : '—'}
-              </div>
-              <div className="text-muted" style={{ fontSize: 12 }}>{c.status} (pass {c.passMark})</div>
-            </div>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 10, marginBottom: 12 }}>
-            <div className="stat-card glass"><div className="stat-value">{c.attendanceRate != null ? c.attendanceRate + '%' : '—'}</div><div className="stat-label">Attendance</div></div>
-            <div className="stat-card glass"><div className="stat-value">{c.overallAvg != null ? c.overallAvg.toFixed(1) : '—'}</div><div className="stat-label">Overall Avg</div></div>
-            <div className="stat-card glass"><div className="stat-value">{c.rows.filter(r => r.evaluated != null).length}</div><div className="stat-label">Subjects</div></div>
-          </div>
-
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead><tr><th>Subject</th><th>Sem 1</th><th>Sem 2</th><th>Evaluated</th><th>Status</th></tr></thead>
-              <tbody>
-                {c.rows.map((r, i) => {
-                  const ok = r.evaluated != null ? r.evaluated >= c.passMark : null;
-                  return (
-                    <tr key={i}>
-                      <td>{r.name}{r.isEes ? ' ⭐' : ''}</td>
-                      <td>{r.sem1 != null ? r.sem1 : '—'}</td>
-                      <td>{r.sem2 != null ? r.sem2 : '—'}</td>
-                      <td style={{ fontWeight: 700 }}>{r.evaluated != null ? r.evaluated.toFixed(1) : '—'}</td>
-                      <td>{ok == null ? '—' : ok ? <span style={{ color: '#22c55e' }}>Pass</span> : <span style={{ color: '#ef4444' }}>Fail</span>}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          <a className="btn btn-ghost btn-sm" style={{ marginTop: 12 }} href={`#/parent/analytics?student=${c.student.studentId}`}
-            onClick={(e) => { e.preventDefault(); location.hash = `/parent/analytics?student=${c.student.studentId}`; }}>
-            View subject analytics →
-          </a>
+      <div className="fp-section-head">
+        <div>
+          <h2 className="fp-section-title">Your children</h2>
+          <p className="fp-section-sub">Latest marks, attendance and subject breakdown.</p>
         </div>
-      ))}
+      </div>
 
-      {(!data.children || data.children.length === 0) && <div className="empty">No children linked to this account yet.</div>}
+      {children.length === 0 ? (
+        <div className="fp-card">
+          <div className="fp-empty">
+            <div className="fp-empty-icon" aria-hidden="true">👨‍👩‍👧</div>
+            <div className="fp-empty-title">No children linked yet</div>
+            <div className="fp-empty-hint">
+              Ask the school office to link your child to this account. Once linked, their marks,
+              attendance and reports appear here automatically.
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="fp-grid fp-grid--children">
+          {children.map(({ student, rows = [], passMark, evaluationAvg, overallAvg, status, attendanceRate }) => {
+            const passed = evaluationAvg != null && evaluationAvg >= passMark;
+            return (
+              <article className="fp-card" key={student.studentId}>
+                <div className="fp-child-head">
+                  <div className="fp-child-avatar">{initials(student.firstName, student.lastName)}</div>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="fp-child-name">{student.firstName} {student.lastName}</div>
+                    <div className="fp-child-meta">
+                      {student.studentId} · Grade {student.grade}
+                      {student.section ? ` · Section ${student.section}` : ''}
+                      {student.stream ? ` · ${student.stream}` : ''}
+                    </div>
+                  </div>
+                  <div className="fp-child-score">
+                    <b style={{ color: evaluationAvg == null ? 'var(--text-muted)' : passed ? 'var(--accent)' : 'var(--danger)' }}>
+                      {evaluationAvg != null ? `${evaluationAvg.toFixed(1)}%` : '—'}
+                    </b>
+                    <span>{status === 'N/A' ? 'No marks yet' : status} · pass {passMark}</span>
+                  </div>
+                </div>
+
+                <div className="fp-metric-row">
+                  <div className="fp-metric">
+                    <b>{attendanceRate != null ? `${attendanceRate}%` : '—'}</b>
+                    <span>Attendance</span>
+                  </div>
+                  <div className="fp-metric">
+                    <b>{overallAvg != null ? overallAvg.toFixed(1) : '—'}</b>
+                    <span>Overall average</span>
+                  </div>
+                  <div className="fp-metric">
+                    <b>{rows.filter(r => r.evaluated != null).length}</b>
+                    <span>Subjects graded</span>
+                  </div>
+                </div>
+
+                {rows.length === 0 ? (
+                  <div className="fp-muted">No subjects are configured for this class yet.</div>
+                ) : (
+                  <div className="table-wrap">
+                    <table className="fp-table">
+                      <thead>
+                        <tr><th>Subject</th><th>Sem 1</th><th>Sem 2</th><th>Average</th><th>Status</th></tr>
+                      </thead>
+                      <tbody>
+                        {rows.map((row, index) => {
+                          const ok = row.evaluated == null ? null : row.evaluated >= passMark;
+                          return (
+                            <tr key={`${row.name}-${index}`}>
+                              <td>{row.name}{row.isEes ? ' ⭐' : ''}</td>
+                              <td>{row.sem1 != null ? row.sem1 : '—'}</td>
+                              <td>{row.sem2 != null ? row.sem2 : '—'}</td>
+                              <td style={{ fontWeight: 700 }}>{row.evaluated != null ? row.evaluated.toFixed(1) : '—'}</td>
+                              <td>
+                                {ok == null
+                                  ? <span className="fp-pill fp-pill--muted">—</span>
+                                  : <span className={`fp-pill ${ok ? 'fp-pill--ok' : 'fp-pill--critical'}`}>{ok ? 'Pass' : 'Fail'}</span>}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <div className="fp-row" style={{ marginTop: 14 }}>
+                  <button
+                    className="fp-link"
+                    onClick={() => navigate(`/parent/analytics?student=${encodeURIComponent(student.studentId)}`)}
+                  >
+                    Subject analytics →
+                  </button>
+                  <span className="fp-spacer" />
+                  <button className="fp-link" onClick={() => navigate('/parent/messages')}>
+                    Message school →
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {cards.length > 0 && (
+        <>
+          <div className="fp-section-head">
+            <div>
+              <h2 className="fp-section-title">Latest report cards</h2>
+              <p className="fp-section-sub">The official record published by the school.</p>
+            </div>
+            <button className="fp-link" onClick={() => navigate('/parent/reports')}>Open reports →</button>
+          </div>
+          <div className="fp-grid fp-grid--attention">
+            {cards.slice(0, 3).map(card => (
+              <article className="fp-card" key={card._id}>
+                <div className="fp-attention-head">
+                  <span className="fp-attention-icon" aria-hidden="true">🏅</span>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="fp-attention-title">{card.studentName || card.studentId}</div>
+                    <div className="fp-attention-child">
+                      {card.academicYear || `Grade ${card.grade}`}
+                      {card.semester ? ` · Semester ${card.semester}` : ''}
+                    </div>
+                  </div>
+                  <span className="fp-pill fp-pill--ok" style={{ marginLeft: 'auto' }}>
+                    {card.status === 'published' ? 'Published' : 'Draft'}
+                  </span>
+                </div>
+                <div className="fp-attention-foot">
+                  <span className="fp-attention-date">{fmtDate(card.publishedAt || card.updatedAt)}</span>
+                  <button className="btn btn-ghost btn-sm" onClick={() => navigate('/parent/reports')}>View</button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }
