@@ -1,5 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import api from '../../api';
+import Icon from '../../components/Icon';
+import RowMenu from '../../components/ui/RowMenu';
+import { Avatar, ReactionBar, ReactionSummary, relTime, fmtDateTime } from '../../components/discussion/shared';
 import '../pages.css';
 
 export default function DiscussionModeration() {
@@ -8,7 +11,7 @@ export default function DiscussionModeration() {
   const [users, setUsers] = useState([]);
   const [feed, setFeed] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState('reported');
+  const [tab, setTab] = useState('feed');
   const [msg, setMsg] = useState('');
   const [showNew, setShowNew] = useState(false);
   const [form, setForm] = useState({ title: '', body: '' });
@@ -26,12 +29,46 @@ export default function DiscussionModeration() {
       setHiddenComments(r.data.hiddenComments || []);
       setUsers(u.data.users || []);
       setFeed(f.data.posts || []);
-    } catch  {}
+    } catch (e) {
+      setMsg(e.response?.data?.error || 'Could not load the moderation workspace.');
+    }
     setLoading(false);
   };
 
   useEffect(() => { load(); }, []);
 
+  const counts = useMemo(() => ({
+    feed: feed.length,
+    reported: posts.filter(p => p.status === 'reported').length,
+    hidden: posts.filter(p => p.status === 'hidden').length,
+    active: posts.filter(p => p.status === 'active').length,
+    comments: hiddenComments.length,
+    users: users.length,
+  }), [feed, posts, hiddenComments, users]);
+
+  // ---------- reactions (staff) ----------
+  const applyPostReactions = (id, reactions) => {
+    setFeed(prev => prev.map(p => (p._id === id ? { ...p, reactions } : p)));
+    setPosts(prev => prev.map(p => (p._id === id ? { ...p, reactions } : p)));
+  };
+  const applyCommentReactions = (cid, reactions) => {
+    setFeed(prev => prev.map(p => ({ ...p, comments: (p.comments || []).map(c => (c._id === cid ? { ...c, reactions } : c)) })));
+    setHiddenComments(prev => prev.map(c => (c._id === cid ? { ...c, reactions } : c)));
+  };
+  const reactToPost = async (id, kind) => {
+    try {
+      const res = await api.post(`/discussion/admin/${id}/reactions`, { kind });
+      applyPostReactions(id, res.data.reactions);
+    } catch (e) { setMsg(e.response?.data?.error || 'Could not update reaction.'); }
+  };
+  const reactToComment = async (cid, kind) => {
+    try {
+      const res = await api.post(`/discussion/admin/comment/${cid}/reactions`, { kind });
+      applyCommentReactions(cid, res.data.reactions);
+    } catch (e) { setMsg(e.response?.data?.error || 'Could not update reaction.'); }
+  };
+
+  // ---------- authoring ----------
   const createTopic = async (e) => {
     e.preventDefault();
     if (!form.title.trim()) { setErr('Title is required.'); return; }
@@ -55,6 +92,7 @@ export default function DiscussionModeration() {
     } catch (er) { setMsg(er.response?.data?.error || 'Failed to reply.'); }
   };
 
+  // ---------- moderation ----------
   const moderate = async (id, action, isComment = false) => {
     try {
       await api.post(isComment ? `/discussion/admin/comment/${id}` : `/discussion/admin/${id}`, { action });
@@ -63,6 +101,14 @@ export default function DiscussionModeration() {
     } catch (e) {
       setMsg(e.response?.data?.error || 'Action failed.');
     }
+  };
+
+  const togglePin = async (post, pinned) => {
+    try {
+      await api.post(`/discussion/admin/${post._id}/pin`, { pinned });
+      setMsg(pinned ? 'Topic pinned as an announcement.' : 'Topic unpinned.');
+      load();
+    } catch (e) { setMsg(e.response?.data?.error || 'Could not update pin.'); }
   };
 
   const setUserStatus = async (studentId, status) => {
@@ -77,201 +123,309 @@ export default function DiscussionModeration() {
     }
   };
 
-  if (loading) return <div className="page fade-in"><div className="spinner" /></div>;
+  if (loading) {
+    return (
+      <div className="page fade-in dc-page">
+        <div className="dc-skeleton">
+          <div className="dc-skel-card" />
+          <div className="dc-skel-card" />
+        </div>
+      </div>
+    );
+  }
 
   const reportedPosts = posts.filter(p => p.status === 'reported');
   const hiddenPosts = posts.filter(p => p.status === 'hidden');
   const activePosts = posts.filter(p => p.status === 'active');
 
-  const Section = ({ title, count, children }) => (
-    <div className="glass panel mb-4">
-      <div className="panel-title">{title} <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>({count})</span></div>
-      {count === 0 ? <div style={{ textAlign: 'center', padding: 20, color: 'var(--text-muted)' }}>Nothing here.</div> : children}
-    </div>
-  );
+  const tabs = [
+    { key: 'feed', label: 'Feed', count: counts.feed },
+    { key: 'reported', label: 'Reported', count: counts.reported },
+    { key: 'hidden', label: 'Hidden', count: counts.hidden },
+    { key: 'active', label: 'Active', count: counts.active },
+    { key: 'comments', label: 'Comments', count: counts.comments },
+    { key: 'users', label: 'Users', count: counts.users },
+  ];
+
+  const modItems = (p, moderate) => [
+    p.pinned
+      ? { label: 'Unpin topic', key: 'unpin', onClick: () => togglePin(p, false) }
+      : { label: 'Pin as announcement', key: 'pin', onClick: () => togglePin(p, true) },
+    p.status !== 'active' && { label: 'Restore', key: 'restore', onClick: () => moderate(p._id, 'active') },
+    p.status !== 'hidden' && { label: 'Hide', key: 'hide', onClick: () => moderate(p._id, 'hidden') },
+    { label: 'Remove', key: 'remove', danger: true, onClick: () => moderate(p._id, 'removed') },
+  ];
 
   return (
-    <div className="page fade-in">
-      <div className="page-head flex items-center justify-between" style={{ marginBottom: 16 }}>
-        <h2 className="page-title" style={{ marginBottom: 0 }}>Discussion Moderation</h2>
-        <button className="btn btn-outline btn-sm" onClick={load}>Refresh</button>
-      </div>
-      {msg && <div className="glass panel mb-4" style={{ borderColor: 'var(--accent)' }}><div className="success-text">{msg}</div></div>}
+    <div className="page fade-in dc-page">
+      <header className="dc-hero">
+        <div className="dc-hero-main">
+          <span className="dc-hero-icon"><Icon name="shield" size={24} /></span>
+          <div>
+            <div className="dc-hero-kicker">Moderation</div>
+            <h2 className="dc-hero-title">Discussion Center</h2>
+            <p className="dc-hero-sub">Review reports, guide the conversation and manage who can take part.</p>
+          </div>
+        </div>
+        <div className="dc-hero-actions">
+          <button className="btn btn-outline btn-sm" onClick={load}><Icon name="refresh" size={15} /> Refresh</button>
+          <button className="btn btn-primary btn-sm" onClick={() => { setTab('feed'); setShowNew(true); }}>
+            <Icon name="plus" size={15} /> New Topic
+          </button>
+        </div>
+      </header>
 
-      <div className="filters" style={{ marginBottom: 14 }}>
-        {[
-          { key: 'feed', label: 'Feed' },
-          { key: 'reported', label: 'Reported' },
-          { key: 'hidden', label: 'Hidden' },
-          { key: 'active', label: 'Active' },
-          { key: 'comments', label: 'Comments' },
-          { key: 'users', label: 'Users' },
-        ].map(t => (
-          <button key={t.key} className={`btn btn-sm ${tab === t.key ? 'btn-primary' : 'btn-ghost'}`}
-            onClick={() => setTab(t.key)}>{t.label} ({t.key === 'feed' ? activePosts.length : t.key === 'reported' ? reportedPosts.length : t.key === 'hidden' ? hiddenPosts.length : t.key === 'active' ? activePosts.length : t.key === 'comments' ? hiddenComments.length : users.length})</button>
+      {msg && (
+        <div className="alert alert-info" role="status">
+          <Icon name="checkCircle" size={16} /><span>{msg}</span>
+        </div>
+      )}
+
+      <div className="dc-stats">
+        <div className="dc-stat"><div className="dc-stat-value">{counts.active}</div><div className="dc-stat-label">Active</div></div>
+        <div className="dc-stat"><div className="dc-stat-value">{counts.reported}</div><div className="dc-stat-label">Reported</div></div>
+        <div className="dc-stat"><div className="dc-stat-value">{counts.hidden}</div><div className="dc-stat-label">Hidden</div></div>
+        <div className="dc-stat"><div className="dc-stat-value">{counts.users}</div><div className="dc-stat-label">Members</div></div>
+      </div>
+
+      <div className="dc-chips">
+        {tabs.map(t => (
+          <button key={t.key} className={`dc-chip${tab === t.key ? ' is-active' : ''}`} onClick={() => setTab(t.key)}>
+            {t.label}<span className="dc-chip-count">{t.count}</span>
+          </button>
         ))}
       </div>
 
       {tab === 'feed' && (
-        <div className="glass panel mb-4">
-          <div className="flex items-center justify-between" style={{ marginBottom: 12 }}>
-            <div className="panel-title">Discussion Feed
-              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}> — create topics and reply to students</span>
-            </div>
-            <button className="btn btn-primary btn-sm" onClick={() => setShowNew(p => !p)}>{showNew ? 'Cancel' : '+ New Topic'}</button>
-          </div>
-
-          {showNew && (
-            <form onSubmit={createTopic} style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 16 }}>
-              <input placeholder="Topic title" value={form.title} maxLength={200}
-                onChange={e => setForm({ ...form, title: e.target.value })} />
-              <textarea placeholder="Describe the topic (optional)" value={form.body} rows={3}
-                onChange={e => setForm({ ...form, body: e.target.value })} />
-              {err && <div className="error-text">{err}</div>}
-              <div className="flex gap-2">
-                <button className="btn btn-primary btn-sm" type="submit">Post Topic</button>
-                <button className="btn btn-ghost btn-sm" type="button" onClick={() => setShowNew(false)}>Cancel</button>
+        <>
+          <div className="dc-composer">
+            <div className="dc-composer-head">
+              <div>
+                <div className="dc-composer-title">Discussion feed</div>
+                <div className="dc-composer-hint">Create topics and reply to students. Pinned topics appear first for everyone.</div>
               </div>
-            </form>
-          )}
-
-          {feed.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: 20, color: 'var(--text-muted)' }}>
-              No discussions yet. Create the first topic above.
+              <button className="btn btn-outline btn-sm" onClick={() => setShowNew(v => !v)}>
+                <Icon name={showNew ? 'x' : 'plus'} size={15} /> {showNew ? 'Close' : 'New Topic'}
+              </button>
             </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              {feed.map(p => (
-                <div key={p._id} className="glass" style={{ padding: 12, borderRadius: 10 }}>
-                  <div className="flex justify-between" style={{ gap: 8, marginBottom: 4 }}>
-                    <div style={{ flex: 1 }}>
-                      <strong style={{ fontSize: 14 }}>{p.title}</strong>
-                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        by {p.authorName}{p.authorType === 'admin' ? ' (Staff)' : ''} • {new Date(p.createdAt).toLocaleString()} • {p.status}
-                      </div>
-                    </div>
-                  </div>
-                  {p.body && <p style={{ fontSize: 13, whiteSpace: 'pre-wrap', color: 'var(--text-soft)', marginTop: 4 }}>{p.body}</p>}
-
-                  <div style={{ marginTop: 10, borderTop: '1px solid rgba(255,255,255,.08)', paddingTop: 8 }}>
-                    {(p.comments || []).map(c => (
-                      <div key={c._id} style={{ marginBottom: 6 }}>
-                        <span style={{ fontWeight: 600, fontSize: 12 }}>{c.authorName}</span>
-                        {c.authorType === 'admin' && <span style={{ fontSize: 10, color: 'var(--accent)', marginLeft: 4 }}>Staff</span>}
-                        <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 6 }}>{new Date(c.createdAt).toLocaleString()}</span>
-                        <div style={{ fontSize: 13, color: 'var(--text-soft)' }}>{c.body}</div>
-                      </div>
-                    ))}
-                    <div className="flex gap-2" style={{ marginTop: 6 }}>
-                      <input placeholder="Reply to this topic…" maxLength={2000}
-                        value={commentDrafts[p._id] || ''}
-                        onChange={e => setCommentDrafts(prev => ({ ...prev, [p._id]: e.target.value }))}
-                        onKeyDown={e => { if (e.key === 'Enter') reply(p._id); }} />
-                      <button className="btn btn-primary btn-sm" onClick={() => reply(p._id)}>Reply</button>
-                    </div>
+            {showNew && (
+              <form className="dc-composer-body" onSubmit={createTopic} style={{ marginTop: 12 }}>
+                <input placeholder="Topic title" value={form.title} maxLength={200} autoFocus onChange={e => setForm({ ...form, title: e.target.value })} />
+                <textarea placeholder="Describe the topic (optional)" value={form.body} rows={3} maxLength={5000} onChange={e => setForm({ ...form, body: e.target.value })} />
+                {err && <div className="error-text">{err}</div>}
+                <div className="dc-composer-foot">
+                  <span />
+                  <div className="flex gap-2">
+                    <button className="btn btn-ghost btn-sm" type="button" onClick={() => setShowNew(false)}>Cancel</button>
+                    <button className="btn btn-primary btn-sm" type="submit">Post Topic</button>
                   </div>
                 </div>
+              </form>
+            )}
+          </div>
+
+          {feed.length === 0 ? (
+            <div className="dc-state">
+              <span className="dc-state-icon"><Icon name="comment" size={26} /></span>
+              <div className="dc-state-title">No discussions yet</div>
+              <div className="dc-state-hint">Create the first topic to get the conversation started.</div>
+            </div>
+          ) : (
+            <div className="dc-list">
+              {feed.map(p => (
+                <article key={p._id} className={`dc-post${p.pinned ? ' is-pinned' : ''}${p.status === 'reported' ? ' is-reported' : ''}${p.status === 'hidden' ? ' is-hidden' : ''}`}>
+                  {p.pinned && <div className="dc-pin-flag"><Icon name="star" size={13} /> Pinned announcement</div>}
+                  <header className="dc-post-head">
+                    <Avatar name={p.authorName} image={p.authorImage} staff={p.authorType === 'admin'} />
+                    <div className="dc-post-who">
+                      <div className="dc-post-name">
+                        {p.authorName}
+                        {p.authorType === 'admin' && <span className="dc-staff">Staff</span>}
+                      </div>
+                      <div className="dc-post-meta">
+                        <span title={fmtDateTime(p.createdAt)}>{relTime(p.createdAt)}</span>
+                        <span className="dc-dot" /><span>{p.status}</span>
+                        {p.reportCount > 0 && <><span className="dc-dot" /><span style={{ color: 'var(--danger)' }}>{p.reportCount} reports</span></>}
+                      </div>
+                    </div>
+                    <RowMenu title="Topic actions" items={modItems(p, moderate)} />
+                  </header>
+                  <h3 className="dc-post-title">{p.title}</h3>
+                  {p.body && <p className="dc-post-body">{p.body}</p>}
+
+                  <ReactionBar reactions={p.reactions} onToggle={kind => reactToPost(p._id, kind)} />
+
+                  <div className="dc-comments">
+                    {(p.comments || []).map(c => (
+                      <div className="dc-comment" key={c._id}>
+                        <Avatar name={c.authorName} image={c.authorImage} size={30} staff={c.authorType === 'admin'} />
+                        <div className="dc-comment-main">
+                          <div className="dc-comment-bubble">
+                            <div className="dc-comment-name">
+                              {c.authorName}
+                              {c.authorType === 'admin' && <span className="dc-staff">Staff</span>}
+                              <span className="dc-comment-time" title={fmtDateTime(c.createdAt)}>{relTime(c.createdAt)}</span>
+                            </div>
+                            <div className="dc-comment-body">{c.body}</div>
+                          </div>
+                          <div className="dc-comment-actions">
+                            <ReactionBar reactions={c.reactions} onToggle={kind => reactToComment(c._id, kind)} />
+                            <RowMenu title="Comment actions" align="left" items={[
+                              c.status !== 'active' && { label: 'Restore', key: 'cr', onClick: () => moderate(c._id, 'active', true) },
+                              c.status !== 'hidden' && { label: 'Hide', key: 'ch', onClick: () => moderate(c._id, 'hidden', true) },
+                              { label: 'Remove', key: 'crm', danger: true, onClick: () => moderate(c._id, 'removed', true) },
+                            ]} />
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                    <div className="dc-reply">
+                      <div className="dc-reply-input">
+                        <textarea placeholder="Reply to this topic…" maxLength={2000} rows={1}
+                          value={commentDrafts[p._id] || ''}
+                          onChange={e => setCommentDrafts(prev => ({ ...prev, [p._id]: e.target.value }))}
+                          onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); reply(p._id); } }} />
+                        <button className="btn btn-primary btn-sm" onClick={() => reply(p._id)} disabled={!(commentDrafts[p._id] || '').trim()}>
+                          <Icon name="send" size={15} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </article>
               ))}
             </div>
           )}
-        </div>
+        </>
       )}
 
       {tab === 'reported' && (
-        <Section title="Reported Posts" count={reportedPosts.length}>
-          {reportedPosts.map(p => <PostRow key={p._id} p={p} moderate={moderate} />)}
-        </Section>
+        <ModerationList
+          title="Reported posts" empty="No reported posts. Nice and calm."
+          items={reportedPosts} moderate={moderate} modItems={modItems}
+        />
       )}
 
       {tab === 'hidden' && (
-        <Section title="Hidden Posts" count={hiddenPosts.length}>
-          {hiddenPosts.map(p => <PostRow key={p._id} p={p} moderate={moderate} />)}
-        </Section>
+        <ModerationList
+          title="Hidden posts" empty="Nothing is hidden."
+          items={hiddenPosts} moderate={moderate} modItems={modItems}
+        />
       )}
 
       {tab === 'active' && (
-        <Section title="Active Posts" count={activePosts.length}>
-          {activePosts.map(p => <PostRow key={p._id} p={p} moderate={moderate} />)}
-        </Section>
+        <ModerationList
+          title="Active posts" empty="No active posts."
+          items={activePosts} moderate={moderate} modItems={modItems}
+          showPin
+        />
       )}
 
       {tab === 'comments' && (
-        <Section title="Reported / Hidden Comments" count={hiddenComments.length}>
-          {hiddenComments.map(c => <CommentRow key={c._id} c={c} moderate={moderate} />)}
-        </Section>
+        <div className="dc-list">
+          {hiddenComments.length === 0 ? (
+            <div className="dc-state">
+              <span className="dc-state-icon"><Icon name="checkCircle" size={26} /></span>
+              <div className="dc-state-title">No flagged comments</div>
+              <div className="dc-state-hint">Reported or hidden comments will appear here.</div>
+            </div>
+          ) : hiddenComments.map(c => (
+            <article className="dc-post" key={c._id}>
+              <header className="dc-post-head">
+                <Avatar name={c.authorName} image={c.authorImage} staff={c.authorType === 'admin'} />
+                <div className="dc-post-who">
+                  <div className="dc-post-name">
+                    {c.authorName}
+                    {c.authorType === 'admin' && <span className="dc-staff">Staff</span>}
+                  </div>
+                  <div className="dc-post-meta">
+                    <span title={fmtDateTime(c.createdAt)}>{relTime(c.createdAt)}</span>
+                    <span className="dc-dot" /><span>{c.status}</span>
+                    {c.reportCount > 0 && <><span className="dc-dot" /><span style={{ color: 'var(--danger)' }}>{c.reportCount} reports</span></>}
+                  </div>
+                </div>
+                <RowMenu title="Comment actions" items={[
+                  c.status !== 'active' && { label: 'Restore', key: 'r', onClick: () => moderate(c._id, 'active', true) },
+                  c.status !== 'hidden' && { label: 'Hide', key: 'h', onClick: () => moderate(c._id, 'hidden', true) },
+                  { label: 'Remove', key: 'rm', danger: true, onClick: () => moderate(c._id, 'removed', true) },
+                ]} />
+              </header>
+              <p className="dc-post-body" style={{ marginTop: 8 }}>{c.body}</p>
+              <ReactionSummary reactions={c.reactions} />
+            </article>
+          ))}
+        </div>
       )}
 
       {tab === 'users' && (
-        <Section title="Discussion Members" count={users.length}>
-          <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 10 }}>
-            Manage student access to the discussion center. Suspended users cannot post/comment until restored; banned users are permanently blocked.
-          </p>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {users.map(u => (
-              <div key={u.studentId} className="glass" style={{ padding: '10px 12px', borderRadius: 10, display: 'flex', alignItems: 'center', gap: 12 }}>
-                <span style={{ width: 8, height: 8, borderRadius: '50%', background: u.online ? 'var(--green)' : 'rgba(255,255,255,.15)' }} />
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontWeight: 600, fontSize: 13 }}>{u.name} <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>({u.studentId})</span></div>
-                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Grade {u.grade}{u.section ? '-' + u.section : ''}</div>
-                </div>
-                <span style={{
-                  fontSize: 10, padding: '2px 8px', borderRadius: 8,
-                  background: u.status === 'normal' ? 'rgba(34,197,94,.15)' : u.status === 'suspended' ? 'rgba(234,179,8,.15)' : 'rgba(239,68,68,.15)',
-                  color: u.status === 'normal' ? 'var(--green)' : u.status === 'suspended' ? '#eab308' : 'var(--danger)'
-                }}>
-                  {u.status === 'normal' ? 'Active' : u.status === 'suspended' ? 'Suspended' : 'Banned'}
-                </span>
-                {u.reason && <span style={{ fontSize: 10, color: 'var(--text-muted)', maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{u.reason}</span>}
-                <div className="flex gap-2">
-                  {u.status !== 'normal' && <button className="btn btn-sm btn-success" onClick={() => setUserStatus(u.studentId, 'normal')}>Restore</button>}
-                  {u.status !== 'suspended' && <button className="btn btn-sm btn-ghost" onClick={() => setUserStatus(u.studentId, 'suspended')}>Suspend</button>}
-                  {u.status !== 'banned' && <button className="btn btn-sm btn-danger" onClick={() => setUserStatus(u.studentId, 'banned')}>Ban</button>}
-                </div>
-              </div>
-            ))}
+        <div className="dc-list">
+          <div className="dc-composer-hint" style={{ marginBottom: 4 }}>
+            Suspended students cannot post or comment until restored; banned students are blocked permanently.
           </div>
-        </Section>
+          {users.length === 0 ? (
+            <div className="dc-state"><div className="dc-state-title">No students</div></div>
+          ) : users.map(u => (
+            <div key={u.studentId} className="dc-user-row">
+              <span className={`dc-online-dot${u.online ? ' is-online' : ''}`} title={u.online ? 'Online' : 'Offline'} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontWeight: 600, fontSize: 13.5 }}>
+                  {u.name} <span style={{ fontSize: 11, color: 'var(--text-faint)' }}>({u.studentId})</span>
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-faint)' }}>Grade {u.grade}{u.section ? '-' + u.section : ''}</div>
+              </div>
+              {u.reason && <span style={{ fontSize: 11, color: 'var(--text-faint)', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={u.reason}>{u.reason}</span>}
+              <span className={`dc-user-status is-${u.status}`}>{u.status === 'normal' ? 'Active' : u.status === 'suspended' ? 'Suspended' : 'Banned'}</span>
+              <RowMenu
+                title="Member actions"
+                items={[
+                  u.status !== 'normal' && { label: 'Restore access', key: 'restore', onClick: () => setUserStatus(u.studentId, 'normal') },
+                  u.status !== 'suspended' && { label: 'Suspend', key: 'suspend', onClick: () => setUserStatus(u.studentId, 'suspended') },
+                  u.status !== 'banned' && { label: 'Ban permanently', key: 'ban', danger: true, onClick: () => setUserStatus(u.studentId, 'banned') },
+                ]}
+              />
+            </div>
+          ))}
+        </div>
       )}
     </div>
   );
 }
 
-function PostRow({ p, moderate }) {
-  return (
-    <div className="glass" style={{ padding: 12, borderRadius: 10, marginBottom: 10 }}>
-      <div className="flex justify-between" style={{ gap: 8 }}>
-        <div style={{ flex: 1 }}>
-          <strong>{p.title}</strong>
-          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-            by {p.authorName} • {new Date(p.createdAt).toLocaleString()} • reports: {p.reportCount || 0}
-          </div>
-          {p.body && <div style={{ fontSize: 13, marginTop: 4 }}>{p.body}</div>}
-        </div>
-        <div className="flex gap-2">
-          {p.status !== 'active' && <button className="btn btn-sm btn-success" onClick={() => moderate(p._id, 'active')}>Restore</button>}
-          {p.status !== 'hidden' && <button className="btn btn-sm btn-ghost" onClick={() => moderate(p._id, 'hidden')}>Hide</button>}
-          <button className="btn btn-sm btn-danger" onClick={() => moderate(p._id, 'removed')}>Remove</button>
-        </div>
+function ModerationList({ title, empty, items, moderate, modItems, showPin = false }) {
+  if (!items.length) {
+    return (
+      <div className="dc-state">
+        <span className="dc-state-icon"><Icon name="checkCircle" size={26} /></span>
+        <div className="dc-state-title">{title}</div>
+        <div className="dc-state-hint">{empty}</div>
       </div>
-    </div>
-  );
-}
-
-function CommentRow({ c, moderate }) {
+    );
+  }
   return (
-    <div className="glass" style={{ padding: 12, borderRadius: 10, marginBottom: 10 }}>
-      <div className="flex justify-between" style={{ gap: 8 }}>
-        <div style={{ flex: 1 }}>
-          <span style={{ fontWeight: 600 }}>{c.authorName}</span>
-          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{new Date(c.createdAt).toLocaleString()} • reports: {c.reportCount || 0} • status: {c.status}</div>
-          <div style={{ fontSize: 13, marginTop: 4 }}>{c.body}</div>
-        </div>
-        <div className="flex gap-2">
-          {c.status !== 'active' && <button className="btn btn-sm btn-success" onClick={() => moderate(c._id, 'active', true)}>Restore</button>}
-          {c.status !== 'hidden' && <button className="btn btn-sm btn-ghost" onClick={() => moderate(c._id, 'hidden', true)}>Hide</button>}
-          <button className="btn btn-sm btn-danger" onClick={() => moderate(c._id, 'removed', true)}>Remove</button>
-        </div>
-      </div>
+    <div className="dc-list">
+      {items.map(p => (
+        <article className={`dc-post${p.pinned ? ' is-pinned' : ''}${p.status === 'reported' ? ' is-reported' : ''}${p.status === 'hidden' ? ' is-hidden' : ''}`} key={p._id}>
+          {p.pinned && <div className="dc-pin-flag"><Icon name="star" size={13} /> Pinned</div>}
+          <header className="dc-post-head">
+            <Avatar name={p.authorName} image={p.authorImage} staff={p.authorType === 'admin'} />
+            <div className="dc-post-who">
+              <div className="dc-post-name">
+                {p.authorName}
+                {p.authorType === 'admin' && <span className="dc-staff">Staff</span>}
+              </div>
+              <div className="dc-post-meta">
+                <span title={fmtDateTime(p.createdAt)}>{relTime(p.createdAt)}</span>
+                <span className="dc-dot" /><span>{p.status}</span>
+                {p.reportCount > 0 && <><span className="dc-dot" /><span style={{ color: 'var(--danger)' }}>{p.reportCount} reports</span></>}
+              </div>
+            </div>
+            <RowMenu title="Post actions" items={modItems(p, moderate)} />
+          </header>
+          <h3 className="dc-post-title">{p.title}</h3>
+          {p.body && <p className="dc-post-body">{p.body}</p>}
+          <ReactionSummary reactions={p.reactions} />
+          {showPin && !p.pinned && <div className="dc-composer-hint" style={{ marginTop: 6 }}>Tip: use ⋮ to pin this topic as an announcement.</div>}
+        </article>
+      ))}
     </div>
   );
 }

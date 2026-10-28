@@ -278,9 +278,11 @@ async function narrate(bundle) {
     // back to the whole reply as a single paragraph if the labels are missing.
     const text = raw.trim();
     const sections = {};
-    const re = /^(SUMMARY|STRENGTHS|CONCERNS|RECOMMENDATIONS):\s*([\s\S]*?)(?=^(?:SUMMARY|STRENGTHS|CONCERNS|RECOMMENDATIONS):|$)/im;
-    let m;
-    while ((m = re.exec(text)) !== null) {
+    // The global flag is required: a non-global regexp never advances lastIndex,
+    // so `while (re.exec(...))` would loop forever on the first match and hang
+    // the whole event loop. matchAll rejects a non-global pattern for this reason.
+    const re = /^(SUMMARY|STRENGTHS|CONCERNS|RECOMMENDATIONS):\s*([\s\S]*?)(?=^(?:SUMMARY|STRENGTHS|CONCERNS|RECOMMENDATIONS):|$)/gim;
+    for (const m of text.matchAll(re)) {
       sections[m[1].toLowerCase()] = m[2].trim();
     }
     const keys = Object.keys(sections);

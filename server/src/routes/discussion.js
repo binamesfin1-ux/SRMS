@@ -3,6 +3,57 @@ const router = express.Router();
 const { DiscussionPost, DiscussionComment, Student, Admin } = require('../models');
 const { requireStudent, requireAdmin } = require('../middleware/auth');
 
+// Fixed allowlist of reactions. The client mirrors these keys; anything else is
+// rejected so a crafted request cannot grow the stored array unbounded.
+const REACTION_KINDS = ['like', 'love', 'clap', 'idea', 'haha'];
+
+// Who is reacting — a staff account or the logged-in student. Used both to
+// compute "did I react" and to key the single-reaction-per-user rule.
+function viewerIdentity(req) {
+  if (req.session.admin_id) return { userType: 'admin', userId: String(req.session.admin_id) };
+  return { userType: 'student', userId: String(req.session.student_id) };
+}
+
+// Collapses the stored per-user reaction rows into the shape the UI wants:
+// per-kind totals, the viewer's own selection, and an overall count. The raw
+// rows (which carry every reactor's id) are never sent to the client.
+function summarizeReactions(list, me) {
+  const counts = {};
+  let mine = null;
+  let total = 0;
+  for (const r of (list || [])) {
+    if (!REACTION_KINDS.includes(r.kind)) continue;
+    counts[r.kind] = (counts[r.kind] || 0) + 1;
+    total += 1;
+    if (me && r.userType === me.userType && String(r.userId) === String(me.userId)) mine = r.kind;
+  }
+  return { counts, mine, total };
+}
+
+function shapePost(post, me) {
+  const obj = post.toObject ? post.toObject() : { ...post };
+  obj.reactions = summarizeReactions(obj.reactions, me);
+  return obj;
+}
+
+function shapeComment(comment, me) {
+  const obj = comment.toObject ? comment.toObject() : { ...comment };
+  obj.reactions = summarizeReactions(obj.reactions, me);
+  return obj;
+}
+
+// Applies a reaction toggle in memory: a second tap of the same kind clears it,
+// a different kind replaces the previous one (one reaction per user per item).
+function applyReaction(doc, kind, me) {
+  const arr = Array.isArray(doc.reactions) ? doc.reactions : [];
+  const existing = arr.find(r => r.userType === me.userType && String(r.userId) === String(me.userId));
+  const remaining = arr.filter(r => !(r.userType === me.userType && String(r.userId) === String(me.userId)));
+  if (!existing || existing.kind !== kind) {
+    remaining.push({ userType: me.userType, userId: me.userId, kind });
+  }
+  doc.reactions = remaining;
+}
+
 // Rejects students who have been suspended or banned from the discussion center.
 async function ensureDiscussionAllowed(req, res, next) {
   if (req.session.admin_id) return next();
@@ -39,10 +90,11 @@ async function authorInfo(req) {
 router.get('/', requireStudent, async (req, res) => {
   const { school_id } = req.session;
   try {
-    const posts = await DiscussionPost.find({ schoolId: school_id, status: 'active' }).sort({ createdAt: -1 });
+    const me = viewerIdentity(req);
+    const posts = await DiscussionPost.find({ schoolId: school_id, status: 'active' }).sort({ pinned: -1, createdAt: -1 });
     const out = await Promise.all(posts.map(async (p) => {
       const comments = await DiscussionComment.find({ postId: p._id, status: 'active' }).sort({ createdAt: 1 });
-      return { ...p.toObject(), comments };
+      return { ...shapePost(p, me), comments: comments.map(c => shapeComment(c, me)) };
     }));
     res.json({ posts: out });
   } catch  {
@@ -150,6 +202,89 @@ router.delete('/comments/:cid', requireStudent, async (req, res) => {
   }
 });
 
+// PUT /api/discussion/:id — edit your own post (title/body).
+router.put('/:id', requireStudent, ensureDiscussionAllowed, async (req, res) => {
+  const { school_id } = req.session;
+  const { title, body } = req.body;
+  try {
+    const post = await DiscussionPost.findOne({ _id: req.params.id, schoolId: school_id });
+    if (!post) return res.status(404).json({ error: 'Not found' });
+    const isAdmin = !!req.session.admin_id;
+    const isOwner = post.authorType === 'student' && String(post.authorId) === String(req.session.student_id);
+    if (!isAdmin && !isOwner) return res.status(403).json({ error: 'Forbidden' });
+    if (title !== undefined) {
+      if (!title || !title.trim()) return res.status(400).json({ error: 'Title required.' });
+      if (title.trim().length > 200) return res.status(400).json({ error: 'Title too long.' });
+      post.title = title.trim();
+    }
+    if (body !== undefined) {
+      if (body && body.length > 5000) return res.status(400).json({ error: 'Body too long.' });
+      post.body = body || '';
+    }
+    post.editedAt = new Date();
+    await post.save();
+    res.json({ post: shapePost(post, viewerIdentity(req)) });
+  } catch  {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// PUT /api/discussion/comments/:cid — edit your own comment.
+router.put('/comments/:cid', requireStudent, ensureDiscussionAllowed, async (req, res) => {
+  const { school_id } = req.session;
+  const { body } = req.body;
+  try {
+    const c = await DiscussionComment.findOne({ _id: req.params.cid, schoolId: school_id });
+    if (!c) return res.status(404).json({ error: 'Not found' });
+    const isAdmin = !!req.session.admin_id;
+    const isOwner = c.authorType === 'student' && String(c.authorId) === String(req.session.student_id);
+    if (!isAdmin && !isOwner) return res.status(403).json({ error: 'Forbidden' });
+    if (!body || !body.trim() || body.trim().length > 2000) {
+      return res.status(400).json({ error: 'Comment must be 1-2000 chars.' });
+    }
+    c.body = body.trim();
+    c.editedAt = new Date();
+    await c.save();
+    res.json({ comment: shapeComment(c, viewerIdentity(req)) });
+  } catch  {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /api/discussion/:id/reactions — toggle a reaction on a post.
+router.post('/:id/reactions', requireStudent, ensureDiscussionAllowed, async (req, res) => {
+  const { school_id } = req.session;
+  const { kind } = req.body;
+  try {
+    if (!REACTION_KINDS.includes(kind)) return res.status(400).json({ error: 'Invalid reaction.' });
+    const post = await DiscussionPost.findOne({ _id: req.params.id, schoolId: school_id, status: 'active' });
+    if (!post) return res.status(404).json({ error: 'Not found' });
+    const me = viewerIdentity(req);
+    applyReaction(post, kind, me);
+    await post.save();
+    res.json({ ok: true, reactions: summarizeReactions(post.reactions, me) });
+  } catch  {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /api/discussion/comments/:cid/reactions — toggle a reaction on a comment.
+router.post('/comments/:cid/reactions', requireStudent, ensureDiscussionAllowed, async (req, res) => {
+  const { school_id } = req.session;
+  const { kind } = req.body;
+  try {
+    if (!REACTION_KINDS.includes(kind)) return res.status(400).json({ error: 'Invalid reaction.' });
+    const c = await DiscussionComment.findOne({ _id: req.params.cid, schoolId: school_id, status: 'active' });
+    if (!c) return res.status(404).json({ error: 'Not found' });
+    const me = viewerIdentity(req);
+    applyReaction(c, kind, me);
+    await c.save();
+    res.json({ ok: true, reactions: summarizeReactions(c.reactions, me) });
+  } catch  {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // ------------------ Admin moderation routes ------------------
 
 // ------------------ Admin participation (create topics + reply) ------------------
@@ -160,10 +295,11 @@ router.delete('/comments/:cid', requireStudent, async (req, res) => {
 router.get('/admin/feed', requireAdmin, async (req, res) => {
   const { school_id } = req.session;
   try {
-    const posts = await DiscussionPost.find({ schoolId: school_id }).sort({ createdAt: -1 });
+    const me = viewerIdentity(req);
+    const posts = await DiscussionPost.find({ schoolId: school_id }).sort({ pinned: -1, createdAt: -1 });
     const out = await Promise.all(posts.map(async (p) => {
       const comments = await DiscussionComment.find({ postId: p._id }).sort({ createdAt: 1 });
-      return { ...p.toObject(), comments };
+      return { ...shapePost(p, me), comments: comments.map(c => shapeComment(c, me)) };
     }));
     res.json({ posts: out });
   } catch  {
@@ -231,9 +367,10 @@ router.get('/members', requireStudent, async (req, res) => {
 router.get('/admin/review', requireAdmin, async (req, res) => {
   const { school_id } = req.session;
   try {
-    const posts = await DiscussionPost.find({ schoolId: school_id }).sort({ createdAt: -1 });
+    const me = viewerIdentity(req);
+    const posts = await DiscussionPost.find({ schoolId: school_id }).sort({ pinned: -1, createdAt: -1 });
     const hiddenComments = await DiscussionComment.find({ schoolId: school_id, status: { $ne: 'active' } }).sort({ createdAt: -1 });
-    res.json({ posts, hiddenComments });
+    res.json({ posts: posts.map(p => shapePost(p, me)), hiddenComments: hiddenComments.map(c => shapeComment(c, me)) });
   } catch  {
     res.status(500).json({ error: 'Server error' });
   }
@@ -281,6 +418,56 @@ router.post('/admin/comment/:cid', requireAdmin, async (req, res) => {
       return res.json({ ok: true, comment: c });
     }
     res.status(400).json({ error: 'Invalid action.' });
+  } catch  {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /api/discussion/admin/:id/pin — pin or unpin a topic (staff announcement).
+router.post('/admin/:id/pin', requireAdmin, async (req, res) => {
+  const { school_id } = req.session;
+  const { pinned } = req.body;
+  try {
+    const post = await DiscussionPost.findOne({ _id: req.params.id, schoolId: school_id });
+    if (!post) return res.status(404).json({ error: 'Not found' });
+    post.pinned = !!pinned;
+    post.pinnedAt = post.pinned ? new Date() : null;
+    await post.save();
+    res.json({ ok: true, post: shapePost(post, viewerIdentity(req)) });
+  } catch  {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /api/discussion/admin/:id/reactions — staff reaction on a post.
+router.post('/admin/:id/reactions', requireAdmin, async (req, res) => {
+  const { school_id } = req.session;
+  const { kind } = req.body;
+  try {
+    if (!REACTION_KINDS.includes(kind)) return res.status(400).json({ error: 'Invalid reaction.' });
+    const post = await DiscussionPost.findOne({ _id: req.params.id, schoolId: school_id });
+    if (!post) return res.status(404).json({ error: 'Not found' });
+    const me = viewerIdentity(req);
+    applyReaction(post, kind, me);
+    await post.save();
+    res.json({ ok: true, reactions: summarizeReactions(post.reactions, me) });
+  } catch  {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /api/discussion/admin/comment/:cid/reactions — staff reaction on a comment.
+router.post('/admin/comment/:cid/reactions', requireAdmin, async (req, res) => {
+  const { school_id } = req.session;
+  const { kind } = req.body;
+  try {
+    if (!REACTION_KINDS.includes(kind)) return res.status(400).json({ error: 'Invalid reaction.' });
+    const c = await DiscussionComment.findOne({ _id: req.params.cid, schoolId: school_id });
+    if (!c) return res.status(404).json({ error: 'Not found' });
+    const me = viewerIdentity(req);
+    applyReaction(c, kind, me);
+    await c.save();
+    res.json({ ok: true, reactions: summarizeReactions(c.reactions, me) });
   } catch  {
     res.status(500).json({ error: 'Server error' });
   }

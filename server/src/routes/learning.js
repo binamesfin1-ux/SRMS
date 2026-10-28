@@ -1,8 +1,10 @@
 const express = require('express');
 const router = express.Router();
-const { LearningResource, ResourceReaction, ResourceComment } = require('../models');
+const { LearningResource, ResourceReaction, ResourceComment, Subject } = require('../models');
 const { requireStudent } = require('../middleware/auth');
 const { uploadFields } = require('../utils/learningUpload');
+const { resourceQuery } = require('../utils/resourceFilter');
+const { notifyRoles } = require('../services/notify');
 const path = require('path');
 
 function fileTypeFromExt(fileName) {
@@ -22,7 +24,9 @@ function categoryFromFileType(fileType) {
 router.get('/', requireStudent, async (req, res) => {
   const { school_id } = req.session;
   try {
-    const resources = await LearningResource.find({ schoolId: school_id, status: 'approved' }).sort({ createdAt: -1 });
+    const resources = await LearningResource
+      .find(resourceQuery(school_id, req.query, 'approved'))
+      .sort({ createdAt: -1 });
     // Comment counts are aggregated in one pass instead of a countDocuments
     // per resource, and reactions are no longer part of this payload at all.
     const commentCounts = await ResourceComment.aggregate([
@@ -39,6 +43,32 @@ router.get('/', requireStudent, async (req, res) => {
         downloadCount: r.downloadCount || 0
       }))
     });
+  } catch  {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /api/learning/subjects — the catalogue a student picks from when tagging
+// an upload or filtering the library. Students cannot call /admin/subjects.
+router.get('/subjects', requireStudent, async (req, res) => {
+  try {
+    const subjects = await Subject.find({ schoolId: req.session.school_id }).sort({ gradeLevel: 1, name: 1 });
+    res.json({ subjects });
+  } catch  {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /api/learning/mine — everything this student uploaded, pending and
+// rejected included, so the "awaiting review" state can be shown honestly
+// instead of inferred from a library that only ever returns approved rows.
+router.get('/mine', requireStudent, async (req, res) => {
+  const { school_id, student_id } = req.session;
+  try {
+    const resources = await LearningResource
+      .find({ schoolId: school_id, uploadedByType: 'student', uploadedById: student_id })
+      .sort({ createdAt: -1 });
+    res.json({ resources });
   } catch  {
     res.status(500).json({ error: 'Server error' });
   }
@@ -93,7 +123,7 @@ router.post('/download', requireStudent, async (req, res) => {
 });
 
 router.post('/request', requireStudent, uploadFields, async (req, res) => {
-  const { title, description, source } = req.body;
+  const { title, description, source, subjectId, gradeLevel } = req.body;
   const { school_id, student_id } = req.session;
   try {
     const pending = await LearningResource.findOne({ schoolId: school_id, uploadedById: student_id, status: 'pending' });
@@ -108,16 +138,37 @@ router.post('/request', requireStudent, uploadFields, async (req, res) => {
     const thumbnailPath = thumb ? '/uploads/learning/thumbs/' + thumb.filename : '';
     const ft = fileTypeFromExt(file.originalname) || 'other';
     const student = await require('../models').Student.findOne({ schoolId: school_id, studentId: student_id });
+    // Resolve the subject name against the caller's own school so a crafted id
+    // cannot attach another school's subject label to a resource.
+    const subject = subjectId ? await Subject.findOne({ _id: subjectId, schoolId: school_id }) : null;
     const resource = await LearningResource.create({
       schoolId: school_id, title, description: description || '',
       source: source || '',
       fileName: file.originalname,
       filePath, fileType: ft,
       thumbnailPath, category: categoryFromFileType(ft),
+      subjectId: subject ? subject._id : null,
+      subjectName: subject ? subject.name : '',
+      gradeLevel: gradeLevel ? Number(gradeLevel) : null,
       uploadedByType: 'student', uploadedById: student_id,
       uploaderName: student ? `${student.firstName} ${student.lastName}` : student_id,
       status: 'pending'
     });
+    // Let the people who can review it know, in-app and by email.
+    try {
+      const who = `${resource.uploaderName || 'A student'} submitted "${resource.title}" for review.`;
+      await notifyRoles({
+        schoolId: school_id,
+        roles: ['academics', 'homeroom_teacher', 'subject_teacher'],
+        category: 'resources',
+        type: 'media',
+        title: 'New learning resource for review',
+        content: who,
+        link: '/admin/learning-resources'
+      });
+    } catch (err) {
+      console.error('[learning.js] review notify failed:', err.message);
+    }
     res.json({ resource });
   } catch (err) {
     console.error('[learning.js] request error:', err);

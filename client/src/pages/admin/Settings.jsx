@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
 import api from '../../api';
+import { useAuth } from '../../context/AuthContext';
 import { useRoleFlags } from '../../utils/portal';
+import RatingCriteria from './RatingCriteria';
 import '../pages.css';
 
 const defaultPass = { 1:50,2:50,3:50,4:50,5:50,6:50,7:50,8:50,9:80,10:80,11:75,12:75 };
@@ -8,13 +10,21 @@ const defaultPass = { 1:50,2:50,3:50,4:50,5:50,6:50,7:50,8:50,9:80,10:80,11:75,1
 export default function Settings() {
   // Pass rules are marks policy, so the academic coordinator owns them. The
   // director reviews but does not change them.
-  const { canEditCurriculum } = useRoleFlags();
+  const { canEditCurriculum, isDirector } = useRoleFlags();
+  const { session, setSession } = useAuth();
   const [rules, setRules] = useState({});
   const [subjects, setSubjects] = useState([]);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState('');
   const [loadingRules, setLoadingRules] = useState(true);
   const [loadingSubjects, setLoadingSubjects] = useState(true);
+  const [logo, setLogo] = useState('');
+  const [logoBusy, setLogoBusy] = useState(false);
+  const [logoMsg, setLogoMsg] = useState('');
+
+  // The session carries the current logo (set at login and refreshed by
+  // /auth/me), so the panel opens with the truth instead of a second fetch.
+  useEffect(() => { setLogo(session?.school_logo || ''); }, [session?.school_logo]);
 
   useEffect(() => {
     api.get('/admin/settings/pass-rules')
@@ -61,13 +71,86 @@ export default function Settings() {
   const toggleEes = async (subj) => {
     try {
       await api.put(`/admin/subjects/${subj._id}`, { name: subj.name, isEes: !subj.isEes });
-      setSubjects((prev) => prev.map((s) => s._id === subj._id ? { ...s, isEes: !s.isEes } : s));
+      setSubjects((prev) => prev.map((s) => s._id === subj._id ? { ...s, isEes: !subj.isEes } : s));
     } catch  {}
+  };
+
+  const uploadLogo = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = ''; // let the same file be picked again after a retry
+    if (!file) return;
+    setLogoBusy(true); setLogoMsg('');
+    const fd = new FormData();
+    fd.append('logo', file);
+    try {
+      const res = await api.put('/admin/school-logo', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
+      setLogo(res.data.logo);
+      setSession((s) => (s ? { ...s, school_logo: res.data.logo } : s));
+      setLogoMsg('Logo updated. It now appears in every workspace sidebar.');
+    } catch (err) {
+      setLogoMsg(err.response?.data?.error || 'Failed to upload the logo.');
+    }
+    setLogoBusy(false);
+  };
+
+  const removeLogo = async () => {
+    setLogoBusy(true); setLogoMsg('');
+    try {
+      const res = await api.delete('/admin/school-logo');
+      setLogo(res.data.logo);
+      setSession((s) => (s ? { ...s, school_logo: '' } : s));
+      setLogoMsg('Logo removed.');
+    } catch (err) {
+      setLogoMsg(err.response?.data?.error || 'Failed to remove the logo.');
+    }
+    setLogoBusy(false);
   };
 
   return (
     <div className="page fade-in">
       <h2 className="page-title">Settings</h2>
+
+      {isDirector && (
+        <div className="glass panel mb-4">
+          <div className="panel-title">School Logo</div>
+          <div className="text-muted" style={{ fontSize: 13, marginBottom: 12 }}>
+            The logo replaces the icon in every workspace sidebar. JPG, PNG or WebP, up to 5 MB.
+          </div>
+          <div className="flex items-center gap-4">
+            <div style={{
+              width: 96, height: 96, flex: '0 0 auto', display: 'flex', alignItems: 'center',
+              justifyContent: 'center', border: '1px solid var(--border)', borderRadius: 10,
+              background: 'var(--surface-hover)', overflow: 'hidden'
+            }}>
+              {logo
+                ? <img src={logo} alt="School logo" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
+                : <span className="text-muted" style={{ fontSize: 12 }}>No logo yet</span>}
+            </div>
+            <div className="flex flex-col gap-2">
+              <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer', alignSelf: 'flex-start' }}>
+                {logoBusy ? 'Working...' : logo ? 'Replace logo' : 'Upload logo'}
+                <input
+                  type="file"
+                  accept=".jpg,.jpeg,.png,.webp"
+                  hidden
+                  disabled={logoBusy}
+                  onChange={uploadLogo}
+                />
+              </label>
+              {logo && (
+                <button className="btn btn-ghost btn-sm" style={{ alignSelf: 'flex-start' }} disabled={logoBusy} onClick={removeLogo}>
+                  Remove
+                </button>
+              )}
+            </div>
+            {logoMsg && (
+              <span className={logoMsg.includes('Failed') ? 'error-text' : 'success-text'} style={{ fontSize: 13 }}>
+                {logoMsg}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="glass panel mb-4">
         <div className="panel-title">Pass Rules by Grade</div>
@@ -142,6 +225,15 @@ export default function Settings() {
           </div>
         )}
       </div>
+
+      {/* Rating configuration used to be its own nav entry; it now lives inside
+          Settings (item 4a), for the director exactly as before. */}
+      {isDirector && (
+        <div className="mt-4">
+          <h3 className="panel-title" style={{ margin: '18px 0 10px' }}>Ratings Configuration</h3>
+          <RatingCriteria embedded />
+        </div>
+      )}
     </div>
   );
 }

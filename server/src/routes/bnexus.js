@@ -1,39 +1,81 @@
 const express = require('express');
 const router = express.Router();
 const { Admin, Student } = require('../models');
-const {
-  ollamaHealthCheck, queryOllama, checkIdentityOverride, buildSystemContext,
-  autoExtractMemory, DEFAULT_MODEL
-} = require('../services/ai');
-const { schoolIsPremium } = require('../services/premium');
+const { ollamaHealthCheck, publicHealthMessage, autoExtractMemory, DEFAULT_MODEL } = require('../services/ai');
+const { buildUserContext } = require('../services/bnexusContext');
+const { handleQuestion } = require('../services/bnexusEngine');
+const { availableTools } = require('../services/bnexusTools');
+const rateLimit = require('../middleware/rateLimit');
+
+// BnexusAI accepts student and staff portals only. Platform administrators
+// (superadmin) are explicitly refused: the AI workspace is not theirs.
+const aiChatLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  scope: 'ai.bnexus.chat',
+  message: 'BnexusAI is handling a lot of requests. Please wait a moment.'
+});
 
 router.get('/status', async (req, res) => {
   const health = await ollamaHealthCheck();
-  res.json({ online: health.online, model: health.model || DEFAULT_MODEL, message: health.message });
+  res.json({
+    online: health.online,
+    hasModel: health.hasModel,
+    provider: health.provider,
+    model: health.model || DEFAULT_MODEL,
+    message: publicHealthMessage(health)
+  });
 });
 
-router.post('/', async (req, res) => {
-  // accept both student and admin sessions
-  const token = req.cookies && req.cookies.token;
-  if (!token) return res.status(401).json({ error: 'Unauthorized' });
-  const { verifyToken } = require('../middleware/auth');
+async function authorize(req) {
+  const { getToken, verifyToken } = require('../middleware/auth');
+  const token = getToken(req) || (req.cookies && req.cookies.token);
+  if (!token) return { error: 401 };
   const payload = verifyToken(token);
-  if (!payload || !['student', 'admin'].includes(payload.portal)) {
-    return res.status(401).json({ error: 'Unauthorized' });
+  if (!payload) return { error: 401 };
+  // Superadmin is not a BnexusAI user.
+  if (payload.portal === 'superadmin') {
+    return { error: 403, reason: 'superadmin' };
+  }
+  if (payload.portal !== 'student' && payload.portal !== 'admin') return { error: 401 };
+  return { payload };
+}
+
+async function loadUser(payload) {
+  if (payload.portal === 'student') {
+    return Student.findOne({ schoolId: payload.school_id, studentId: payload.student_id });
+  }
+  return Admin.findById(payload.admin_id);
+}
+
+router.post('/', aiChatLimiter, async (req, res) => {
+  const { payload, error, reason } = await authorize(req);
+  if (error === 401) return res.status(401).json({ error: 'Unauthorized' });
+  if (error === 403) {
+    return res.status(403).json({ error: 'BnexusAI is not available to platform administrators.' });
   }
 
-  const { action, message, model, history, memory } = req.body;
+  const ctx = await buildUserContext(payload);
+  if (!ctx) {
+    return res.status(403).json({ error: 'Account is no longer active, or you are not a BnexusAI user.' });
+  }
+  void reason;
+
+  const { action, message, model, history, memory, confirmId } = req.body;
 
   if (action === 'models') {
     const health = await ollamaHealthCheck();
-    return res.json({ models: health.online ? health.models : [], online: health.online, message: health.message });
+    const models = health.online ? health.models : [];
+    return res.json({
+      models,
+      defaultModel: health.online ? (health.model || DEFAULT_MODEL) : DEFAULT_MODEL,
+      online: health.online,
+      hasModel: health.hasModel,
+      message: publicHealthMessage(health)
+    });
   }
 
-  const userModel = payload.portal === 'student' ? Student : Admin;
-  const user = await userModel[payload.portal === 'student' ? 'findOne' : 'findById'](
-    payload.portal === 'student' ? { schoolId: payload.school_id, studentId: payload.student_id } : payload.admin_id
-  );
-
+  const user = await loadUser(payload);
   if (!user) return res.status(404).json({ error: 'User not found' });
 
   if (action === 'save_memory') {
@@ -43,94 +85,105 @@ router.post('/', async (req, res) => {
     return res.json({ ok: true, memory: user.aiMemory });
   }
 
+  // Persist the model the user picks in the chat dropdown so every AI feature
+  // (Practice Quiz, AI Tutor, study plans, …) uses the same choice.
+  if (action === 'set_model') {
+    const chosen = typeof model === 'string' ? model.trim() : '';
+    if (!chosen) return res.status(400).json({ error: 'Model is required.' });
+    if (!user.aiMemory) user.aiMemory = {};
+    user.aiMemory.model = chosen;
+    await user.save();
+    return res.json({ ok: true, model: chosen });
+  }
+
   if (action === 'load_memory') {
     return res.json({ memory: user.aiMemory || {} });
   }
 
+  // Name a chat thread from its first exchange. The client calls this once per
+  // new conversation; a null title just leaves the provisional one in place.
+  if (action === 'title') {
+    const { generateChatTitle } = require('../services/ai');
+    const preferred = model || (user.aiMemory && user.aiMemory.model) || undefined;
+    const title = await generateChatTitle({
+      firstUser: req.body.firstUser,
+      firstAssistant: req.body.firstAssistant,
+      model: preferred
+    });
+    return res.json({ title: title || '' });
+  }
+
+  if (action === 'quick_actions') {
+    return res.json({ role: ctx.role, roleLabel: ctx.roleLabel, name: ctx.identity.name, actions: availableTools(ctx) });
+  }
+
   if (action === 'chat') {
-    // BnexusAI chat is a Pro plan feature. Memory actions stay open so an
-    // existing conversation's notes are not lost on downgrade.
-    if (!(await schoolIsPremium(payload.school_id))) {
-      return res.status(402).json({
-        reply: 'BnexusAI is a Pro plan feature. Ask your director to upgrade the school to Pro.',
-        premiumRequired: true,
-        online: true
-      });
-    }
-    const health = await ollamaHealthCheck();
-    if (!health.online || !health.hasModel) {
-      return res.json({ reply: health.message || 'BnexusAI is not active.try activating.', online: false });
-    }
-
-    const identity = checkIdentityOverride(message);
-    if (identity) {
-      return res.json({ reply: identity, online: true });
-    }
-
     const autoMem = autoExtractMemory(message || '');
-    if (Object.keys(autoMem).length > 0) {
+    const rememberModel = typeof model === 'string' && model.trim();
+    if (Object.keys(autoMem).length > 0 || rememberModel) {
       if (!user.aiMemory) user.aiMemory = {};
-      Object.assign(user.aiMemory, autoMem);
+      if (Object.keys(autoMem).length > 0) Object.assign(user.aiMemory, autoMem);
+      if (rememberModel) user.aiMemory.model = model.trim();
       await user.save();
     }
 
-    let performanceStats = null;
-    if (payload.portal === 'admin') {
-      performanceStats = await computeAdminStats(payload.school_id);
+    // Streaming mode: the narration is delivered as Server-Sent Events, so a
+    // slow local model shows its tokens as it generates instead of sitting in a
+    // 90s hole and aborting. Non-narrated replies (help, denials, confirmations,
+    // offline) still arrive whole as one `done` event.
+    const wantStream = req.body.stream === true || req.body.stream === 1
+      || req.body.stream === '1' || req.body.stream === 'true';
+    if (!wantStream) {
+      const payloadOut = await handleQuestion({ ctx, message, model, history, confirmId });
+      return res.json(payloadOut);
     }
 
-    const ctx = buildSystemContext({ role: payload.portal === 'admin' ? 'admin' : 'student', memory: user.aiMemory, performanceStats });
+    const send = (obj) => {
+      try { res.write(`data: ${JSON.stringify(obj)}\n\n`); } catch { /* client gone */ }
+    };
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
 
-    const historyArr = Array.isArray(history) ? history.slice(-20) : [];
-    const formatted = historyArr.map(h => `<|${h.role}|>${h.content}<|end|>`).join('\n');
-    const prompt = `${ctx}\n\n${formatted}\n<|user|>${message}<|end|>\n<|assistant|>`;
+    // Keep-alive heartbeat. A slow model can spend a long time in prefill before
+    // the first token; with no bytes on the wire the browser's fetch can be torn
+    // down (and the client watchdog fires), which the user experiences as "no
+    // response". A ping every 15s is ignored by the UI but keeps the stream open
+    // and lets the client reset its watchdog.
+    const heartbeat = setInterval(() => send({ type: 'ping', t: Date.now() }), 15000);
 
-    const reply = await queryOllama(prompt, model || DEFAULT_MODEL, { numPredict: 600 });
-    if (!reply) {
-      return res.json({ reply: 'BnexusAI could not process your request right now. Please try again.', online: true });
+    let out;
+    try {
+      out = await handleQuestion({
+        ctx,
+        message,
+        model,
+        history,
+        confirmId,
+        stream: {
+          prelude: (o) => send({ type: 'prelude', ...o }),
+          token: (d) => send({ type: 'token', delta: d })
+        }
+      });
+    } catch {
+      send({ type: 'error', error: 'Something went wrong while answering. Please try again.' });
+      send({ type: 'done' });
+      return res.end();
+    } finally {
+      clearInterval(heartbeat);
     }
-    return res.json({ reply: reply.trim(), online: true });
+    if (out._chunked) {
+      if (out._streamError) send({ type: 'error', error: out._streamError });
+      send({ type: 'done' });
+    } else {
+      send({ type: 'done', payload: out });
+    }
+    return res.end();
   }
 
   res.status(400).json({ error: 'Unknown action' });
 });
-
-async function computeAdminStats(schoolId) {
-  const { Mark, Student } = require('../models');
-  const marks = await Mark.find({ schoolId }).populate('subjectId');
-  const students = await Student.find({ schoolId });
-  const sMap = {};
-  students.forEach(s => sMap[s.studentId] = { name: `${s.firstName} ${s.lastName}`, grade: s.grade, section: s.section });
-
-  const totals = {};
-  const counts = {};
-  marks.forEach(m => {
-    const student = sMap[m.studentId];
-    if (!student) return;
-    const key = `${m.studentId}`;
-    if (!totals[key]) { totals[key] = 0; counts[key] = 0; }
-    totals[key] += m.score;
-    counts[key]++;
-  });
-
-  const avgs = Object.keys(totals).map(id => ({ id, name: sMap[id].name, grade: sMap[id].grade, section: sMap[id].section, avg: totals[id] / counts[id] }));
-  const sorted = avgs.sort((a, b) => b.avg - a.avg);
-
-  let stats = 'Top 5 Scorers in School:\n';
-  sorted.slice(0, 5).forEach((s, i) => stats += `${i + 1}. ${s.name} (${s.avg.toFixed(1)}%) ${s.grade}-${s.section}\n`);
-
-  const grades = {};
-  avgs.forEach(a => {
-    if (!grades[a.grade]) grades[a.grade] = [];
-    grades[a.grade].push(a);
-  });
-  stats += '\nTop Scorer per Grade:\n';
-  Object.keys(grades).sort().forEach(g => {
-    const top = grades[g].sort((a, b) => b.avg - a.avg)[0];
-    if (top) stats += `Grade ${g}: ${top.name} (${top.avg.toFixed(1)}%)\n`;
-  });
-
-  return stats;
-}
 
 module.exports = router;

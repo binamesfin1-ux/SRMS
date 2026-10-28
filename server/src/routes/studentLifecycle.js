@@ -4,7 +4,9 @@ const { Student } = require('../models');
 const { requireAdmin } = require('../middleware/auth');
 
 function isDirector(session) {
-  return session.role === 'admin' || session.role === 'director';
+  // Prefer the live DB role set by requireAdmin over the stale JWT claim.
+  const role = session.liveRole || session.role;
+  return role === 'admin' || role === 'director';
 }
 
 function actorName(req) {

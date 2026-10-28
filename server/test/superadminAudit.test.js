@@ -4,11 +4,11 @@ const bcrypt = require('bcryptjs');
 const { startServer, closeServer, request } = require('./helpers');
 const { __resetAllLimiters } = require('../src/middleware/rateLimit');
 
-let School, Admin, Student, Subscription, AuditLog, SuperAdmin;
+let School, Admin, Student, AuditLog, SuperAdmin;
 
 before(async () => {
   await startServer();
-  ({ School, Admin, Student, Subscription, AuditLog, SuperAdmin } = require('../src/models'));
+  ({ School, Admin, Student, AuditLog, SuperAdmin } = require('../src/models'));
 });
 
 after(async () => {
@@ -20,7 +20,6 @@ beforeEach(async () => {
   await Promise.all([
     SuperAdmin.deleteMany({}),
     AuditLog.deleteMany({}),
-    Subscription.deleteMany({}),
     School.deleteMany({}),
     Admin.deleteMany({}),
     Student.deleteMany({})
@@ -41,7 +40,7 @@ async function makeOwner(username = 'owner') {
 }
 
 async function makeSchool(name = 'Riverside Academy') {
-  return School.create({ name, isPremium: name.includes('Riverside') });
+  return School.create({ name });
 }
 
 // The audit trail was written in ~10 places but nothing could ever read it back.
@@ -189,7 +188,10 @@ test('a director sees only their own school in /api/admin/audit', async () => {
   assert.equal(res.status, 200, JSON.stringify(res.data));
   assert.equal(res.data.entries.length, 1, 'must not leak another school');
   assert.equal(String(res.data.entries[0].schoolId), String(mine._id));
-  assert.equal(res.data.entries[0].targetId, 's1');
+  assert.equal(res.data.entries[0].targetType, 'student');
+  // A student identifier is not needed to list the event. The target remains
+  // identifiable as a student record, but the raw id stays on the server.
+  assert.equal(res.data.entries[0].targetId, '');
   assert.ok(director);
 });
 
@@ -213,14 +215,14 @@ test('/api/admin/audit is not reachable by a student', async () => {
 
 test('/api/superadmin/stats summarises the platform', async () => {
   const { cookie } = await makeOwner();
-  const premium = await School.create({ name: 'Premium School', isPremium: true });
-  await School.create({ name: 'Free School', isPremium: false });
+  const busy = await School.create({ name: 'Busy School' });
+  await School.create({ name: 'Quiet School' });
   await Student.create({
-    schoolId: premium._id, studentId: 'STU0001', firstName: 'A', lastName: 'B',
+    schoolId: busy._id, studentId: 'STU0001', firstName: 'A', lastName: 'B',
     grade: 11, section: 'A', passwordHash: 'x'
   });
   await Admin.create({
-    schoolId: premium._id, username: 'a1', fullName: 'A One',
+    schoolId: busy._id, username: 'a1', fullName: 'A One',
     passwordHash: 'x', role: 'admin'
   });
   const { SchoolRequest } = require('../src/models');
@@ -232,17 +234,13 @@ test('/api/superadmin/stats summarises the platform', async () => {
 
   const s = res.data.stats;
   assert.equal(s.schools, 2);
-  assert.equal(s.premium, 1);
-  assert.equal(s.free, 1);
   assert.equal(s.students, 1);
   assert.equal(s.staff, 1);
   assert.equal(s.pendingRequests, 1, 'only pending requests count');
 
   // Per-school decoration drives the dashboard table.
-  const row = res.data.schools.find((x) => x._id === String(premium._id));
+  const row = res.data.schools.find((x) => x._id === String(busy._id));
   assert.equal(row.students, 1);
-  assert.equal(row.isPremium, true);
-  assert.equal(row.subscriptionStatus, 'inactive');
 
   // The 6-month trend must be present and correctly sized.
   assert.equal(res.data.trend.length, 6);
@@ -310,8 +308,6 @@ test('confirm=true purges the school and its dependent records', async () => {
   await Admin.create({
     schoolId: school._id, username: 'doomed1', fullName: 'Doomed Admin', passwordHash: 'x', role: 'admin'
   });
-  await Subscription.create({ schoolId: school._id, status: 'active', planName: 'Premium' });
-
   const res = await request('DELETE', `/api/superadmin/school/${school._id}`, {
     cookie, body: { confirm: true }
   });
@@ -320,5 +316,4 @@ test('confirm=true purges the school and its dependent records', async () => {
   assert.equal(await School.findById(school._id), null);
   assert.equal(await Student.countDocuments({ schoolId: school._id }), 0);
   assert.equal(await Admin.countDocuments({ schoolId: school._id }), 0);
-  assert.equal(await Subscription.countDocuments({ schoolId: school._id }), 0);
 });

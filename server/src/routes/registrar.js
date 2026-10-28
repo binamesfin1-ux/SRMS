@@ -10,8 +10,9 @@ const { requireAdmin, isRegistrar, isDirector, requireRegistrarEdit } = require(
 const { makeUploader } = require('../utils/upload');
 const { DOC_MB, describeUploadError } = require('../utils/uploadLimits');
 const { extractFromText } = require('../services/receiptExtractor');
+const { fingerprintFile, hamming, PHASH_DISTANCE } = require('../services/receiptDedupe');
 const { logAudit } = require('../services/audit');
-const { sendEmail } = require('../utils/mailer');
+const { sendEmail, sendWelcomeWithCredentials } = require('../utils/mailer');
 
 // One cap covers photos and scans together, so it is set to the document ceiling;
 // the public form checks the smaller photo limit in the browser first.
@@ -64,7 +65,7 @@ async function upsertSettings(schoolId, data, actorId) {
 router.get('/settings/:schoolId', async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.schoolId)) return res.status(400).json({ error: 'Invalid school.' });
-    const school = await School.findById(req.params.schoolId).select('name premium isPremium trial');
+    const school = await School.findById(req.params.schoolId).select('name trial');
     if (!school) return res.status(404).json({ error: 'School not found' });
     const settings = await SchoolPaymentSettings.findOne({ schoolId: req.params.schoolId });
     res.json({
@@ -85,7 +86,7 @@ router.get('/settings/:schoolId', async (req, res) => {
 // Start (or resume) a registration and save progress from any step.
 router.post('/registration', WIZARD_UPLOAD, async (req, res) => {
   try {
-    const { schoolId, existingId, step, grade, section, stream, academicYear, studentInfo, parentInfo, password } = req.body || {};
+    const { schoolId, existingId, step, grade, section, stream, academicYear, studentInfo, parentInfo } = req.body || {};
     if (!mongoose.isValidObjectId(schoolId)) return res.status(400).json({ error: 'Invalid school.' });
     const school = await School.findById(schoolId);
     if (!school) return res.status(404).json({ error: 'School not found' });
@@ -107,8 +108,10 @@ router.post('/registration', WIZARD_UPLOAD, async (req, res) => {
         if (!reg.applicantToken || token !== reg.applicantToken) {
           return res.status(403).json({ error: 'Invalid or expired registration session. Please restart the registration form.' });
         }
-        if (reg.schoolId !== schoolId) {
-          return res.status(403).json({ error: 'This registration belongs to a different school.' });
+        // reg.schoolId is an ObjectId while schoolId arrives as a JSON string,
+        // so this must compare string forms — a strict !== would always fail.
+        if (String(reg.schoolId) !== String(schoolId)) {
+          return res.status(403).json({ error: 'This application belongs to a different school. Choose the school you started with, or start a new application.', code: 'school_mismatch' });
         }
       }
     }
@@ -134,7 +137,6 @@ router.post('/registration', WIZARD_UPLOAD, async (req, res) => {
       if (reportCard) sInfo.previousReportCardPath = '/uploads/registrations/' + reportCard.filename;
       if (studentFayda) sInfo.faydaIdPath = '/uploads/registrations/' + studentFayda.filename;
     }
-    if (password) reg.passwordHash = await bcrypt.hash(password, 10);
     if (grade) reg.grade = parseInt(grade);
     if (section) reg.section = section;
     if (stream) reg.stream = stream;
@@ -197,13 +199,67 @@ router.post('/registrations/:id/receipt', requireAdmin, requireRegistrarEdit, re
   try {
     const reg = await Registration.findById(req.params.id);
     if (!reg) return res.status(404).json({ error: 'Registration not found' });
-    if (reg.schoolId !== req.session.school_id) return res.status(403).json({ error: 'Not your school.' });
+    // ObjectId vs session string — compare as strings (see the wizard PUT).
+    if (String(reg.schoolId) !== String(req.session.school_id)) return res.status(403).json({ error: 'Not your school.' });
     return await recordPayment(req, res, reg);
   } catch (err) {
     console.error('[registrar.js] staff receipt upload', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
+
+// Cross-checks a receipt against every other registration and recorded payment
+// in the same school. Returns { duplicateOf, byImage } when either the reference
+// text or the image fingerprints (byte hash / perceptual hash) already appear
+// somewhere else. School-scoped so another tenant's colliding data cannot block
+// a legitimate applicant.
+async function findDuplicateReceipt(reg) {
+  const ref = reg.payment.reference;
+  const { receiptSha256: sha, receiptPhash: phash } = reg.payment;
+
+  if (ref) {
+    const dupReg = await Registration.findOne({
+      _id: { $ne: reg._id }, schoolId: reg.schoolId,
+      $or: [{ 'payment.reference': ref }, { 'payment.receiptExtracted.reference': ref }]
+    }).select('_id');
+    if (dupReg) return { duplicateOf: String(dupReg._id), byImage: false };
+
+    const dupPay = await Payment.findOne({
+      schoolId: reg.schoolId, reference: ref
+    }).select('_id');
+    if (dupPay) return { duplicateOf: `payment:${String(dupPay._id)}`, byImage: false };
+  }
+
+  if (sha) {
+    const dupReg = await Registration.findOne({
+      _id: { $ne: reg._id }, schoolId: reg.schoolId, 'payment.receiptSha256': sha
+    }).select('_id');
+    if (dupReg) return { duplicateOf: String(dupReg._id), byImage: true };
+
+    const dupPay = await Payment.findOne({
+      schoolId: reg.schoolId, 'receipt.sha256': sha
+    }).select('_id');
+    if (dupPay) return { duplicateOf: `payment:${String(dupPay._id)}`, byImage: true };
+  }
+
+  if (phash) {
+    // A perceptual hash cannot be indexed, so compare against this school's
+    // receipts by Hamming distance. Schools hold at most a few hundred.
+    const candRegs = await Registration.find({
+      _id: { $ne: reg._id }, schoolId: reg.schoolId, 'payment.receiptPhash': { $ne: '' }
+    }).select('_id payment.receiptPhash').limit(500);
+    const nearReg = candRegs.find((r) => hamming(r.payment.receiptPhash, phash) <= PHASH_DISTANCE);
+    if (nearReg) return { duplicateOf: String(nearReg._id), byImage: true };
+
+    const candPays = await Payment.find({
+      schoolId: reg.schoolId, 'receipt.phash': { $ne: '' }
+    }).select('_id receipt.phash').limit(500);
+    const nearPay = candPays.find((p) => hamming(p.receipt.phash, phash) <= PHASH_DISTANCE);
+    if (nearPay) return { duplicateOf: `payment:${String(nearPay._id)}`, byImage: true };
+  }
+
+  return null;
+}
 
 async function recordPayment(req, res, reg) {
   const { method, rawText, reference } = req.body || {};
@@ -214,6 +270,15 @@ async function recordPayment(req, res, reg) {
   if (file) {
     reg.payment.receiptPath = '/uploads/receipts/' + file.filename;
     reg.payment.receiptFileName = file.originalname || '';
+    // Fingerprint the picture itself: the byte hash catches the identical file,
+    // the perceptual hash catches a re-encoded screenshot of the same card.
+    try {
+      const fp = await fingerprintFile(file.path, file.originalname || file.filename);
+      reg.payment.receiptSha256 = fp.sha256;
+      reg.payment.receiptPhash = fp.phash;
+    } catch (err) {
+      console.error('[registrar.js] receipt fingerprint', err);
+    }
   }
   if (rawText) {
     reg.payment.receiptRawText = rawText;
@@ -224,34 +289,25 @@ async function recordPayment(req, res, reg) {
     reg.payment.reference = bodyStr(reference);
   }
 
-  // One receipt = one student only. The same reference must not already be
-  // attached to a different registration or a recorded payment.
-  const ref = reg.payment.reference;
-  if (ref) {
-    const dupReg = await Registration.findOne({
-      _id: { $ne: reg._id },
-      schoolId: reg.schoolId,
-      $or: [{ 'payment.reference': ref }, { 'payment.receiptExtracted.reference': ref }]
+  // One receipt = one student only. Match on the reference text *and* on the
+  // image fingerprints, so a reused card is caught even when its text was not
+  // readable or the reference was altered.
+  const dup = await findDuplicateReceipt(reg);
+  if (dup) {
+    reg.payment.duplicate = true;
+    reg.payment.duplicateOf = dup.duplicateOf;
+    await reg.save();
+    return res.status(409).json({
+      error: dup.byImage
+        ? 'This receipt image has already been used for another student or payment. One receipt can only be used once.'
+        : 'This receipt has already been used for another student or payment. One receipt can only be used once.',
+      duplicate: true,
+      receiptImageDuplicate: dup.byImage,
+      duplicateOf: reg.payment.duplicateOf
     });
-    // Scoped to the school: an unrelated tenant's payment with a colliding
-    // reference must not block a legitimate applicant.
-    const dupPay = await Payment.findOne({
-      schoolId: reg.schoolId,
-      $or: [{ reference: ref }, { providerRef: ref }]
-    });
-    if (dupReg || dupPay) {
-      reg.payment.duplicate = true;
-      reg.payment.duplicateOf = dupReg ? String(dupReg._id) : `payment:${String(dupPay._id)}`;
-      await reg.save();
-      return res.status(409).json({
-        error: 'This receipt has already been used for another student or payment. One receipt can only be used once.',
-        duplicate: true,
-        duplicateOf: reg.payment.duplicateOf
-      });
-    }
-    reg.payment.duplicate = false;
-    reg.payment.duplicateOf = '';
   }
+  reg.payment.duplicate = false;
+  reg.payment.duplicateOf = '';
 
   // The amount the school actually asked for comes from its own settings —
   // never from a number parsed out of applicant-supplied receipt text.
@@ -292,7 +348,7 @@ router.post('/registration/:id/submit', async (req, res) => {
     if (!reg.studentInfo.fullName || !reg.parentInfo.fullName) {
       return res.status(400).json({ error: 'Complete Step 1 (Student) and Step 2 (Parent) first.' });
     }
-    if (!reg.passwordHash) return res.status(400).json({ error: 'Student password is required.' });
+    if (!reg.studentInfo.email) return res.status(400).json({ error: 'A student email is required so the school can send the login details after approval.' });
     const settings = await SchoolPaymentSettings.findOne({ schoolId: reg.schoolId });
     const mode = settings ? settings.mode : 'optional';
     if (mode === 'required' && !reg.payment.receiptPath) {
@@ -435,13 +491,28 @@ router.post('/registrations/:id/approve', requireAdmin, registrarOnly, requireRe
     }
     const schoolId = reg.schoolId;
     const school = await School.findById(schoolId);
+    const settings = await SchoolPaymentSettings.findOne({ schoolId });
+
+    // A paid school must have the receipt verified before any account is created
+    // or any credentials are emailed — otherwise an approval that is later
+    // refused would still have minted accounts and sent mail.
+    if (settings && settings.mode !== 'free' && reg.payment && reg.payment.receiptPath && !reg.payment.verified) {
+      return res.status(400).json({
+        error: 'Verify the uploaded receipt before approving this registration.',
+        needsPaymentVerification: true
+      });
+    }
 
     // Auto-create the Student account.
     const studentId = await generateStudentId(schoolId);
-    // Shared splitter, so a wizard applicant's name is broken up exactly the way a
-    // registrar-entered one is.
     const { firstName, lastName } = splitName(reg.studentInfo.fullName, 'Student');
-    const passHash = reg.passwordHash || await bcrypt.hash(process.env.STUDENT_DEFAULT_PASSWORD || 'student123', 10);
+    const hasStudentPassword = Boolean(reg.passwordHash);
+    // The wizard no longer creates a password: the system generates a random
+    // one and emails it with the username once the registrar approves. A legacy
+    // draft that still carries its own hash keeps the password the applicant set.
+    const studentPassword = hasStudentPassword ? null : crypto.randomBytes(9).toString('base64url');
+    const passHash = reg.passwordHash || await bcrypt.hash(studentPassword, 10);
+    const studentMustChange = !hasStudentPassword;
 
     const grade = reg.grade || 9;
     const student = await Student.create({
@@ -462,7 +533,7 @@ router.post('/registrations/:id/approve', requireAdmin, registrarOnly, requireRe
       faydaIdPath: reg.studentInfo.faydaIdPath || '',
       academicYear: reg.academicYear || String(new Date().getFullYear()),
       isVerified: true,
-      mustChangePassword: true
+      mustChangePassword: studentMustChange
     });
 
     // Auto-create the Parent account + link.
@@ -473,14 +544,15 @@ router.post('/registrations/:id/approve', requireAdmin, registrarOnly, requireRe
       'Parent'
     );
     const parentUsername = await generateUniqueUsername(schoolId, pFn, pLn);
-    // Parents set their own password when the school asks for one; otherwise
-    // they get a forced reset. Never ship a shared hardcoded default.
-    const parentPass = reg.parentPasswordHash ? null : crypto.randomBytes(9).toString('base64url');
+    const hasParentPassword = Boolean(reg.parentPasswordHash);
+    // Parents set their own password when the school asks for one; otherwise they
+    // get a generated one and a forced reset. Never ship a shared hardcoded default.
+    const parentGenerated = hasParentPassword ? '' : crypto.randomBytes(9).toString('base64url');
     const parent = await Parent.create({
       schoolId,
       username: parentUsername,
       fullName: reg.parentInfo.fullName || `${pFn} ${pLn}`.trim(),
-      passwordHash: reg.parentPasswordHash || await bcrypt.hash(parentPass, 10),
+      passwordHash: reg.parentPasswordHash || await bcrypt.hash(parentGenerated, 10),
       email: reg.parentInfo.email || '',
       phone: reg.parentInfo.phone || '',
       age: reg.parentInfo.age || null,
@@ -489,11 +561,50 @@ router.post('/registrations/:id/approve', requireAdmin, registrarOnly, requireRe
       profileImage: reg.parentInfo.photoPath || '',
       occupation: reg.parentInfo.occupation || '',
       studentIds: [student.studentId],
-      mustChangePassword: !reg.parentPasswordHash
+      mustChangePassword: !hasParentPassword
     });
 
+    // Welcome emails. Each new account gets its own sign-in details; a guardian
+    // who chose their own password is told to use it rather than quoted a hash.
+    // Best-effort: a mail failure must never roll back an approved registration.
+    const portalAppUrl = process.env.APP_URL || 'http://localhost:8080';
+    const schoolLabel = school ? school.name : 'our school';
+    // Capture the outcome of each send so the registrar is told plainly whether
+    // the login details reached the applicant, and why not when they did not.
+    const emailResults = {
+      student: { to: reg.studentInfo.email || '', sent: false, error: '' },
+      parent: { to: reg.parentInfo.email || '', sent: false, error: '' }
+    };
+    const noteSend = (slot, result) => {
+      slot.sent = !!result.sent;
+      slot.error = result.sent ? '' : (result.error || 'Not sent — this server has no email delivery configured');
+    };
+    if (reg.studentInfo.email) {
+      noteSend(emailResults.student, await sendWelcomeWithCredentials({
+        to: reg.studentInfo.email,
+        fullName: `${firstName} ${lastName}`.trim(),
+        username: student.studentId,
+        password: hasStudentPassword ? 'the password you set during registration' : studentPassword,
+        portal: `Student Portal — ${schoolLabel}`,
+        appUrlBase: portalAppUrl
+      }));
+    } else {
+      emailResults.student.error = 'No student email on file';
+    }
+    if (reg.parentInfo.email) {
+      noteSend(emailResults.parent, await sendWelcomeWithCredentials({
+        to: reg.parentInfo.email,
+        fullName: reg.parentInfo.fullName || `${pFn} ${pLn}`.trim(),
+        username: parent.username,
+        password: hasParentPassword ? 'the password you set during registration' : parentGenerated,
+        portal: `Family (Parent) Portal — ${schoolLabel}`,
+        appUrlBase: portalAppUrl
+      }));
+    } else {
+      emailResults.parent.error = 'No parent email on file';
+    }
+
     // Record the payment only once the registrar has verified the receipt.
-    const settings = await SchoolPaymentSettings.findOne({ schoolId });
     if (settings && settings.mode === 'free') {
       reg.payment.paid = true;
       reg.payment.verified = true;
@@ -501,12 +612,6 @@ router.post('/registrations/:id/approve', requireAdmin, registrarOnly, requireRe
       reg.payment.verifiedAt = new Date();
       await reg.save();
     } else if (settings && settings.mode !== 'free' && reg.payment.receiptPath) {
-      if (!reg.payment.verified) {
-        return res.status(400).json({
-          error: 'Verify the uploaded receipt before approving this registration.',
-          needsPaymentVerification: true
-        });
-      }
       await Payment.create({
         schoolId,
         amount: (reg.payment.amount || settings.amount || 0),
@@ -520,7 +625,9 @@ router.post('/registrations/:id/approve', requireAdmin, registrarOnly, requireRe
           filePath: reg.payment.receiptPath || '',
           fileName: reg.payment.receiptFileName || '',
           rawText: reg.payment.receiptRawText || '',
-          extracted: reg.payment.receiptExtracted || {}
+          extracted: reg.payment.receiptExtracted || {},
+          sha256: reg.payment.receiptSha256 || '',
+          phash: reg.payment.receiptPhash || ''
         },
         verifiedBy: reg.payment.verifiedBy || (req.session.full_name || 'registrar'),
         notes: 'Automatically created from approved student registration.'
@@ -535,26 +642,23 @@ router.post('/registrations/:id/approve', requireAdmin, registrarOnly, requireRe
       studentUsername: student.studentId,
       parentUsername: parent.username
     };
+    reg.credentialEmails = {
+      student: emailResults.student,
+      parent: emailResults.parent,
+      sentAt: new Date()
+    };
     await reg.save();
 
-    // Welcome email with credentials + portal link.
-    const portalLink = process.env.APP_URL || 'http://localhost:8080';
-    const welcomeText = `Dear ${reg.parentInfo.fullName || reg.studentInfo.fullName},\n\nCongratulations! Your registration has been approved.\n\nStudent Account:\n  Username (Student ID): ${student.studentId}\n  Password: the password you set during registration\n\nFamily / Parent Account:\n  Username: ${parent.username}\n  Password: ${parentPass ? parentPass : 'the password you set during registration'}\n\nOpen the school portal to sign in:\n${portalLink}\n\nWelcome to ${school ? school.name : 'our school'}!\n- The Admissions Team`;
-    const recipients = [reg.studentInfo.email, reg.parentInfo.email, reg.email].filter(Boolean);
-    for (const to of recipients) {
-      await sendEmail({
-        to,
-        subject: 'Your registration has been approved — welcome!',
-        text: welcomeText
-      });
-    }
-
-    await logAudit({ schoolId, actorType: 'admin', actorId: req.session.admin_id, action: 'registration_approve', targetType: 'registration', targetId: String(reg._id), details: { studentId: student.studentId, parentUsername: parent.username } });
+    // The audit trail needs to record that an approval happened, not the new
+    // account's credentials. Student ids and family usernames are deliberately
+    // not persisted in details; the registration target is enough to investigate
+    // the event through the authorised admissions record.
+    await logAudit({ schoolId, actorType: 'admin', actorId: req.session.admin_id, action: 'registration_approve', targetType: 'registration', targetId: String(reg._id), details: { approved: true } });
 
     const { notifyParents } = require('../ws');
     try { notifyParents?.(schoolId, { type: 'family', message: `Registration approved for ${firstName} ${lastName}` }); } catch  {}
 
-    res.json({ registration: reg, student: { studentId: student.studentId }, parent: { username: parent.username } });
+    res.json({ registration: reg, student: { studentId: student.studentId }, parent: { username: parent.username }, emails: emailResults });
   } catch (err) {
     console.error('[registrar.js] approve', err);
     res.status(500).json({ error: 'Server error' });
@@ -601,7 +705,7 @@ router.get('/overview', requireAdmin, registrarOnly, async (req, res) => {
 });
 
 // ---------- School payment settings ----------
-// Reading the settings exposes bank and mobile-billing details, so it is not
+// Reading the settings exposes bank and mobile payment details, so it is not
 // left open to every teacher account. The director may read them for oversight;
 // only the registrar edits them.
 router.get('/payment-settings', requireAdmin, (req, res, next) => {
@@ -625,6 +729,55 @@ router.put('/payment-settings', requireAdmin, requireRegistrarEdit, async (req, 
     res.json({ settings: doc });
   } catch (err) {
     console.error('[registrar.js] payment-settings', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// ---------- Director oversight access ----------
+// Which pages of this workspace the director may open. The registrar owns the
+// choice (they edit it from their Overview page); the director may read it so
+// their navigation can be trimmed, but never grant it to themselves. Keys must
+// match the nav entries in client/src/components/registrar/RegistrarLayout.jsx.
+// 'id-cards' is absent on purpose: the director holds no card permissions on
+// the server, so that page can never be opened for them. The dashboard key is
+// absent too — the director always keeps the overview page.
+const OVERSIGHT_PAGES = [
+  'admissions', 'students', 'transfers', 'payment-settings', 'chat', 'family-portal',
+  'learning-resources', 'polls', 'absence', 'my-ratings', 'bnexus'
+];
+// Pages that start off until the registrar turns them on.
+const OVERSIGHT_DEFAULTS = { chat: false };
+
+function oversightPages(input) {
+  const pages = {};
+  for (const key of OVERSIGHT_PAGES) {
+    pages[key] = typeof input[key] === 'boolean' ? input[key] : OVERSIGHT_DEFAULTS[key] !== false;
+  }
+  return pages;
+}
+
+router.get('/oversight', requireAdmin, registrarOnly, async (req, res) => {
+  try {
+    const school = await School.findOne({ _id: req.session.school_id }).lean();
+    const stored = (school && school.directorOversight && school.directorOversight.registrar) || {};
+    res.json({ pages: oversightPages(stored) });
+  } catch (err) {
+    console.error('[registrar.js] oversight', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.put('/oversight', requireAdmin, requireRegistrarEdit, async (req, res) => {
+  try {
+    const pages = oversightPages((req.body && req.body.pages) || {});
+    await School.updateOne(
+      { _id: req.session.school_id },
+      { $set: { 'directorOversight.registrar': pages } }
+    );
+    await logAudit({ schoolId: req.session.school_id, actorType: 'admin', actorId: req.session.admin_id, action: 'oversight_access_update', targetType: 'school', targetId: String(req.session.school_id), details: { workspace: 'registrar' } });
+    res.json({ pages });
+  } catch (err) {
+    console.error('[registrar.js] oversight', err);
     res.status(500).json({ error: 'Server error' });
   }
 });

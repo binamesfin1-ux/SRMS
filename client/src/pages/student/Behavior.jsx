@@ -73,7 +73,7 @@ export default function Behavior() {
             <div className="panel-title">What Affects Your Score</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               {[
-                { icon: 'messageSquare', title: 'Flagged Chat', range: '-5 to -10', color: 'var(--danger)' },
+                { icon: 'chat', title: 'Flagged Chat', range: '-5 to -10', color: 'var(--danger)' },
                 { icon: 'alertTriangle', title: 'Exam Violations', range: '-5 to -40', color: 'var(--danger)' },
                 { icon: 'alertCircle', title: 'Warnings', range: '-5', color: 'var(--amber)' },
                 { icon: 'checkCircle', title: 'Good Behavior', range: '+0 to +10', color: 'var(--accent)' },

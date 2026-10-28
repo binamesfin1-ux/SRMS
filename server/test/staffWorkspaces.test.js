@@ -259,6 +259,76 @@ test('the registrar can enroll and correct a student but cannot suspend one', as
   assert.equal(suspended.status, 403);
 });
 
+// Item 7: moving a student between classes (grade/section/stream) is academic
+// work. The academic coordinator may do placement only — the registrar keeps the
+// biographical record, and the director stays read-only. The audit logs exactly
+// what moved, before and after.
+test('the academic coordinator can change placement but not biography', async () => {
+  const rosterRes = await request('GET', '/api/admin/students', { cookie: registrar.cookie });
+  const created = (rosterRes.data.students || []).find((s) => (s.student_id || s.studentId) === 'STU2002');
+  assert.ok(created, 'STU2002 exists from the previous test');
+
+  const moved = await request('PUT', `/api/admin/students/${created._id}`, {
+    cookie: academics.cookie,
+    body: { grade: 12, section: 'B', stream: 'Social Science' }
+  });
+  assert.equal(moved.status, 200, JSON.stringify(moved.data));
+  assert.equal(moved.data.student.grade, 12);
+  assert.equal(moved.data.student.section, 'B');
+  assert.equal(moved.data.student.stream, 'Social Science');
+
+  // A biography field in the same request is refused outright.
+  const refused = await request('PUT', `/api/admin/students/${created._id}`, {
+    cookie: academics.cookie,
+    body: { firstName: 'Sneaky', grade: 11 }
+  });
+  assert.equal(refused.status, 403);
+  assert.match(refused.data.error, /grade, section and stream/);
+
+  const check = await request('GET', '/api/admin/students', { cookie: registrar.cookie });
+  const after = (check.data.students || []).find((s) => String(s._id) === String(created._id));
+  assert.equal(after.first_name || after.firstName, 'Admitted', 'the coordinator could not rewrite the name');
+});
+
+test('the director is read-only on student placement', async () => {
+  const rosterRes = await request('GET', '/api/admin/students', { cookie: registrar.cookie });
+  const created = (rosterRes.data.students || []).find((s) => (s.student_id || s.studentId) === 'STU2002');
+
+  const moved = await request('PUT', `/api/admin/students/${created._id}`, {
+    cookie: director.cookie,
+    body: { grade: 11 }
+  });
+  assert.equal(moved.status, 403);
+});
+
+test('a placement change is written to the audit trail with before and after', async () => {
+  const rosterRes = await request('GET', '/api/admin/students', { cookie: registrar.cookie });
+  const created = (rosterRes.data.students || []).find((s) => (s.student_id || s.studentId) === 'STU2002');
+  assert.ok(created);
+
+  // Put the student somewhere, let the coordinator move them, then read the log.
+  await request('PUT', `/api/admin/students/${created._id}`, {
+    cookie: registrar.cookie,
+    body: { section: 'A' }
+  });
+  await request('PUT', `/api/admin/students/${created._id}`, {
+    cookie: academics.cookie,
+    body: { section: 'C', grade: 12, stream: 'Social Science' }
+  });
+
+  const log = await request('GET', '/api/admin/audit?limit=100', { cookie: director.cookie });
+  assert.equal(log.status, 200, JSON.stringify(log.data));
+  const entries = log.data.entries || [];
+  const studentUpdates = entries.filter((e) => e.action === 'student_update' && e.targetType === 'student');
+  const move = studentUpdates.find((e) => e.details && e.details.placement && e.details.placement.after.section === 'C');
+  assert.ok(move, 'the coordinator->C move was audited');
+
+  // Section moved A -> C on that edit; the audit captured both sides.
+  assert.equal(move.details.placement.before.section, 'A');
+  assert.equal(move.details.placement.after.section, 'C');
+  assert.ok(move.details.placementChanged.includes('section'));
+});
+
 // Marks are never registrar business: the registrar may neither write them nor
 // read a single academic record.
 test('the registrar cannot enter or edit marks', async () => {
@@ -296,10 +366,59 @@ test('the registrar cannot author exam questions', async () => {
   assert.equal(res.status, 403);
 });
 
+// Item 8: staff own their contact fields on the shared Profile page. The
+// profile route returns them and persists them, keeping a record of what the
+// school knows how to reach a person at.
+test('a staff member reads and updates their profile contact fields', async () => {
+  const fresh = await login('academics', { schoolId: ctx.seeded.schoolId });
+  const got = await request('GET', '/api/profile', { cookie: fresh.cookie });
+  assert.equal(got.status, 200, JSON.stringify(got.data));
+  assert.equal(got.data.profile.portal, 'admin');
+  assert.equal(got.data.profile.role, 'academics');
+  assert.equal(got.data.profile.email, '', 'seeded staff have no contact fields yet');
+
+  const updated = await request('PUT', '/api/profile', {
+    cookie: fresh.cookie,
+    body: {
+      fullName: 'Updated Coordinator',
+      email: 'coord@example.com',
+      phone: '+251 911 222 333',
+      address: 'Bole, Addis Ababa',
+      dateOfBirth: '1990-04-15',
+      emergencyContacts: [
+        { name: 'Ana Bekele', relation: 'Sister', phone: '+251 922 111 000', isPrimary: true }
+      ]
+    }
+  });
+  assert.equal(updated.status, 200, JSON.stringify(updated.data));
+  assert.equal(updated.data.profile.fullName, 'Updated Coordinator');
+  assert.equal(updated.data.profile.email, 'coord@example.com');
+  assert.equal(updated.data.profile.phone, '+251 911 222 333');
+  assert.equal(updated.data.profile.address, 'Bole, Addis Ababa');
+  assert.equal(String(updated.data.profile.dateOfBirth).slice(0, 10), '1990-04-15');
+  assert.equal(updated.data.profile.emergencyContacts.length, 1);
+  assert.equal(updated.data.profile.emergencyContacts[0].name, 'Ana Bekele');
+
+  const reloaded = await request('GET', '/api/profile', { cookie: fresh.cookie });
+  assert.equal(reloaded.status, 200);
+  assert.equal(reloaded.data.profile.email, 'coord@example.com');
+  assert.equal(reloaded.data.profile.emergencyContacts.length, 1);
+
+  // A partial update must not wipe fields it did not mention.
+  const partial = await request('PUT', '/api/profile', {
+    cookie: fresh.cookie,
+    body: { fullName: 'Updated Coordinator', phone: '+251 911 999 999' }
+  });
+  assert.equal(partial.status, 200, JSON.stringify(partial.data));
+  assert.equal(partial.data.profile.email, 'coord@example.com', 'email survived a partial update');
+  assert.equal(partial.data.profile.emergencyContacts[0].name, 'Ana Bekele', 'contacts survived a partial update');
+  assert.equal(partial.data.profile.phone, '+251 911 999 999');
+});
+
 // Staff roles are assigned by the director, and the new workspaces are
 // selectable from the same screen.
 test('a director can create an academics and a registrar account', async () => {
-  const { Admin, TeacherAssignment } = require('../src/models');
+  const { Admin } = require('../src/models');
 
   const academic = await request('POST', '/api/admin/teachers', {
     cookie: director.cookie,
@@ -360,50 +479,4 @@ test('reassigning a role clears a stale homeroom and switches the landing page',
   doc.homeroomGrade = 11;
   doc.homeroomSection = 'A';
   await doc.save();
-});
-
-// The director's controls for which standalone workspaces appear in their
-// sidebar. The preference is personal and persisted per director; the
-// workspace itself keeps running either way.
-test('the director can show and hide workspaces from their own sidebar', async () => {
-  const fresh = await request('GET', '/api/admin/workspace-visibility', { cookie: director.cookie });
-  assert.equal(fresh.status, 200, JSON.stringify(fresh.data));
-  assert.deepEqual(fresh.data.visibility, { academics: true, registrar: true });
-
-  const hidden = await request('PUT', '/api/admin/workspace-visibility', {
-    cookie: director.cookie, body: { academics: false }
-  });
-  assert.equal(hidden.status, 200, JSON.stringify(hidden.data));
-  assert.deepEqual(hidden.data.visibility, { academics: false, registrar: true });
-
-  const persisted = await request('GET', '/api/admin/workspace-visibility', { cookie: director.cookie });
-  assert.equal(persisted.status, 200, JSON.stringify(persisted.data));
-  assert.deepEqual(persisted.data.visibility, { academics: false, registrar: true });
-
-  const both = await request('PUT', '/api/admin/workspace-visibility', {
-    cookie: director.cookie, body: { academics: true, registrar: false }
-  });
-  assert.equal(both.status, 200, JSON.stringify(both.data));
-  assert.deepEqual(both.data.visibility, { academics: true, registrar: false });
-
-  const restored = await request('PUT', '/api/admin/workspace-visibility', {
-    cookie: director.cookie, body: { registrar: true }
-  });
-  assert.equal(restored.status, 200, JSON.stringify(restored.data));
-  assert.deepEqual(restored.data.visibility, { academics: true, registrar: true });
-
-  const empty = await request('PUT', '/api/admin/workspace-visibility', {
-    cookie: director.cookie, body: {}
-  });
-  assert.equal(empty.status, 400);
-  assert.equal(empty.data.error, 'Send at least one boolean toggle.');
-});
-
-test('only the director can change sidebar visibility', async () => {
-  for (const other of [academics.cookie, registrar.cookie, teacher.cookie, cafeteria.cookie]) {
-    const res = await request('PUT', '/api/admin/workspace-visibility', {
-      cookie: other, body: { academics: false }
-    });
-    assert.equal(res.status, 403);
-  }
 });

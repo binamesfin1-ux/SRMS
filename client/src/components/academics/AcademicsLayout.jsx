@@ -1,44 +1,66 @@
-import { useState } from 'react';
-import { NavLink, Outlet, Navigate } from 'react-router-dom';
+import { useState, useEffect } from 'react';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { WorkspaceScopeProvider } from '../../context/WorkspaceScope';
+import { OVERSIGHT_DEFAULTS, oversightAllows, oversightEndpoint, workspaceSegment } from '../../utils/oversight';
 import api from '../../api';
-import Icon from '../Icon';
-import ThemeToggle from '../ThemeToggle';
-import NotificationBell from '../NotificationBell';
-import LogoutButton from '../LogoutButton';
-import useMobileNavHidden from '../../hooks/useMobileNavHidden';
-import '../admin/admin.css';
+import AppShell from '../shell/AppShell';
+import { buildGroups } from '../shell/buildGroups';
 import '../portal.css';
+import '../../pages/pages.css';
 
 // The academic coordinator's workspace. Deliberately its own layout and its own
 // navigation: an academic account never renders the director's sidebar, and the
 // /admin routes reject it server-side too.
-const academicsLinks = [
+// Exported so the coordinator's "Director access" panel (Overview page) can list
+// exactly these entries.
+export const academicsLinks = [
   { to: 'dashboard', label: 'Overview', icon: 'dashboard' },
   { to: 'structure', label: 'Academic Structure', icon: 'book' },
   { to: 'subjects', label: 'Subjects', icon: 'layers' },
   { to: 'coverage', label: 'Curriculum Coverage', icon: 'checkCircle' },
   { to: 'exam-schedule', label: 'Exam Schedule', icon: 'calendar' },
   { to: 'students', label: 'Students', icon: 'users' },
-  { to: 'class-list', label: 'Class List', icon: 'clipboard' },
+  { to: 'teachers', label: 'School Workforce', icon: 'grad' },
+  { to: 'staff-categories', label: 'Staff Categories', icon: 'grad' },
   { to: 'marks-entry', label: 'Marks Entry', icon: 'clipboardList' },
-{ to: 'exams', label: 'Exams', icon: 'fileText' },
+  { to: 'exams', label: 'Exams', icon: 'fileText' },
+  { to: 'report-cards', label: 'Report Cards', icon: 'fileText' },
   { to: 'practice-quizzes', label: 'Practice Quizzes', icon: 'fileText' },
   { to: 'analytics', label: 'Analytics', icon: 'trend' },
   { to: 'absence', label: 'Leave & Absence', icon: 'checkCircle' },
+  { to: 'attendance', label: 'Attendance', icon: 'clipboard' },
   { to: 'learning-resources', label: 'Learning Resources', icon: 'layers' },
   { to: 'chat', label: 'Messages', icon: 'chat' },
   { to: 'family-portal', label: 'Family Portal', icon: 'chat' },
+  { to: 'profile', label: 'Me', icon: 'user', avatar: true },
   { to: 'bnexus', label: 'BnexusAI', icon: 'bot' }
 ];
 
+const SECTIONS = {
+  Overview: ['dashboard', 'analytics'],
+  Curriculum: ['structure', 'subjects', 'coverage', 'exam-schedule'],
+  People: ['students', 'teachers', 'staff-categories'],
+  Grading: ['marks-entry', 'exams', 'practice-quizzes', 'report-cards'],
+  Operations: ['absence', 'attendance', 'learning-resources', 'chat', 'family-portal', 'bnexus'],
+  Account: ['profile']
+};
+
 export default function AcademicsLayout() {
-const { session, setSession } = useAuth();
-  const [collapsed, setCollapsed] = useState(false);
-  const scrollHidden = useMobileNavHidden();
-  const vis = session?.workspace_visibility || {};
-  const [workspaceVisible, setWorkspaceVisible] = useState(vis.academics !== false);
+  const { session } = useAuth();
+  const location = useLocation();
+  // Which pages the academic coordinator has opened to the director. Starts at
+  // the server defaults so nothing unshared flashes past the director while the
+  // real answer loads; the director's role is checked inside the effect because
+  // the early returns below must stay below every hook.
+  const [oversight, setOversight] = useState(OVERSIGHT_DEFAULTS.academics);
+
+  useEffect(() => {
+    if (session?.portal !== 'admin' || session?.role !== 'admin') return;
+    api.get(oversightEndpoint('academics'))
+      .then((res) => { if (res.data?.pages) setOversight(res.data.pages); })
+      .catch(() => {});
+  }, [session?.portal, session?.role]);
 
   if (!session || session.portal !== 'admin') return <Navigate to="/" replace />;
   // The director keeps oversight access to the academic workspace but is
@@ -49,61 +71,48 @@ const { session, setSession } = useAuth();
     return <Navigate to="/" replace />;
   }
 
-  const toggleWorkspace = async () => {
-    const next = !workspaceVisible;
-    setWorkspaceVisible(next);
-    try {
-      const res = await api.put('/admin/workspace-visibility', { academics: next });
-      if (res.data?.visibility) {
-        setSession((s) => (s ? { ...s, workspace_visibility: res.data.visibility } : s));
-      }
-    } catch {
-      setWorkspaceVisible(!next);
-    }
-  };
+  // The director's navigation and the page itself follow the coordinator's
+  // oversight map; the coordinator and the director's own tree are unaffected.
+  const directorAllowed = (segment) => oversightAllows('academics', segment, oversight);
+  const visible = academicsLinks.filter((l) => !isDirector || directorAllowed(l.to));
+  const groups = buildGroups(visible, SECTIONS, '/academics');
+  const segment = workspaceSegment(location.pathname);
 
   return (
-    <div className="portal-root portal-academics" style={{ display: 'flex', minHeight: '100vh' }}>
-      <aside className={`admin-sidebar${collapsed ? ' collapsed' : ''}${scrollHidden ? ' scroll-hidden' : ''}`}>
-        <button className="admin-collapse-toggle" onClick={() => setCollapsed(c => !c)} title={collapsed ? 'Expand' : 'Collapse'}>
-          <Icon name={collapsed ? 'menu' : 'x'} size={18} />
-        </button>
-        <div className="admin-brand">
-          <Icon name="zap" size={22} style={{ color: 'var(--portal-accent)' }} />
-          {!collapsed && <span>Academics</span>}
+    <AppShell
+      workspace="Academics workspace"
+      groups={groups}
+      logo={session.school_logo}
+      className="portal-root portal-academics"
+      notification={{
+        endpoint: '/notifications/admin',
+        markEndpoint: '/notifications/admin/mark_read',
+        to: '/academics/notifications',
+        linkBase: '/academics'
+      }}
+    >
+      {isDirector && (
+        <div className="portal-readonly-banner">
+          <strong>Read-only oversight.</strong> The academic coordinator chooses which pages of this
+          workspace you can open, and only they can change the curriculum, grade scales or pass rules.
         </div>
-<nav className="admin-nav">
-          {academicsLinks.filter((l) => !(isDirector && l.to === 'chat')).map((l) => (
-            <NavLink key={l.to} to={l.to}
-              className={({ isActive }) => 'admin-nav-link' + (isActive ? ' active' : '')}
-              title={l.label}>
-              <Icon name={l.icon} size={19} />
-              {!collapsed && <span>{l.label}</span>}
-            </NavLink>
-          ))}
-        </nav>
-<div className="admin-bell-row">
-          <ThemeToggle className="admin-theme-toggle" />
-          <NotificationBell isAdmin to="/academics/notifications" className="btn btn-ghost btn-sm admin-bell" />
-          <LogoutButton className="btn btn-ghost btn-sm admin-signout-mobile" iconOnly />
-        </div>
-        <LogoutButton className="btn btn-danger btn-sm admin-signout" />
-      </aside>
-      <main className={`admin-main${collapsed ? ' collapsed' : ''}`}>
-{isDirector && (
-          <div className="portal-readonly-banner">
-            <strong>Read-only oversight.</strong> You can review everything in the Academics workspace, but
-            only the academic coordinator can change the curriculum, grade scales or pass rules.
-            <label className="workspace-visibility-toggle">
-              <input type="checkbox" checked={workspaceVisible} onChange={toggleWorkspace} />
-              <span>{workspaceVisible ? 'Show' : 'Hide'} the Academics Workspace in my sidebar</span>
-            </label>
+      )}
+      {isDirector && !directorAllowed(segment) ? (
+        <div className="page fade-in">
+          <div className="glass panel" style={{ textAlign: 'center', padding: '40px 24px' }}>
+            <div className="panel-title">Not shared with the director</div>
+            <p className="text-muted" style={{ maxWidth: 460, margin: '8px auto 0', fontSize: 13 }}>
+              The academic office decides which pages the director can open in this workspace, and this
+              one is turned off. Ask the academic coordinator to enable it from the Overview page under
+              Director access.
+            </p>
           </div>
-        )}
+        </div>
+      ) : (
         <WorkspaceScopeProvider value="academics">
           <Outlet />
         </WorkspaceScopeProvider>
-      </main>
-    </div>
+      )}
+    </AppShell>
   );
 }

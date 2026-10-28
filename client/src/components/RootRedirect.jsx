@@ -23,10 +23,16 @@ export default function RootRedirect() {
     if (!session) {
       navigate('/welcome');
     } else if (session.portal === 'admin') {
-      navigate(session.school_suspended ? '/admin/billing' : staffLanding(session));
+      // A suspended school's director still lands on their dashboard like anyone
+      // else; the server restricts which endpoints they can reach.
+      navigate(staffLanding(session));
     } else if (session.portal === 'student') {
       if (session.resumeExamId) navigate(`/student/exam-session/${session.resumeExamId}`);
-      else navigate(session.is_suspended ? '/student/suspended' : '/student/dashboard');
+      else if (session.is_suspended) navigate('/student/suspended');
+      // Honour the first-login/reset flag here too, not just on the login form:
+      // a restored session that lands on / must still be sent to the forced
+      // password screen.
+      else navigate(session.must_change_password ? '/student/change-password' : '/student/dashboard');
     } else if (session.portal === 'parent') {
       navigate(session.must_change_password ? '/parent/change-password' : '/parent/dashboard');
     } else if (session.portal === 'superadmin') {

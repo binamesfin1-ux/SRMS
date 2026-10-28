@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import api from '../../api';
+import RowMenu from '../../components/ui/RowMenu';
 import '../pages.css';
 
 // Browse and manage the school's reusable question pool. Teachers reach this
@@ -9,6 +10,9 @@ export default function QuestionBank({ subjects = [], defaultSubjectId = '', def
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [filters, setFilters] = useState({ subjectId: '', gradeLevel: '', search: '', used: '' });
+  // 'school' = this school's own bank, 'platform' = every question any school
+  // has shared (item 17).
+  const [scope, setScope] = useState('school');
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({
     questionText: '', questionType: 'mcq', options: ['', '', '', ''],
@@ -32,6 +36,7 @@ export default function QuestionBank({ subjects = [], defaultSubjectId = '', def
   const fetchBank = useCallback(() => {
     setLoading(true);
     const params = {};
+    if (scope === 'platform') params.scope = 'platform';
     if (filters.subjectId) params.subjectId = filters.subjectId;
     if (filters.gradeLevel) params.gradeLevel = filters.gradeLevel;
     if (filters.search) params.search = filters.search;
@@ -40,7 +45,7 @@ export default function QuestionBank({ subjects = [], defaultSubjectId = '', def
       .then(res => { setQuestions(res.data.questions || []); setError(''); })
       .catch(e => setError(e.response?.data?.error || 'Could not load the question bank.'))
       .finally(() => setLoading(false));
-  }, [filters.subjectId, filters.gradeLevel, filters.search, filters.used]);
+  }, [filters.subjectId, filters.gradeLevel, filters.search, filters.used, scope]);
 
   useEffect(() => { fetchBank(); }, [fetchBank]);
 
@@ -84,6 +89,23 @@ export default function QuestionBank({ subjects = [], defaultSubjectId = '', def
     }
   };
 
+  // Publish this question to the platform pool, or pull it back out. Only the
+  // school that owns it can do either.
+  const setShared = async (q) => {
+    try {
+      if (q.shared) {
+        await api.delete(`/admin/question-bank/${q._id}/share`);
+        setMsg('Kept private to this school.');
+      } else {
+        await api.post(`/admin/question-bank/${q._id}/share`);
+        setMsg('Shared to the platform pool.');
+      }
+      fetchBank();
+    } catch (err) {
+      setError(err.response?.data?.error || 'Could not change sharing.');
+    }
+  };
+
   const runImport = async () => {
     if (!onImport || selectedIds.length === 0) return;
     setImporting(true);
@@ -107,8 +129,23 @@ export default function QuestionBank({ subjects = [], defaultSubjectId = '', def
     <div>
       <div className="flex justify-between items-center" style={{ marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
         <h3 className="panel-title" style={{ margin: 0 }}>Question Bank</h3>
-        <div className="flex gap-2">
-          {!readOnly && (
+        <div className="flex gap-2" style={{ flexWrap: 'wrap' }}>
+          <div className="filters" style={{ margin: 0 }}>
+            <button
+              className={`btn btn-sm ${scope === 'school' ? 'btn-primary' : 'btn-ghost'}`}
+              onClick={() => setScope('school')}
+            >
+              My school
+            </button>
+            <button
+              className={`btn btn-sm ${scope === 'platform' ? 'btn-primary' : 'btn-ghost'}`}
+              onClick={() => setScope('platform')}
+              title="Questions every school has shared"
+            >
+              Platform pool
+            </button>
+          </div>
+          {!readOnly && scope === 'school' && (
             <button className="btn btn-sm btn-outline" onClick={() => { resetForm(); setShowForm(s => !s); }}>
               {showForm ? 'Cancel' : '+ New Question'}
             </button>
@@ -122,8 +159,9 @@ export default function QuestionBank({ subjects = [], defaultSubjectId = '', def
       </div>
 
       <div className="text-muted" style={{ fontSize: 12, marginBottom: 12 }}>
-        Questions saved here can be reused in any exam. Adding one copies it into
-        the paper, so later edits here never change an exam students have already sat.
+        {scope === 'platform'
+          ? 'Every question a school has shared with the platform. Selecting one copies it into your exam; the original stays with its owner.'
+          : 'Questions saved here can be reused in any exam. Adding one copies it into the paper, so later edits here never change an exam students have already sat. Share a question to make it readable by every school.'}
       </div>
 
       <div className="flex gap-2" style={{ flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 12 }}>
@@ -159,7 +197,7 @@ export default function QuestionBank({ subjects = [], defaultSubjectId = '', def
         </div>
       </div>
 
-      {showForm && !readOnly && (
+      {showForm && !readOnly && scope === 'school' && (
         <div className="glass panel mb-4">
           <h4 className="panel-title">Save a reusable question</h4>
           <form onSubmit={saveQuestion} style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 720 }}>
@@ -241,7 +279,11 @@ export default function QuestionBank({ subjects = [], defaultSubjectId = '', def
       {loading ? (
         <div className="spinner" />
       ) : questions.length === 0 ? (
-        <div className="empty">No questions in the bank for these filters.</div>
+        <div className="empty">
+          {scope === 'platform'
+            ? 'No shared questions for these filters yet. Schools publish questions from their own bank.'
+            : 'No questions in the bank for these filters.'}
+        </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 520, overflowY: 'auto' }}>
           {questions.map((q) => {
@@ -260,27 +302,38 @@ export default function QuestionBank({ subjects = [], defaultSubjectId = '', def
                   <div className="flex gap-2" style={{ flexWrap: 'wrap' }}>
                     <span className="tag tag-blue">{q.questionType === 'mcq' ? 'MCQ' : 'Text'} · {q.points}pt</span>
                     <span className="tag">{q.declaredDifficulty}</span>
+                    {scope === 'platform' && q.subjectId?.name && <span className="tag tag-gray">{q.subjectId.name}</span>}
+                    {q.shared && <span className="tag tag-green" title="Shared to every school">Shared</span>}
+                    {q.sourceExamTitle && (
+                      <span className="tag tag-blue" title="Filed automatically when this exam ended">
+                        From “{q.sourceExamTitle}”
+                      </span>
+                    )}
                     {q.timesUsed > 0
                       ? <span className="tag tag-green" title="Times this question has been used in a paper">Used ×{q.timesUsed}</span>
                       : <span className="tag tag-amber">Never used</span>}
                     {(q.tags || []).map(t => <span key={t} className="tag tag-gray">{t}</span>)}
                   </div>
-                  <div className="flex gap-2">
-                    {onImport && (
-                      <label className="flex items-center gap-2 btn btn-sm btn-outline" style={{ cursor: 'pointer' }}>
-                        <input
-                          type="checkbox"
-                          checked={selected}
-                          onChange={() => toggle(q._id)}
-                          style={{ width: 'auto', minWidth: 0 }}
-                        />
-                        Select
-                      </label>
-                    )}
-                    {!readOnly && (
-                      <button className="btn btn-sm btn-danger" onClick={() => removeQuestion(q._id)}>Remove</button>
-                    )}
-                  </div>
+                    <div className="flex gap-2" style={{ flexWrap: 'wrap' }}>
+                      {onImport && (
+                        <label className="flex items-center gap-2 btn btn-sm btn-outline" style={{ cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={selected}
+                            onChange={() => toggle(q._id)}
+                            style={{ width: 'auto', minWidth: 0 }}
+                          />
+                          Select
+                        </label>
+                      )}
+                      {!readOnly && scope === 'school' && (
+                        <RowMenu items={[
+                          { label: q.shared ? 'Unshare' : 'Share', onClick: () => setShared(q) },
+                          { divider: true },
+                          { label: 'Remove', danger: true, onClick: () => removeQuestion(q._id) }
+                        ]} />
+                      )}
+                    </div>
                 </div>
                 <p style={{ fontSize: 13, margin: 0 }}>{q.questionText}</p>
                 {q.questionType === 'mcq' && (q.options || []).length > 0 && (

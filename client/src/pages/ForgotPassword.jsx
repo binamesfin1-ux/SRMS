@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../api';
+import BrandMark from '../components/BrandMark';
 import './login.css';
 
 export default function ForgotPassword() {
@@ -26,6 +27,7 @@ export default function ForgotPassword() {
     <div className="login-wrap">
       <div className="login-card glass">
         <div style={{ textAlign: 'center', marginBottom: 22 }}>
+          <BrandMark size={34} style={{ margin: '0 auto 10px' }} />
           <h1 className="login-title">EduOS</h1>
           <p className="text-muted">Reset your password</p>
         </div>

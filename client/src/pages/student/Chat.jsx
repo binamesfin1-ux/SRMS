@@ -33,7 +33,7 @@ function linkify(text) {
   });
 }
 
-const ENGLISH_REGEX = /^[\x00-\x7F\s.!?,;:'"()\-]+$/;
+const ENGLISH_REGEX = /^[\x20-\x7E\s]+$/;
 
 function isEnglish(text) {
   return ENGLISH_REGEX.test(text);
@@ -83,6 +83,9 @@ function ChatContent() {
   const searchTimerRef = useRef(null);
   const typingTimerRef = useRef(null);
   const reconnectTimerRef = useRef(null);
+  // Set on unmount so the socket's onclose (which fires as we tear the component
+  // down) cannot re-arm polling or schedule an endless reconnect after exit.
+  const closedRef = useRef(false);
   // Mirrors activeRoom for the socket callback.
   //
   // The socket is opened once in an effect with no dependencies, so anything it
@@ -145,8 +148,10 @@ function ChatContent() {
   }, []);
 
   useEffect(() => {
+    closedRef.current = false;
     connectWS();
     return () => {
+      closedRef.current = true;
       if (wsRef.current) wsRef.current.close();
       if (pollRef.current) clearInterval(pollRef.current);
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
@@ -185,6 +190,7 @@ ws.onopen = () => {
 
 ws.onclose = () => {
         chatDebug('socket closed, falling back to polling');
+        if (closedRef.current) return;
         setWsConnected(false);
         startPolling();
         reconnectTimerRef.current = setTimeout(connectWS, 4000);
@@ -204,6 +210,7 @@ ws.onmessage = (event) => {
         } catch  {}
       };
     } catch  {
+      if (closedRef.current) return;
       setWsConnected(false);
       startPolling();
       reconnectTimerRef.current = setTimeout(connectWS, 4000);
@@ -598,7 +605,7 @@ const payload = { type: 'chat_message', roomId: activeRoom._id, content, mediaUr
           <button className="btn btn-primary" style={{ marginTop: 4 }} onClick={() => setShowNewChat(true)}>Start a conversation</button>
           {policy && (
             <p className="text-muted" style={{ fontSize: 12, maxWidth: 380 }}>
-              You can currently message: {policy.allowed.map(labelForPolicy).join(', ')}.
+              You can currently message: {(policy.allowed || []).map(labelForPolicy).join(', ')}.
             </p>
           )}
           <Link to="/student/community-policy" style={{ display: 'inline-block', padding: '10px 16px', background: 'rgba(239,68,68,.12)', border: '1px solid rgba(239,68,68,.3)', borderRadius: 10, color: '#ef4444', fontSize: 13, fontWeight: 600, marginTop: 12, textDecoration: 'none' }}>
@@ -711,8 +718,8 @@ const payload = { type: 'chat_message', roomId: activeRoom._id, content, mediaUr
       {mainChat}
 
       {showNewChat && (
-        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }} onClick={() => setShowNewChat(false)}>
-          <div className="glass" style={{ width: 420, maxHeight: '80vh', padding: 24, display: 'flex', flexDirection: 'column', gap: 12 }} onClick={e => e.stopPropagation()}>
+        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', zIndex: 1000, padding: '32px 16px', overflowY: 'auto' }} onClick={() => setShowNewChat(false)}>
+          <div className="glass" style={{ width: 420, maxWidth: '100%', maxHeight: '80vh', margin: 'auto', padding: 24, display: 'flex', flexDirection: 'column', gap: 12 }} onClick={e => e.stopPropagation()}>
             <h3 style={{ fontFamily: 'Outfit', marginBottom: 4 }}>New Conversation</h3>
             <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: 0 }}>
               You can message your teachers and the school office. Other students are not listed.
@@ -748,8 +755,8 @@ const payload = { type: 'chat_message', roomId: activeRoom._id, content, mediaUr
       )}
 
       {showEditModal && (
-        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }} onClick={() => setShowEditModal(null)}>
-          <div className="glass" style={{ width: 400, padding: 24, display: 'flex', flexDirection: 'column', gap: 12 }} onClick={e => e.stopPropagation()}>
+        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', zIndex: 1000, padding: '32px 16px', overflowY: 'auto' }} onClick={() => setShowEditModal(null)}>
+          <div className="glass" style={{ width: 400, maxWidth: '100%', margin: 'auto', padding: 24, display: 'flex', flexDirection: 'column', gap: 12 }} onClick={e => e.stopPropagation()}>
             <h3 style={{ fontFamily: 'Outfit' }}>Edit Message</h3>
             <textarea value={editContent} onChange={e => setEditContent(e.target.value)} rows={3} />
             <div className="flex gap-2" style={{ justifyContent: 'flex-end' }}>
@@ -761,8 +768,8 @@ const payload = { type: 'chat_message', roomId: activeRoom._id, content, mediaUr
       )}
 
       {showClearConfirm && (
-        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }} onClick={() => setShowClearConfirm(false)}>
-          <div className="glass" style={{ width: 360, padding: 24, textAlign: 'center' }} onClick={e => e.stopPropagation()}>
+        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', zIndex: 1000, padding: '32px 16px', overflowY: 'auto' }} onClick={() => setShowClearConfirm(false)}>
+          <div className="glass" style={{ width: 360, maxWidth: '100%', margin: 'auto', padding: 24, textAlign: 'center' }} onClick={e => e.stopPropagation()}>
             <h3 style={{ fontFamily: 'Outfit', marginBottom: 12 }}>Clear Chat?</h3>
             <p style={{ fontSize: 14, color: 'var(--text-muted)', marginBottom: 16 }}>This will clear all messages in this conversation.</p>
             <div className="flex gap-2" style={{ justifyContent: 'center' }}>
@@ -774,8 +781,8 @@ const payload = { type: 'chat_message', roomId: activeRoom._id, content, mediaUr
       )}
 
       {showGroupModal && (
-        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }} onClick={() => setShowGroupModal(false)}>
-          <div className="glass" style={{ width: 420, padding: 24, display: 'flex', flexDirection: 'column', gap: 12 }} onClick={e => e.stopPropagation()}>
+        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', zIndex: 1000, padding: '32px 16px', overflowY: 'auto' }} onClick={() => setShowGroupModal(false)}>
+          <div className="glass" style={{ width: 420, maxWidth: '100%', margin: 'auto', padding: 24, display: 'flex', flexDirection: 'column', gap: 12 }} onClick={e => e.stopPropagation()}>
             <h3 style={{ fontFamily: 'Outfit', marginBottom: 4 }}>Create Group / Channel</h3>
             <input placeholder="Name" value={groupName} onChange={e => setGroupName(e.target.value)} />
             <select value={groupType} onChange={e => setGroupType(e.target.value)}>

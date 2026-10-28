@@ -12,7 +12,8 @@
     "migrate:status": "node src/migrate-cli.js status",
     "migrate:down": "node src/migrate-cli.js down",
     "lint": "oxlint src test",
-    "test": "node --test --test-concurrency=1 test/*.test.js"
+    "test": "node --test --test-concurrency=1 test/*.test.js",
+    "test-email": "node src/scripts/send-test-email.js"
   },
   "keywords": [],
   "author": "Biniam Mesfin",
@@ -26,9 +27,12 @@
     "express": "^5.2.1",
     "express-validator": "^7.3.2",
     "helmet": "^8.3.0",
+    "jpeg-js": "^0.4.4",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.9.4",
     "multer": "^2.3.0",
+    "nodemailer": "^10.0.16",
+    "pngjs": "^5.0.0",
     "qrcode": "^1.5.4",
     "ws": "^8.21.3"
   }

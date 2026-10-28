@@ -1,9 +1,10 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import api from '../../api';
+import Icon from '../Icon';
+import QuizPlayer from '../practice/QuizPlayer';
+import QuizReview from '../practice/QuizReview';
 import '../../pages/pages.css';
 import '../../pages/student/practiceQuiz.css';
-
-const OPTION_KEYS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
 function scoreColour(pct) {
   if (pct >= 80) return 'var(--success)';
@@ -11,15 +12,35 @@ function scoreColour(pct) {
   return 'var(--danger)';
 }
 
-// The quizzes a teacher assigned to this student's grade/section. A separate
-// surface from the self-test: here the teacher owns the questions and there is
-// one attempt per quiz.
-export default function AssignedQuizzes() {
+function toAnswerMap(rows) {
+  const map = {};
+  for (const row of rows || []) {
+    if (Number.isInteger(row?.selectedIndex)) map[String(row.questionId)] = row.selectedIndex;
+  }
+  return map;
+}
+
+function toAnswerRows(picks) {
+  return Object.entries(picks || {})
+    .filter(([, selectedIndex]) => Number.isInteger(selectedIndex))
+    .map(([questionId, selectedIndex]) => ({ questionId, selectedIndex }));
+}
+
+function assignmentStatus(quiz) {
+  if (quiz.attempt?.status === 'completed') return 'completed';
+  if (quiz.attempt?.status === 'in_progress') return 'in progress';
+  if (quiz.dueAt && new Date(quiz.dueAt).getTime() < Date.now()) return 'overdue';
+  if (quiz.dueAt && new Date(quiz.dueAt).getTime() - Date.now() < 3 * 24 * 60 * 60 * 1000) return 'due soon';
+  return 'not started';
+}
+
+// Teacher-assigned practice. The teacher owns the questions; the student gets
+// one attempt, but answers autosave while the attempt is open.
+export default function AssignedQuizzes({ onPracticeSimilar, onPracticeMissed, onTutor }) {
   const [quizzes, setQuizzes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [active, setActive] = useState(null);
   const [attempt, setAttempt] = useState(null);
-  const [picks, setPicks] = useState({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -27,8 +48,9 @@ export default function AssignedQuizzes() {
     try {
       const res = await api.get('/quiz/assigned');
       setQuizzes(res.data.quizzes || []);
-    } catch {
+    } catch (err) {
       setQuizzes([]);
+      setError(err.response?.data?.error || 'Could not load your assigned quizzes.');
     } finally {
       setLoading(false);
     }
@@ -38,7 +60,6 @@ export default function AssignedQuizzes() {
 
   const open = async (id) => {
     setError('');
-    setPicks({});
     try {
       const res = await api.get(`/quiz/assigned/${id}`);
       setActive(res.data.quiz);
@@ -48,18 +69,32 @@ export default function AssignedQuizzes() {
     }
   };
 
-  const pick = (questionId, index) => {
-    if (attempt) return;
-    setPicks(prev => ({ ...prev, [questionId]: index }));
-  };
+  const activeId = active?._id;
+  const saveDraft = useCallback(async (picks, marked) => {
+    if (!activeId) return null;
+    const rows = toAnswerRows(picks);
+    const res = await api.patch(`/quiz/assigned/${activeId}/draft`, {
+      answers: rows,
+      markedQuestionIds: marked
+    });
+    setAttempt((prev) => ({
+      ...prev,
+      status: 'in_progress',
+      draftAnswers: rows,
+      markedQuestionIds: marked,
+      startedAt: res.data.startedAt
+    }));
+    return res.data;
+  }, [activeId]);
 
-  const submit = async () => {
-    if (!active) return;
-    const answers = (active.questions || []).map(q => ({ questionId: q._id, selectedIndex: picks[q._id] ?? null }));
+  const submit = async (picks) => {
+    if (!activeId) return;
     setBusy(true);
     setError('');
     try {
-      const res = await api.post(`/quiz/assigned/${active._id}/submit`, { answers });
+      const res = await api.post(`/quiz/assigned/${activeId}/submit`, {
+        answers: toAnswerRows(picks)
+      });
       setActive(res.data.quiz);
       setAttempt(res.data.attempt);
       load();
@@ -69,134 +104,113 @@ export default function AssignedQuizzes() {
     setBusy(false);
   };
 
-  const answered = active ? (active.questions || []).filter(q => picks[q._id] !== undefined).length : 0;
+  const counts = useMemo(() => {
+    const out = { completed: 0, open: 0, overdue: 0 };
+    for (const quiz of quizzes) {
+      const status = assignmentStatus(quiz);
+      if (status === 'completed') out.completed += 1;
+      else out.open += 1;
+      if (status === 'overdue') out.overdue += 1;
+    }
+    return out;
+  }, [quizzes]);
+
+  if (active) {
+    const completed = active && attempt && (attempt.status || 'completed') === 'completed';
+    if (completed) {
+      return (
+        <QuizReview
+          quiz={active}
+          answers={attempt.answers || []}
+          timeSpentSeconds={attempt.timeSpentSeconds || 0}
+          eyebrow="Assigned practice · submitted"
+          onBack={() => { setActive(null); setAttempt(null); }}
+          backLabel="Back to assigned quizzes"
+          onSimilar={onPracticeSimilar ? () => onPracticeSimilar(active) : undefined}
+          onPracticeMissed={onPracticeMissed ? () => onPracticeMissed(active, attempt) : undefined}
+          onTutor={onTutor ? () => onTutor(active) : undefined}
+        />
+      );
+    }
+    return (
+      <QuizPlayer
+        key={active._id}
+        quiz={active}
+        initialAnswers={toAnswerMap(attempt?.draftAnswers)}
+        initialMarked={attempt?.markedQuestionIds || []}
+        startedAt={attempt?.startedAt || null}
+        onSaveDraft={saveDraft}
+        onSubmit={submit}
+        onExit={() => { setActive(null); setAttempt(null); }}
+        busy={busy}
+        error={error}
+        exitLabel="Back to assigned"
+      />
+    );
+  }
 
   return (
-    <div>
-      <div className="glass panel" style={{ marginBottom: 16 }}>
-        <div className="panel-title">Assigned to your class ({quizzes.length})</div>
-        {loading ? (
-          <div className="spinner" />
-        ) : quizzes.length === 0 ? (
-          <div className="empty">No practice quizzes have been assigned to your class yet.</div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {quizzes.map(q => (
-              <div
-                key={q._id}
-                style={{
-                  display: 'flex', alignItems: 'center', gap: 10, padding: 10,
-                  border: '1px solid var(--card-border)', borderRadius: 10,
-                  background: q._id === active?._id ? 'var(--tint-blue)' : 'transparent'
-                }}
+    <section className="pa-card pa-assigned">
+      <div className="pa-section-head">
+        <div>
+          <div className="pa-eyebrow">From your teachers</div>
+          <h3>Assigned practice</h3>
+          <p className="pa-section-sub">Quizzes your teacher published for your grade and section. One attempt each.</p>
+        </div>
+        <div className="pa-assigned-counts">
+          <span><strong>{counts.open}</strong> open</span>
+          <span><strong>{counts.completed}</strong> done</span>
+          {counts.overdue > 0 && <span className="is-warning"><strong>{counts.overdue}</strong> overdue</span>}
+        </div>
+      </div>
+
+      {error && <div className="error-text">{error}</div>}
+
+      {loading ? (
+        <div className="pa-loading-inline"><span className="spinner" /> Loading assigned quizzes…</div>
+      ) : quizzes.length === 0 ? (
+        <div className="pa-empty">
+          <Icon name="clipboardList" size={28} />
+          <h3>No assigned practice yet</h3>
+          <p>When a teacher publishes a practice quiz for your class, it will appear here.</p>
+        </div>
+      ) : (
+        <div className="pa-assigned-list">
+          {quizzes.map((quiz) => {
+            const status = assignmentStatus(quiz);
+            return (
+              <button
+                type="button"
+                key={quiz._id}
+                className={`pa-assigned-card is-${status.replace(/\s+/g, '-')}`}
+                onClick={() => open(quiz._id)}
               >
-                <button
-                  onClick={() => open(q._id)}
-                  style={{ flex: 1, textAlign: 'left', background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0 }}
-                >
-                  <div style={{ fontWeight: 600, fontSize: 13 }}>{q.title}</div>
-                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                    {q.subject}{q.topic ? ` — ${q.topic}` : ''} • {q.questionCount} questions • {q.difficulty}
-                    {q.dueAt ? ` • due ${new Date(q.dueAt).toLocaleDateString()}` : ''}
+                <div className="pa-assigned-main">
+                  <div className="pa-assigned-title-row">
+                    <h4>{quiz.title}</h4>
+                    <span className={`pa-status pa-status-${status.replace(/\s+/g, '-')}`}>{status}</span>
                   </div>
-                </button>
-                {q.attempt ? (
-                  <span style={{ fontSize: 13, fontWeight: 700, color: scoreColour(q.attempt.percentage) }}>
-                    {q.attempt.percentage}%
-                  </span>
-                ) : (
-                  <button className="btn btn-primary btn-sm" onClick={() => open(q._id)}>Take it</button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      <div className="glass panel">
-        <div className="panel-title">{active ? active.title : 'No quiz open'}</div>
-
-        {!active && <div className="empty">Choose an assigned quiz above to begin.</div>}
-
-        {active && !attempt && (
-          <>
-            <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 14 }}>
-              {active.questions.length} question{active.questions.length === 1 ? '' : 's'} • answered {answered}/{active.questions.length}
-            </p>
-            {(active.questions || []).map((q, qi) => (
-              <div key={q._id} className="pq-question">
-                <div className="pq-question-text">{qi + 1}. {q.questionText}</div>
-                {(q.options || []).map((opt, oi) => (
-                  <button
-                    key={oi}
-                    className={`pq-option${picks[q._id] === oi ? ' is-selected' : ''}`}
-                    onClick={() => pick(q._id, oi)}
-                  >
-                    <span className="pq-option-key">{OPTION_KEYS[oi]}</span>
-                    <span>{opt}</span>
-                  </button>
-                ))}
-              </div>
-            ))}
-            <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-              <button className="btn btn-primary" onClick={submit} disabled={busy}>
-                {busy ? 'Grading...' : 'Submit answers'}
+                  <div className="pa-assigned-meta">
+                    <span>{quiz.subject}{quiz.topic ? ` · ${quiz.topic}` : ''}</span>
+                    <span>{quiz.questionCount} questions</span>
+                    <span>{quiz.difficulty}</span>
+                    {quiz.dueAt && <span>Due {new Date(quiz.dueAt).toLocaleDateString()}</span>}
+                  </div>
+                </div>
+                <div className="pa-assigned-side">
+                  {quiz.attempt?.status === 'completed' ? (
+                    <strong style={{ color: scoreColour(quiz.attempt.percentage) }}>{quiz.attempt.percentage}%</strong>
+                  ) : quiz.attempt?.status === 'in_progress' ? (
+                    <span className="pa-chip pa-chip-warning">In progress</span>
+                  ) : (
+                    <span className="pa-open-label">Open <Icon name="chevronRight" size={15} /></span>
+                  )}
+                </div>
               </button>
-              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>You can submit once. Unanswered questions count as wrong.</span>
-            </div>
-          </>
-        )}
-
-        {active && attempt && (
-          <>
-            <div style={{ display: 'flex', gap: 18, alignItems: 'center', flexWrap: 'wrap', marginBottom: 20 }}>
-              <div
-                className="pq-score-ring"
-                style={{
-                  color: scoreColour(attempt.percentage),
-                  background: `color-mix(in srgb, ${scoreColour(attempt.percentage)} 16%, transparent)`,
-                  border: `2px solid ${scoreColour(attempt.percentage)}`
-                }}
-              >
-                {attempt.percentage}%
-              </div>
-              <div>
-                <div className="pq-verdict">Already submitted.</div>
-                <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-                  {attempt.score} of {attempt.totalPoints} points
-                  {attempt.completedAt ? ` • ${new Date(attempt.completedAt).toLocaleString()}` : ''}
-                </div>
-              </div>
-            </div>
-            {(active.questions || []).map((q, qi) => {
-              const answer = (attempt.answers || []).find(a => a.questionId === String(q._id));
-              return (
-                <div key={q._id} className="pq-question">
-                  <div className="pq-question-text">{qi + 1}. {q.questionText}</div>
-                  {(q.options || []).map((opt, oi) => {
-                    const isPicked = answer?.selectedIndex === oi;
-                    const isRight = oi === q.correctIndex;
-                    const cls = isRight ? ' is-correct' : (isPicked ? ' is-wrong' : '');
-                    return (
-                      <div key={oi} className={`pq-option${cls}`}>
-                        <span className="pq-option-key">{OPTION_KEYS[oi]}</span>
-                        <span>
-                          {opt}
-                          {isRight && <strong style={{ marginLeft: 6 }}>Correct answer</strong>}
-                          {isPicked && !isRight && <strong style={{ marginLeft: 6 }}>Your answer</strong>}
-                        </span>
-                      </div>
-                    );
-                  })}
-                  {q.explanation && <div className="pq-explanation"><strong>Why:</strong> {q.explanation}</div>}
-                </div>
-              );
-            })}
-          </>
-        )}
-
-        {error && <div className="error-text" style={{ marginTop: 12 }}>{error}</div>}
-      </div>
-    </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
   );
 }

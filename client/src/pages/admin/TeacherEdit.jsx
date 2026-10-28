@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { useAuth } from '../../context/AuthContext';
+import { usePortalBase, useRoleFlags } from '../../utils/portal';
 import api from '../../api';
 import '../pages.css';
 
 const ROLE_HINTS = {
-  admin: 'Full oversight of the school, billing, settings and both staff workspaces.',
+    admin: 'Full oversight of the school, settings and both staff workspaces.',
   academics: 'Runs the Academics workspace: curriculum, grade scales, exams and mark oversight.',
   registrar: 'Runs the Registrar workspace: admissions queue, enrollments and payment settings.',
   cafeteria_manager: 'Runs the Cafeteria workspace: meal station, weekly menu and serving roster.',
@@ -15,13 +15,22 @@ const ROLE_HINTS = {
 
 export default function AdminTeacherEdit() {
   const { id } = useParams();
-  const { session } = useAuth();
+  const { isDirector, isAcademic } = useRoleFlags();
+  const base = usePortalBase();
   const navigate = useNavigate();
+  // The workflow: the director manages every staff account; the academic
+  // coordinator manages teachers and cannot change roles.
+  const isDirectorCaller = isDirector;
+  const canManageStaff = isDirector || isAcademic;
+  const staffListPath = `${base}/teachers`;
   const [form, setForm] = useState({
     username: '', fullName: '', password: '', role: 'subject_teacher',
+    department: '', categoryId: '',
+    higherExamCreator: false,
     hsEnabled: false, homeroomGrade: '', homeroomSection: '', selectedSubjects: []
   });
   const [allSubjects, setAllSubjects] = useState([]);
+  const [categories, setCategories] = useState([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -29,9 +38,10 @@ export default function AdminTeacherEdit() {
   useEffect(() => {
     Promise.all([
       api.get('/admin/teachers'),
-      api.get('/admin/subjects')
+      api.get('/admin/subjects'),
+      api.get('/admin/staff-categories')
     ])
-      .then(([teacherRes, subjectRes]) => {
+      .then(([teacherRes, subjectRes, catRes]) => {
         const teachers = teacherRes.data.teachers || [];
         const assignments = teacherRes.data.assignments || [];
         const teacher = teachers.find((t) => t._id === id);
@@ -47,24 +57,28 @@ export default function AdminTeacherEdit() {
           fullName: teacher.fullName || teacher.full_name || '',
           password: '',
           role: teacher.role || 'subject_teacher',
+          department: teacher.department || '',
+          categoryId: teacher.categoryId ? String(teacher.categoryId) : '',
+          higherExamCreator: !!teacher.higherExamCreator,
           hsEnabled: !!(hGrade && hSection),
           homeroomGrade: hGrade,
           homeroomSection: hSection,
           selectedSubjects: subAssigns
         }));
         setAllSubjects(subjectRes.data.subjects || []);
+        setCategories(catRes.data.categories || []);
       })
       .catch(() => setError('Failed to load data.'))
       .finally(() => setLoading(false));
   }, [id]);
 
-  if (session?.role !== 'admin') {
+  if (!canManageStaff) {
     return (
       <div className="page fade-in">
         <div className="empty" style={{ paddingTop: 80 }}>
           <div style={{ fontSize: 48, marginBottom: 16 }}>🔒</div>
-          <div style={{ fontSize: 18, fontWeight: 600, marginBottom: 8 }}>Directors Only</div>
-          <div className="text-muted">You do not have permission to edit staff accounts.</div>
+          <div style={{ fontSize: 18, fontWeight: 600, marginBottom: 8 }}>Staff management</div>
+          <div className="text-muted">Only the director and the academic coordinator can edit staff accounts.</div>
         </div>
       </div>
     );
@@ -95,11 +109,19 @@ export default function AdminTeacherEdit() {
       const payload = {
         username: form.username,
         fullName: form.fullName,
-        role: form.role,
-        assignments: []
-      };
+      department: form.department,
+      categoryId: form.categoryId || '',
+      assignments: []
+    };
+      // Only the director submits a role; the server rejects role changes from
+      // anyone else, so leaving it out keeps the academic coordinator's saves
+      // clean. The higher-exam flag is director-only for the same reason.
+      if (isDirectorCaller) {
+        payload.role = form.role;
+        payload.higherExamCreator = form.higherExamCreator;
+      }
       if (form.password) payload.password = form.password;
-      if (form.role === 'homeroom_teacher') {
+      if (form.homeroomGrade && form.homeroomSection) {
         payload.homeroomGrade = Number(form.homeroomGrade);
         payload.homeroomSection = form.homeroomSection;
       }
@@ -115,7 +137,7 @@ export default function AdminTeacherEdit() {
         payload.assignments.push({ assignmentType: 'subject', subjectId: sid });
       });
       await api.put(`/admin/teachers/${id}`, payload);
-      navigate('/admin/teachers');
+      navigate(staffListPath);
     } catch (err) {
       setError(err.response?.data?.error || 'Failed to update staff account.');
     } finally {
@@ -147,16 +169,44 @@ export default function AdminTeacherEdit() {
           </div>
           <div>
             <label style={{ fontSize: 13, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>Primary Role</label>
-            <select name="role" value={form.role} onChange={handleChange}>
-              <option value="admin">Director</option>
-              <option value="academics">Academics Coordinator</option>
+          <select name="role" value={form.role} onChange={handleChange} disabled={!isDirectorCaller}>
+            {/* Only shown when the account being edited already is a director:
+                a new director comes from the platform owner, never from here. */}
+            {isDirectorCaller && form.role === 'admin' && <option value="admin">Director</option>}
+            <option value="academics">Academics Coordinator</option>
               <option value="registrar">Registrar</option>
               <option value="cafeteria_manager">Cafeteria Manager</option>
               <option value="homeroom_teacher">Homeroom Teacher</option>
               <option value="subject_teacher">Subject Teacher</option>
             </select>
             <div className="text-muted" style={{ fontSize: 12, marginTop: 6 }}>
-              {ROLE_HINTS[form.role]}
+              {isDirectorCaller ? ROLE_HINTS[form.role] : 'Only the director can change a staff role.'}
+            </div>
+          </div>
+
+          {isDirectorCaller && (
+            <div className="flex items-center gap-2" style={{ fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={form.higherExamCreator}
+                onChange={e => setForm(prev => ({ ...prev, higherExamCreator: e.target.checked }))}
+                style={{ width: 'auto' }}
+              />
+              <span>Higher exam creator (can create exams across the school)</span>
+            </div>
+          )}
+
+          <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div>
+              <label style={{ fontSize: 13, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>Department</label>
+              <input name="department" value={form.department} onChange={handleChange} placeholder="e.g. Natural Science" maxLength={80} />
+            </div>
+            <div>
+              <label style={{ fontSize: 13, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>Staff category</label>
+              <select name="categoryId" value={form.categoryId} onChange={handleChange}>
+                <option value="">No category</option>
+                {categories.map((c) => <option key={c._id} value={c._id}>{c.name}</option>)}
+              </select>
             </div>
           </div>
 
@@ -217,7 +267,7 @@ export default function AdminTeacherEdit() {
           {error && <div className="error-text">{error}</div>}
           <div className="flex gap-2 mt-2">
             <button className="btn btn-primary" disabled={saving}>{saving ? 'Saving...' : 'Save Changes'}</button>
-            <button type="button" className="btn btn-ghost" onClick={() => navigate('/admin/teachers')}>Cancel</button>
+            <button type="button" className="btn btn-ghost" onClick={() => navigate(staffListPath)}>Cancel</button>
           </div>
         </form>
       </div>

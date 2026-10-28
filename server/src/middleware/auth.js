@@ -1,7 +1,14 @@
 const jwt = require('jsonwebtoken');
 const { Student, School } = require('../models');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'eduos_local_dev_secret_key_2026_change_in_production';
+// The fallback key must never sign production tokens: the dev value is public
+// in the repo, so a deployment running with it accepts tokens forged by anyone
+// who can read this file. Fail the boot loudly instead of serving quietly.
+const JWT_SECRET = process.env.JWT_SECRET
+  || (process.env.NODE_ENV === 'production' ? '' : 'eduos_local_dev_secret_key_2026_change_in_production');
+if (!JWT_SECRET) {
+  throw new Error('JWT_SECRET must be set (server/.env) when NODE_ENV=production.');
+}
 
 function signToken(payload) {
   return jwt.sign(payload, JWT_SECRET, { expiresIn: process.env.JWT_EXPIRES_IN || '7d' });
@@ -100,7 +107,7 @@ async function requireAdmin(req, res, next) {
     const { Admin } = require('../models');
     const admin = await Admin.findOne(
       { _id: payload.admin_id, schoolId: payload.school_id },
-      'role isActive username fullName schoolId'
+      'role isActive username fullName schoolId higherExamCreator'
     ).lean();
     if (!admin) {
       // The account was deleted. The token is still cryptographically valid, so
@@ -113,6 +120,11 @@ async function requireAdmin(req, res, next) {
     req.session = payload;
     // Authoritative for authorisation decisions. See permissions.resolveRole().
     req.session.liveRole = admin.role;
+    // A flagged "higher exam creator" (the district/regional exam account) may
+    // authorise under exams.manage whatever their role says. Read live too, so
+    // a freshly-promoted account takes effect on the next request, not at the
+    // next token expiry.
+    req.session.higherExamCreator = admin.higherExamCreator === true;
     req.admin = admin;
     next();
   } catch {
@@ -143,35 +155,44 @@ async function requireParent(req, res, next) {
   }
 }
 
+// Authorisation must follow the role stored in the database, not the role baked
+// into a 7-day JWT. requireAdmin records the live role on `liveRole`; these
+// predicates resolve through it so a demoted or reassigned staff member loses
+// their old powers on the next request instead of at token expiry.
+function liveRoleOf(session) {
+  return (session && session.liveRole) || (session && session.role);
+}
+
 function isDirector(session) {
-  return session.role === 'admin' || session.role === 'director';
+  const role = liveRoleOf(session);
+  return role === 'admin' || role === 'director';
 }
 
 // Academic coordinator. Owns curriculum, academic structure, exams and the
 // marks policy for the school, and works inside their own /academics portal.
 function isAcademic(session) {
-  return session.role === 'academics';
+  return liveRoleOf(session) === 'academics';
 }
 
 function isHomeroomTeacher(session) {
-  return session.role === 'homeroom_teacher';
+  return liveRoleOf(session) === 'homeroom_teacher';
 }
 
 function isSubjectTeacher(session) {
-  return session.role === 'subject_teacher';
+  return liveRoleOf(session) === 'subject_teacher';
 }
 
 function isRegistrar(session) {
-  return session.role === 'registrar';
+  return liveRoleOf(session) === 'registrar';
 }
 
 // Everyone who touches curriculum: the coordinator plus both kinds of teacher.
 function isAcademicStaff(session) {
-  return ['academics', 'homeroom_teacher', 'subject_teacher'].includes(session.role);
+  return ['academics', 'homeroom_teacher', 'subject_teacher'].includes(liveRoleOf(session));
 }
 
 function isTeacher(session) {
-  return ['homeroom_teacher', 'subject_teacher', 'academics', 'admin', 'director'].includes(session.role);
+  return ['homeroom_teacher', 'subject_teacher', 'academics', 'admin', 'director'].includes(liveRoleOf(session));
 }
 
 function requireDirector(req, res, next) {
@@ -234,7 +255,7 @@ function requireRegistrarEdit(req, res, next) {
   });
 }
 
-function requireSuperAdmin(req, res, next) {
+async function requireSuperAdmin(req, res, next) {
   const token = getToken(req);
   const payload = token ? verifyToken(token) : null;
   if (!payload) {
@@ -243,8 +264,20 @@ function requireSuperAdmin(req, res, next) {
   if (payload.portal !== 'superadmin') {
     return rejectWrongPortal(res, 'Super Admin');
   }
-  req.session = payload;
-  next();
+  try {
+    // The database is the source of truth, mirroring requireAdmin/requireParent:
+    // a token minted for an owner who was later deleted (or restored from a
+    // different database) must not keep its powers until it happens to expire.
+    const { SuperAdmin } = require('../models');
+    const exists = await SuperAdmin.exists({ _id: payload.super_admin_id });
+    if (!exists) {
+      return rejectUnauthenticated(res, 'Your platform owner session is no longer valid. Please sign in again.');
+    }
+    req.session = payload;
+    next();
+  } catch {
+    return res.status(500).json({ error: 'Server error' });
+  }
 }
 
 // Block requests when the school (the whole institution) is suspended for
@@ -272,23 +305,56 @@ function requireSchoolActive(req, res, next) {
 // Multiple permissions can be required at once: requirePermission(A, B) demands
 // both, which is how a two-step approval route asserts "this reviewer may also
 // approve" without a second round trip.
+// A staff category may carry EXTRA capabilities (StaffCategory.permissions,
+// set by the director -- see routes/admin.js staff-categories). The category
+// only ever widens what the role already is: it can grant a homeroom teacher
+// `attendance.report`, it can never take a capability the role holds, and a
+// category nobody assigned has no effect.
+//
+// Checked only after the role matrix has already refused, so the accepted path
+// costs nothing extra.
+async function categoryGrants(session, permissions) {
+  if (!session || !session.admin_id || !session.school_id) return false;
+  try {
+    // Required lazily, matching requireAdmin above: the models barrel reaches
+    // back for these helpers.
+    const { Admin, StaffCategory } = require('../models');
+    const admin = await Admin.findOne({ _id: session.admin_id, schoolId: session.school_id }).select('categoryId');
+    if (!admin || !admin.categoryId) return false;
+    const category = await StaffCategory
+      .findOne({ _id: admin.categoryId, schoolId: session.school_id })
+      .select('permissions');
+    if (!category || !Array.isArray(category.permissions) || !category.permissions.length) return false;
+    const grant = new Set(category.permissions);
+    return permissions.every((p) => grant.has(p));
+  } catch {
+    return false;
+  }
+}
+
 function requirePermission(...permissions) {
   return function permissionGuard(req, res, next) {
     const { sessionCanAll, permissionsFor: listFor } = require('../auth/permissions');
     if (!req.session) {
       return res.status(401).json({ error: 'Unauthorized.' });
     }
+    const deny = () => {
+      // The refusal lists what the caller *does* hold. An operator who cannot
+      // promote a student should be able to see, in the response, which nearby
+      // capability would have worked, rather than only being told "no".
+      const role = req.session.liveRole || req.session.role;
+      return res.status(403).json({
+        error: `Forbidden. Your role (${role || 'unknown'}) cannot ${permissions.join(', ')}.`,
+        required: permissions,
+        role,
+        granted: listFor(req.session)
+      });
+    };
     if (sessionCanAll(req.session, permissions)) return next();
-    // The refusal lists what the caller *does* hold. An operator who cannot
-    // promote a student should be able to see, in the response, which nearby
-    // capability would have worked, rather than only being told "no".
-    const role = req.session.liveRole || req.session.role;
-    return res.status(403).json({
-      error: `Forbidden. Your role (${role || 'unknown'}) cannot ${permissions.join(', ')}.`,
-      required: permissions,
-      role,
-      granted: listFor(req.session)
-    });
+    // Role said no; the staff member's category may still grant it.
+    return categoryGrants(req.session, permissions)
+      .then((ok) => (ok ? next() : deny()))
+      .catch(() => deny());
   };
 }
 

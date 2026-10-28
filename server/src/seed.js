@@ -4,7 +4,7 @@ const bcrypt = require('bcryptjs');
 const {
   School, Admin, SuperAdmin, Student, Subject, Mark, PassRule,
   Exam, ExamQuestion, Notification, Room, RoomParticipant, Message,
-  PaymentPlan, Subscription, RatingCriteria
+  RatingCriteria
 } = require('./models');
 
 const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/srms';
@@ -19,29 +19,9 @@ async function seed() {
 
   // 1. Single school (Nejo stays)
   const school = await School.create({
-    name: 'Nejo Ifa Boru Secondary School',
-    premium: { active: true, plan: 'pro_enterprise', theme: 'cyber_gold' },
-    isPremium: true
+    name: 'Nejo Ifa Boru Secondary School'
   });
   console.log('School created:', school.name);
-
-  // 1b. Payment plans + a subscription for the demo school (active, due in a few days).
-  const planPro = await PaymentPlan.create({
-    name: 'Pro School', monthlyFee: 1200, currency: 'ETB', graceDays: 3,
-    features: ['Unlimited students', 'Exam module', 'Chat moderation', 'Analytics'], isActive: true
-  });
-  await PaymentPlan.create({
-    name: 'Basic School', monthlyFee: 600, currency: 'ETB', graceDays: 5,
-    features: ['Limited students', 'Marks & attendance'], isActive: true
-  });
-  const due = new Date();
-  due.setDate(due.getDate() + 4);
-  await Subscription.create({
-    schoolId: school._id, planId: planPro._id, planName: planPro.name,
-    monthlyFee: planPro.monthlyFee, billingCycle: 'monthly', status: 'active',
-    dueDate: due, lastPaymentDate: new Date()
-  });
-  console.log(`Demo subscription active, due in 4 days (${due.toISOString().slice(0, 10)}).`);
 
   // 2. One Director (admin)
   const director = await Admin.create({

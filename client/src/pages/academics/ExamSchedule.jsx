@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import api from '../../api';
 import { useRoleFlags } from '../../utils/portal';
+import RowMenu from '../../components/ui/RowMenu';
 import '../../components/portal.css';
 import '../pages.css';
 
@@ -132,10 +133,10 @@ export default function ExamSchedule() {
                       <td>{(e.portionStart || e.portionEnd) ? `${e.portionStart || ''}${e.portionEnd ? ` – ${e.portionEnd}` : ''}` : '—'}</td>
                       {canEditCurriculum && (
                         <td>
-                          <div style={{ display: 'flex', gap: 6 }}>
-                            <button className="btn btn-sm btn-primary" onClick={() => startEdit(e)}>Edit</button>
-                            <button className="btn btn-sm btn-danger" onClick={() => remove(e._id)}>Delete</button>
-                          </div>
+                          <RowMenu items={[
+                            { label: 'Edit', onClick: () => startEdit(e) },
+                            { label: 'Delete', danger: true, onClick: () => remove(e._id) }
+                          ]} />
                         </td>
                       )}
                     </tr>

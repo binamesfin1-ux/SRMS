@@ -38,7 +38,7 @@ async function setupSchool({ name = 'Kitchen Primary', codes = true, tag = 'AA' 
   assert.equal(login.status, 200, JSON.stringify(login.data));
 
   // ID cards belong to the registrar, so card tests below sign in as one.
-  const regAdmin = await Admin.create({
+  await Admin.create({
     schoolId: school._id, username: `registrar_${tag}`, fullName: 'Test Registrar',
     passwordHash: await bcrypt.hash('registrar123', 10), role: 'registrar'
   });
@@ -111,9 +111,32 @@ test('all three meals are recorded independently', async () => {
   assert.equal(today.data.grandTotal, 3);
 });
 
-test('a second scan for the same meal is blocked with 409', async () => {
+test('a scan repeated within the grace window is allowed but not counted twice', async () => {
+  const { cookie } = await setupSchool();
+  const first = await request('POST', '/api/meals/scan', { cookie, body: { code: 'AACD2345EF', mealType: 'lunch' } });
+  assert.equal(first.status, 200);
+  assert.equal(first.data.repeat, undefined, 'the first serving is a count');
+
+  // A second read of the same card moments later — exactly what a continuous
+  // camera does when the card lingers in frame — must not be refused.
+  const again = await request('POST', '/api/meals/scan', { cookie, body: { code: 'AACD2345EF', mealType: 'lunch' } });
+  assert.equal(again.status, 200, JSON.stringify(again.data));
+  assert.equal(again.data.repeat, true, 'an in-window repeat passes through');
+  assert.equal(again.data.alreadyServed, undefined);
+  assert.equal(again.data.counts.served, 1, 'the count is unchanged');
+  assert.equal(await MealRecord.countDocuments({}), 1, 'no second row may be written');
+});
+
+test('a meal served long ago is refused as already served', async () => {
   const { cookie } = await setupSchool();
   await request('POST', '/api/meals/scan', { cookie, body: { code: 'AACD2345EF', mealType: 'lunch' } });
+
+  // Age the serving past the 2-minute repeat window so this is a genuine
+  // second helping, not the camera re-reading the same card.
+  await MealRecord.updateOne(
+    { studentId: 'STU001', mealType: 'lunch' },
+    { $set: { servedAt: new Date(Date.now() - 5 * 60 * 1000) } }
+  );
 
   const dup = await request('POST', '/api/meals/scan', { cookie, body: { code: 'AACD2345EF', mealType: 'lunch' } });
   assert.equal(dup.status, 409);

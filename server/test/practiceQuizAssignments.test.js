@@ -110,6 +110,39 @@ test('a student sits an assigned quiz once and answers are redacted until then',
   assert.equal(typeof after.data.quiz.questions[0].correctIndex, 'number');
 });
 
+test('an assigned attempt autosaves, resumes, and only completed rows reach the teacher', async () => {
+  const teacher = await signIn('teacher');
+  const student = await signIn('student');
+  const id = await createPublishedQuiz(teacher.cookie, { title: 'Autosave me' });
+
+  const opened = await request('GET', `/api/quiz/assigned/${id}`, { cookie: student.cookie });
+  assert.equal(opened.status, 200);
+  const first = opened.data.quiz.questions[0];
+  const save = await request('PATCH', `/api/quiz/assigned/${id}/draft`, {
+    cookie: student.cookie,
+    body: { answers: [{ questionId: String(first._id), selectedIndex: 1 }], markedQuestionIds: [String(first._id)] }
+  });
+  assert.equal(save.status, 200, JSON.stringify(save.data));
+  assert.equal(save.data.answeredCount, 1);
+
+  const resumed = await request('GET', `/api/quiz/assigned/${id}`, { cookie: student.cookie });
+  assert.equal(resumed.data.attempt.status, 'in_progress');
+  assert.equal(resumed.data.attempt.draftAnswers[0].selectedIndex, 1);
+  assert.equal(resumed.data.quiz.questions[0].correctIndex, undefined);
+
+  const beforeSubmit = await request('GET', `/api/admin/practice-quizzes/${id}/attempts`, { cookie: teacher.cookie });
+  assert.equal(beforeSubmit.data.attempts.length, 0, 'a draft is not a result');
+
+  const answers = resumed.data.quiz.questions.map((q, i) => ({ questionId: String(q._id), selectedIndex: i === 0 ? 1 : 0 }));
+  const submit = await request('POST', `/api/quiz/assigned/${id}/submit`, { cookie: student.cookie, body: { answers } });
+  assert.equal(submit.status, 200, submit.data?.error);
+  assert.equal(submit.data.attempt.status, 'completed');
+  assert.equal(submit.data.attempt.draftAnswers.length, 0);
+
+  const afterSubmit = await request('GET', `/api/admin/practice-quizzes/${id}/attempts`, { cookie: teacher.cookie });
+  assert.equal(afterSubmit.data.attempts.length, 1);
+});
+
 test('the teacher can read attempts, and directors may read but not author', async () => {
   const teacher = await signIn('teacher');
   const student = await signIn('student');

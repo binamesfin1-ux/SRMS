@@ -14,10 +14,21 @@
   --portal-accent: var(--accent);
 }
 
+.portal-cafeteria {
+  --portal-accent: var(--amber);
+}
+
 .portal-root .admin-brand {
   border-bottom: 1px solid var(--card-border);
   padding-bottom: 12px;
   margin-bottom: 10px;
+}
+
+/* Shared with admin.css (the workspace shells load this file, not admin.css):
+   the director's school logo replaces the zap icon in the brand row. */
+.portal-root .admin-brand-logo {
+  height: 24px; width: auto; max-width: 140px; min-width: 0;
+  flex: 0 1 auto; object-fit: contain; border-radius: 4px;
 }
 
 .portal-root .admin-nav-link.active {
@@ -92,18 +103,6 @@
 
 .portal-readonly-banner strong {
   color: var(--text);
-}
-
-/* The director's own "show/hide this workspace on my main sidebar" switch. The
-   banner already reads as a soft callout, so the control stays inline and quiet. */
-.workspace-visibility-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: 14px;
-  cursor: pointer;
-  user-select: none;
-  white-space: nowrap;
 }
 
 /* The portal workspaces reuse the admin sidebar classes and the same flex-row

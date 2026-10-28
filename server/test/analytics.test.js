@@ -496,7 +496,7 @@ test('school analytics requires a login', async () => {
 test('analytics never leak another school', async () => {
   const { School, Admin, Student, Subject, Mark } = require('../src/models');
   const bcrypt = require('bcryptjs');
-  const otherSchool = await School.create({ name: 'Other School', isPremium: true, premium: { active: true } });
+  const otherSchool = await School.create({ name: 'Other School' });
   await Admin.create({
     schoolId: otherSchool._id, username: 'otherdir', fullName: 'Other Director',
     passwordHash: await bcrypt.hash('other123', 10), role: 'admin'

@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const {
   Rating, RatingCriteria, RatingRestriction, Subject, Admin, Exam, LearningResource,
@@ -6,7 +7,13 @@ const {
 } = require('../models');
 const { requireStudent, requireAdmin } = require('../middleware/auth');
 
-const TEACHING_ROLES = ['teacher', 'homeroom_teacher', 'staff', 'admin', 'director'];
+// Roles that teach by definition. Administrators and academic coordinators are
+// only rating targets when the school has actually assigned them a class or
+// subject; a director who does not teach should not appear in the teacher list.
+const TEACHING_ROLES = ['teacher', 'homeroom_teacher', 'subject_teacher', 'staff'];
+const ASSIGNABLE_TEACHING_ROLES = ['admin', 'director', 'academics'];
+const TARGET_TYPES = ['teacher', 'subject', 'exam', 'service', 'learningResource'];
+const STUDENT_TARGET_TYPES = ['teacher', 'subject', 'exam', 'service'];
 const SERVICES = [
   { id: 'library', name: 'Library' },
   { id: 'cafeteria', name: 'Cafeteria' },
@@ -16,44 +23,68 @@ const SERVICES = [
   { id: 'clinic', name: 'School Clinic' }
 ];
 
+const TYPE_LABEL = {
+  teacher: 'teacher',
+  subject: 'subject',
+  exam: 'exam',
+  service: 'school service',
+  learningResource: 'learning resource'
+};
+
 // ---------- helpers ----------
 
 function toCrit(s) { return (s.criteria || []).map(c => ({ name: c.name, score: c.score })); }
+
+function normal(value) {
+  return String(value || '').trim().toUpperCase();
+}
+
+function isObjectId(value) {
+  return mongoose.isValidObjectId(String(value || ''));
+}
+
+function roleLabel(role) {
+  return String(role || '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function isTeachingStaff(admin, hasAssignment = false) {
+  if (!admin || admin.isActive === false) return false;
+  if (TEACHING_ROLES.includes(admin.role)) return true;
+  return Boolean(hasAssignment && ASSIGNABLE_TEACHING_ROLES.includes(admin.role));
+}
 
 async function getCriteria(schoolId) {
   return await RatingCriteria.find({ schoolId }).sort({ order: 1, createdAt: 1 });
 }
 
-// Aggregate per-criterion averages + overall + reviews for a target.
+// Aggregate per-criterion averages + overall for a target. Reviews are never
+// included here: only the aggregate leaves the server for student requests.
 async function aggregate(schoolId, targetType, targetId) {
-  const ratings = await Rating.find({ schoolId, targetType, targetId });
+  const ratings = await Rating.find({ schoolId, targetType, targetId }).lean();
   const count = ratings.length;
-  const critMap = {};
   const sums = {};
   const counts = {};
   ratings.forEach(r => (r.criteria || []).forEach(c => {
     sums[c.name] = (sums[c.name] || 0) + c.score;
     counts[c.name] = (counts[c.name] || 0) + 1;
   }));
-  const criteria = [];
-  if (count) {
-    const names = Object.keys(sums);
-    names.forEach(n => criteria.push({ name: n, avg: +(sums[n] / counts[n]).toFixed(2), count: counts[n] }));
-    const overall = +(names.reduce((a, n) => a + sums[n], 0) / names.reduce((a, n) => a + counts[n], 0)).toFixed(2);
-    critMap.overall = overall;
-  } else {
-    critMap.overall = 0;
-  }
-  critMap.criteria = criteria;
-  const ratingCount = ratings.length;
-  return { avg: critMap.overall, count, criteria, overall: critMap.overall, ratingCount };
+  const criteria = Object.keys(sums).map(n => ({
+    name: n,
+    avg: +(sums[n] / counts[n]).toFixed(2),
+    count: counts[n]
+  }));
+  const totalScores = Object.keys(sums).reduce((a, n) => a + sums[n], 0);
+  const totalCounts = Object.keys(counts).reduce((a, n) => a + counts[n], 0);
+  const overall = count && totalCounts ? +(totalScores / totalCounts).toFixed(2) : 0;
+  return { avg: overall, count, criteria, overall, ratingCount: count };
 }
 
-// Aggregates reviews for a target (used by admins and the rated teacher).
-async function reviews(targetType, targetId) {
-  const rs = await Rating.find({ targetType, targetId }).sort({ createdAt: -1 }).limit(100);
+// Reviews for the staff-facing summaries. The voter id is deliberately not
+// returned: the database keeps it to enforce one rating per member, but exposing
+// it would turn anonymous feedback into an identified review.
+async function reviews(schoolId, targetType, targetId) {
+  const rs = await Rating.find({ schoolId, targetType, targetId }).sort({ createdAt: -1 }).limit(100).lean();
   return rs.map(r => ({
-    voterId: r.voterId,
     criteria: toCrit(r),
     review: r.review,
     createdAt: r.createdAt
@@ -61,61 +92,122 @@ async function reviews(targetType, targetId) {
 }
 
 // Can the current session see the aggregate of the target?
-// - admin always can
-// - for a teacher target, the rated teacher can see their own aggregate only
-async function canSeeAggregate(req, targetType, targetId) {
+// - administrators can see every aggregate
+// - students never see teacher averages
+// - students may see the aggregate for the non-teacher categories the page has
+//   always exposed
+async function canSeeAggregate(req, targetType) {
   if (req.session.admin_id) return true;
-  if (targetType === 'teacher') {
-    return String(req.session.admin_id) === String(targetId);
-  }
-  return true;
+  return targetType !== 'teacher';
 }
 
 async function teacherList(schoolId) {
-  const assignments = await TeacherAssignment.find({ schoolId, assignmentType: 'subject' }).select('adminId subjectId');
-  const admins = await Admin.find({ schoolId }).select('fullName username role');
+  const [assignments, admins, subjects] = await Promise.all([
+    TeacherAssignment.find({ schoolId }).select('adminId subjectId assignmentType').lean(),
+    Admin.find({ schoolId }).select('fullName username role isActive homeroomGrade homeroomSection').lean(),
+    Subject.find({ schoolId }).select('name gradeLevel stream').lean()
+  ]);
+  const adminsById = new Map(admins.map(a => [String(a._id), a]));
+  const subjectsById = new Map(subjects.map(s => [String(s._id), s]));
+  const subjectsByAdmin = new Map();
+  const assignedAdminIds = new Set();
+  for (const assignment of assignments) {
+    const key = String(assignment.adminId);
+    assignedAdminIds.add(key);
+    if (assignment.assignmentType !== 'subject') continue;
+    const subject = assignment.subjectId ? subjectsById.get(String(assignment.subjectId)) : null;
+    if (!subject) continue;
+    const list = subjectsByAdmin.get(key) || [];
+    if (!list.includes(subject.name)) list.push(subject.name);
+    subjectsByAdmin.set(key, list);
+  }
+
   const seen = new Set();
   const out = [];
-  for (const a of assignments) {
-    const adm = admins.find(x => String(x._id) === String(a.adminId));
-    if (adm && !seen.has(String(adm._id))) {
-      seen.add(String(adm._id));
-      out.push({ targetId: String(adm._id), name: adm.fullName || adm.username, role: adm.role });
-    }
+  const push = (admin) => {
+    const id = String(admin._id);
+    if (seen.has(id)) return;
+    if (!isTeachingStaff(admin, assignedAdminIds.has(id))) return;
+    seen.add(id);
+    out.push({
+      targetId: id,
+      name: admin.fullName || admin.username,
+      role: admin.role,
+      roleLabel: roleLabel(admin.role),
+      subjects: (subjectsByAdmin.get(id) || []).sort((a, b) => a.localeCompare(b)),
+      homeroomGrade: admin.homeroomGrade ?? null,
+      homeroomSection: admin.homeroomSection || ''
+    });
+  };
+
+  // Assigned staff first, then the remaining teaching roles (unassigned
+  // homeroom/subject teachers are still eligible to be rated).
+  for (const assignment of assignments) {
+    const admin = adminsById.get(String(assignment.adminId));
+    if (admin) push(admin);
   }
-  for (const a of admins) {
-    if (TEACHING_ROLES.includes(a.role) && !seen.has(String(a._id))) {
-      seen.add(String(a._id));
-      out.push({ targetId: String(a._id), name: a.fullName || a.username, role: a.role });
-    }
-  }
-  return out;
+  for (const admin of admins) push(admin);
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function subjectInScope(subject, student) {
+  if (!subject || !student) return false;
+  if (String(subject.gradeLevel) !== String(student.grade)) return false;
+  const studentStream = normal(student.stream);
+  const subjectStream = normal(subject.stream);
+  // A student with a recorded stream can rate general subjects and subjects in
+  // their own stream, never another stream's subject. Students with no stream
+  // recorded keep the original grade-wide behaviour.
+  if (studentStream) return !subjectStream || subjectStream === studentStream;
+  return true;
+}
+
+function examInScope(exam, student) {
+  if (!exam || !student) return false;
+  return String(exam.gradeLevel) === String(student.grade);
+}
+
+async function studentFor(req) {
+  if (req.student) return req.student;
+  return await Student.findOne({ schoolId: req.session.school_id, studentId: req.session.student_id });
 }
 
 async function assertTarget(req, targetType, targetId) {
-  const { school_id, student_id } = req.session;
+  const { school_id } = req.session;
+  const student = await studentFor(req);
   switch (targetType) {
     case 'teacher': {
-      const a = await Admin.findOne({ _id: targetId, schoolId: school_id });
-      if (!a) return { error: 'Teacher not found.' };
+      if (!isObjectId(targetId)) return { error: 'Teacher not found.' };
+      const a = await Admin.findOne({ _id: targetId, schoolId: school_id }).select('role isActive').lean();
+      const assignment = a
+        ? await TeacherAssignment.exists({ schoolId: school_id, adminId: targetId })
+        : null;
+      if (!isTeachingStaff(a, Boolean(assignment))) {
+        return { error: 'Teacher not found.' };
+      }
       return {};
     }
     case 'subject': {
-      const s = await Subject.findOne({ _id: targetId, schoolId: school_id });
+      if (!isObjectId(targetId)) return { error: 'Subject not found.' };
+      const s = await Subject.findOne({ _id: targetId, schoolId: school_id }).lean();
       if (!s) return { error: 'Subject not found.' };
+      if (!subjectInScope(s, student)) {
+        return { error: 'You may only rate subjects available to your class.' };
+      }
       return {};
     }
     case 'exam': {
-      const e = await Exam.findOne({ _id: targetId, schoolId: school_id });
+      if (!isObjectId(targetId)) return { error: 'Exam not found.' };
+      const e = await Exam.findOne({ _id: targetId, schoolId: school_id }).lean();
       if (!e) return { error: 'Exam not found.' };
-      const student = await Student.findOne({ schoolId: school_id, studentId: student_id });
-      if (student && String(e.gradeLevel) !== String(student.grade)) {
+      if (!examInScope(e, student)) {
         return { error: 'You may only rate exams for your own grade.' };
       }
       return {};
     }
     case 'learningResource': {
-      const r = await LearningResource.findOne({ _id: targetId, schoolId: school_id });
+      if (!isObjectId(targetId)) return { error: 'Resource not found.' };
+      const r = await LearningResource.findOne({ _id: targetId, schoolId: school_id }).lean();
       if (!r) return { error: 'Resource not found.' };
       return {};
     }
@@ -130,22 +222,37 @@ async function assertTarget(req, targetType, targetId) {
 
 // Check if the student's grade is excluded from rating the given target type.
 async function targetBlocked(req, targetType) {
-  const { school_id, student_id } = req.session;
+  const { school_id } = req.session;
   if (req.session.admin_id) return false;
-  const restriction = await RatingRestriction.findOne({ schoolId: school_id, targetType });
+  const restriction = await RatingRestriction.findOne({ schoolId: school_id, targetType }).lean();
   if (!restriction || !restriction.excludedGrades || !restriction.excludedGrades.length) return false;
-  const student = await Student.findOne({ schoolId: school_id, studentId: student_id });
+  const student = await studentFor(req);
   if (!student) return false;
   return restriction.excludedGrades.map(String).includes(String(student.grade));
 }
 
-// Convenience: get a human-readable block reason for the target type.
 function blockMessage(targetType) {
-  const label = { teacher: 'teachers', subject: 'subjects', exam: 'exams', service: 'services', learningResource: 'learning resources' }[targetType] || targetType;
-  return `Your class is not allowed to rate ${label}.`;
+  return `Your class is not allowed to rate ${TYPE_LABEL[targetType] || targetType}s.`;
 }
 
-// ---------- criteria (admin CRUD + public read) ----------
+async function myRatingsByTarget(schoolId, targetType, voterId, ids) {
+  if (!ids.length) return new Map();
+  const rows = await Rating.find({
+    schoolId, targetType, voterId, targetId: { $in: ids }
+  }).lean();
+  return new Map(rows.map(r => [String(r.targetId), r]));
+}
+
+function ownFields(rating) {
+  return {
+    myCriteria: rating ? toCrit(rating) : [],
+    review: rating ? rating.review : '',
+    submittedAt: rating ? rating.createdAt : null,
+    rated: Boolean(rating)
+  };
+}
+
+// ---------- criteria (admin CRUD + authenticated read) ----------
 
 router.get('/criteria', (req, res, next) => {
   // works for both student and admin tokens
@@ -162,7 +269,7 @@ router.get('/criteria', (req, res, next) => {
     let list = await getCriteria(school_id);
     if (targetType) list = list.filter(c => c.targetType === targetType);
     res.json({ criteria: list });
-  } catch  {
+  } catch {
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -171,7 +278,7 @@ router.post('/criteria', requireAdmin, async (req, res) => {
   const { targetType, name, active, order } = req.body;
   const { school_id } = req.session;
   try {
-    if (!['teacher', 'subject', 'exam', 'learningResource', 'service'].includes(targetType)) {
+    if (!TARGET_TYPES.includes(targetType)) {
       return res.status(400).json({ error: 'Invalid target type.' });
     }
     if (!name || !name.trim()) return res.status(400).json({ error: 'Criterion name required.' });
@@ -180,7 +287,7 @@ router.post('/criteria', requireAdmin, async (req, res) => {
       active: active !== false, order: Number(order) || 0
     });
     res.json({ criterion: c });
-  } catch  {
+  } catch {
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -190,6 +297,7 @@ router.put('/criteria/:id', requireAdmin, async (req, res) => {
   const { name, active, order } = req.body;
   const { school_id } = req.session;
   try {
+    if (!isObjectId(id)) return res.status(404).json({ error: 'Not found' });
     const c = await RatingCriteria.findOne({ _id: id, schoolId: school_id });
     if (!c) return res.status(404).json({ error: 'Not found' });
     if (typeof name === 'string' && name.trim()) c.name = name.trim();
@@ -197,7 +305,7 @@ router.put('/criteria/:id', requireAdmin, async (req, res) => {
     if (typeof order === 'number') c.order = order;
     await c.save();
     res.json({ criterion: c });
-  } catch  {
+  } catch {
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -206,36 +314,33 @@ router.delete('/criteria/:id', requireAdmin, async (req, res) => {
   const { id } = req.params;
   const { school_id } = req.session;
   try {
+    if (!isObjectId(id)) return res.json({ ok: true });
     await RatingCriteria.deleteOne({ _id: id, schoolId: school_id });
     res.json({ ok: true });
-  } catch  {
+  } catch {
     res.status(500).json({ error: 'Server error' });
   }
 });
 
 // ---------- class restrictions (admin) ----------
 
-// GET /api/ratings/restrictions — returns { restrictions: { [targetType]: [grades] } }
 router.get('/restrictions', requireAdmin, async (req, res) => {
   const { school_id } = req.session;
   try {
-    const all = await RatingRestriction.find({ schoolId: school_id });
+    const all = await RatingRestriction.find({ schoolId: school_id }).lean();
     const out = {};
     all.forEach(r => { out[r.targetType] = r.excludedGrades || []; });
     res.json({ restrictions: out });
-  } catch  {
+  } catch {
     res.status(500).json({ error: 'Server error' });
   }
 });
 
-// POST /api/ratings/restrictions — set excluded grades for a target type.
-// body: { targetType, excludedGrades }
 router.post('/restrictions', requireAdmin, async (req, res) => {
   const { targetType, excludedGrades } = req.body;
   const { school_id } = req.session;
   try {
-    const allowed = ['teacher', 'subject', 'exam', 'learningResource', 'service'];
-    if (!targetType || !allowed.includes(targetType)) {
+    if (!TARGET_TYPES.includes(targetType)) {
       return res.status(400).json({ error: 'Invalid target type.' });
     }
     const grades = Array.isArray(excludedGrades) ? excludedGrades.map(Number).filter(n => !isNaN(n)) : [];
@@ -245,19 +350,21 @@ router.post('/restrictions', requireAdmin, async (req, res) => {
       { upsert: true }
     );
     res.json({ ok: true, targetType, excludedGrades: [...new Set(grades)] });
-  } catch  {
+  } catch {
     res.status(500).json({ error: 'Server error' });
   }
 });
 
 // ---------- voting ----------
 
-// POST /api/ratings — anonymous per-criterion vote + optional review. Upsert per voter+target.
+// POST /api/ratings — anonymous per-criterion vote + optional review. Upsert per
+// voter+target, so submitting again edits the member's own rating rather than
+// creating a second one.
 router.post('/', requireStudent, async (req, res) => {
   const { targetType, targetId, criteria, review } = req.body;
   const { school_id, student_id } = req.session;
   try {
-    if (!['learningResource', 'teacher', 'subject', 'exam', 'service'].includes(targetType)) {
+    if (!TARGET_TYPES.includes(targetType)) {
       return res.status(400).json({ error: 'Invalid target type.' });
     }
     if (!targetId) return res.status(400).json({ error: 'Target required.' });
@@ -268,34 +375,65 @@ router.post('/', requireStudent, async (req, res) => {
       return res.status(403).json({ error: blockMessage(targetType) });
     }
 
-    // validate criteria: must be a subset of the active criteria for that type
-    const active = (await getCriteria(school_id)).filter(c => c.targetType === targetType && c.active);
-    const clean = (Array.isArray(criteria) ? criteria : []) || [];
-    const cleaned = [];
+    // Validate criteria against the active names for this target type. A submitted
+    // name is never trusted on its own; duplicates are collapsed to one score.
+    const active = (await getCriteria(school_id))
+      .filter(c => c.targetType === targetType && c.active)
+      .map(c => c.name);
+    const clean = Array.isArray(criteria) ? criteria : [];
+    const scores = new Map();
     for (const c of clean) {
-      const name = (c.name || '').toString().trim();
-      const s = Math.round(Number(c.score));
-      if (!name || !active.some(a => a.name === name)) continue;
-      if (s >= 1 && s <= 5) cleaned.push({ name, score: s });
+      if (!c || typeof c !== 'object') continue;
+      const name = String(c.name || '').trim();
+      const score = Number(c.score);
+      if (!name || !active.includes(name)) continue;
+      if (Number.isInteger(score) && score >= 1 && score <= 5 && !scores.has(name)) {
+        scores.set(name, score);
+      }
     }
+    const cleaned = [...scores.entries()].map(([name, score]) => ({ name, score }));
     if (!cleaned.length) return res.status(400).json({ error: 'At least one criterion must be rated.' });
-    if (review && String(review).length > 1000) return res.status(400).json({ error: 'Review too long.' });
 
-    await Rating.updateOne(
-      { schoolId: school_id, targetType, targetId, voterId: student_id },
-      { $set: { voterType: 'student', criteria: cleaned, review: (review || '').trim() } },
-      { upsert: true }
-    );
+    if (review !== undefined && review !== null && typeof review !== 'string') {
+      return res.status(400).json({ error: 'Review must be text.' });
+    }
+    const reviewText = typeof review === 'string' ? review.trim() : '';
+    if (reviewText.length > 1000) return res.status(400).json({ error: 'Review too long.' });
 
-    const myRating = await Rating.findOne({ schoolId: school_id, targetType, targetId, voterId: student_id });
+    const filter = { schoolId: school_id, targetType, targetId, voterId: student_id };
+    const update = {
+      $set: {
+        voterType: 'student',
+        criteria: cleaned,
+        review: reviewText
+      }
+    };
+    // The unique index is the real duplicate guard. If two clicks race past the
+    // upsert, the loser retries as an update instead of surfacing a 500.
+    try {
+      await Rating.updateOne(filter, update, { upsert: true });
+    } catch (err) {
+      if (err && err.code === 11000) {
+        await Rating.updateOne(filter, update);
+      } else {
+        throw err;
+      }
+    }
+
+    const myRating = await Rating.findOne(filter).lean();
     const summary = await aggregate(school_id, targetType, targetId);
-    const visible = (await canSeeAggregate(req, targetType, targetId)) ? summary : { restricted: true };
+    const visible = (await canSeeAggregate(req, targetType)) ? summary : { restricted: true };
     try {
       const { notifyAdmins } = require('../ws');
       notifyAdmins(school_id, { type: 'rating_update', targetType, targetId, schoolId: school_id, summary });
-    } catch  { /* non-fatal */ }
-    res.json({ ok: true, myScore: myRating ? toCrit(myRating) : [], review: myRating ? myRating.review : '', summary: visible });
-  } catch  {
+    } catch { /* non-fatal */ }
+
+    res.json({
+      ok: true,
+      ...ownFields(myRating),
+      summary: visible
+    });
+  } catch {
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -305,30 +443,47 @@ router.get('/summary', requireStudent, async (req, res) => {
   const { targetType, targetId } = req.query;
   const { school_id } = req.session;
   try {
-    const myRating = await Rating.findOne({ schoolId: school_id, targetType, targetId, voterId: req.session.student_id || req.session.admin_id || '' });
-    const summary = await aggregate(school_id, targetType, targetId);
-    const visible = (await canSeeAggregate(req, targetType, targetId)) ? summary : { restricted: true, myCriteria: toCrit(myRating || {}) };
-    res.json({ ...visible, myCriteria: toCrit(myRating || {}), review: myRating ? myRating.review : '' });
-  } catch  {
+    if (!TARGET_TYPES.includes(targetType) || !targetId) {
+      return res.status(400).json({ error: 'Valid target type and target are required.' });
+    }
+    const t = await assertTarget(req, targetType, targetId);
+    if (t.error) return res.status(400).json({ error: t.error });
+    const myRating = await Rating.findOne({
+      schoolId: school_id, targetType, targetId, voterId: req.session.student_id
+    }).lean();
+    const visible = (await canSeeAggregate(req, targetType))
+      ? await aggregate(school_id, targetType, targetId)
+      : { restricted: true };
+    res.json({ ...visible, ...ownFields(myRating) });
+  } catch {
     res.status(500).json({ error: 'Server error' });
   }
 });
 
 // ---------- targets for students ----------
 
-// Teachers to rate: no aggregate for students (privacy). Blocked classes flagged.
+// Teachers to rate. No aggregate is returned: teacher averages stay private to
+// students. A class restriction is surfaced as a blocked flag.
 router.get('/teacher-targets', requireStudent, async (req, res) => {
   const { school_id, student_id } = req.session;
   try {
     const blocked = await targetBlocked(req, 'teacher');
-    const criteria = (await getCriteria(school_id)).filter(c => c.targetType === 'teacher' && c.active);
+    const criteria = (await getCriteria(school_id))
+      .filter(c => c.targetType === 'teacher' && c.active)
+      .map(c => c.name);
     const teachers = await teacherList(school_id);
-    const out = await Promise.all(teachers.map(async (t) => {
-      const my = await Rating.findOne({ schoolId: school_id, targetType: 'teacher', targetId: t.targetId, voterId: student_id });
-      return { ...t, criteria: criteria.map(c => c.name), myCriteria: toCrit(my || {}), review: my ? my.review : '', blocked };
+    const mine = await myRatingsByTarget(
+      school_id, 'teacher', student_id, teachers.map(t => t.targetId)
+    );
+    const out = teachers.map(t => ({
+      ...t,
+      targetType: 'teacher',
+      criteria,
+      blocked,
+      ...ownFields(mine.get(t.targetId))
     }));
     res.json({ teachers: out });
-  } catch  {
+  } catch {
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -337,24 +492,39 @@ router.get('/subject-targets', requireStudent, async (req, res) => {
   const { school_id, student_id } = req.session;
   try {
     const blocked = await targetBlocked(req, 'subject');
-    const student = await Student.findOne({ schoolId: school_id, studentId: student_id });
+    const student = await studentFor(req);
     const grade = student ? student.grade : null;
-    const criteria = (await getCriteria(school_id)).filter(c => c.targetType === 'subject' && c.active);
-    let subjects = await Subject.find({ schoolId: school_id });
-    if (grade) {
-      const inGrade = subjects.filter(s => String(s.gradeLevel) === String(grade));
-      if (inGrade.length) subjects = inGrade;
-    }
+    const criteria = (await getCriteria(school_id))
+      .filter(c => c.targetType === 'subject' && c.active)
+      .map(c => c.name);
+    const all = await Subject.find({ schoolId: school_id }).sort({ name: 1 }).lean();
+    // No grade match means no eligible subjects. Never fall back to the whole
+    // school: that would let a student rate another class's curriculum.
+    const subjects = grade === null
+      ? []
+      : all.filter(s => subjectInScope(s, student));
+    const mine = await myRatingsByTarget(
+      school_id, 'subject', student_id, subjects.map(s => String(s._id))
+    );
     const out = await Promise.all(subjects.map(async (sub) => {
-      const s = await aggregate(school_id, 'subject', String(sub._id));
-      const my = await Rating.findOne({ schoolId: school_id, targetType: 'subject', targetId: String(sub._id), voterId: student_id });
-      // `...s` carries its own `criteria` key holding the per-criterion averages
-      // (empty until the target has been rated), so the names must be applied
-      // after the spread or the client receives [] and has nothing to rate.
-      return { ...s, targetId: String(sub._id), name: sub.name, gradeLevel: sub.gradeLevel, isEes: sub.isEes, criteria: criteria.map(c => c.name), criteriaStats: s.criteria, myCriteria: toCrit(my || {}), review: my ? my.review : '', blocked };
+      const targetId = String(sub._id);
+      const s = await aggregate(school_id, 'subject', targetId);
+      return {
+        ...s,
+        targetId,
+        targetType: 'subject',
+        name: sub.name,
+        gradeLevel: sub.gradeLevel,
+        stream: sub.stream || '',
+        isEes: sub.isEes,
+        criteria,
+        criteriaStats: s.criteria,
+        blocked,
+        ...ownFields(mine.get(targetId))
+      };
     }));
     res.json({ subjects: out });
-  } catch  {
+  } catch {
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -363,23 +533,44 @@ router.get('/exam-targets', requireStudent, async (req, res) => {
   const { school_id, student_id } = req.session;
   try {
     const blocked = await targetBlocked(req, 'exam');
-    const student = await Student.findOne({ schoolId: school_id, studentId: student_id });
+    const student = await studentFor(req);
     const grade = student ? student.grade : null;
-    const criteria = (await getCriteria(school_id)).filter(c => c.targetType === 'exam' && c.active);
-    let exams = await Exam.find({ schoolId: school_id }).sort({ createdAt: -1 });
-    if (grade) {
-      const inGrade = exams.filter(e => String(e.gradeLevel) === String(grade));
-      if (inGrade.length) exams = inGrade;
-    }
+    const criteria = (await getCriteria(school_id))
+      .filter(c => c.targetType === 'exam' && c.active)
+      .map(c => c.name);
+    const all = await Exam.find({ schoolId: school_id }).sort({ createdAt: -1 }).lean();
+    // Grade-scoped exactly like the subject list; no school-wide fallback.
+    const exams = grade === null ? [] : all.filter(e => examInScope(e, student));
+    const subjectIds = [...new Set(exams.map(e => e.subjectId).filter(Boolean).map(String))];
+    const subjectRows = subjectIds.length
+      ? await Subject.find({ _id: { $in: subjectIds }, schoolId: school_id }).select('name').lean()
+      : [];
+    const subjectMap = new Map(subjectRows.map(s => [String(s._id), s.name]));
+    const mine = await myRatingsByTarget(
+      school_id, 'exam', student_id, exams.map(e => String(e._id))
+    );
     const out = await Promise.all(exams.map(async (ex) => {
-      const t = String(ex._id);
-      const s = await aggregate(school_id, 'exam', t);
-      const my = await Rating.findOne({ schoolId: school_id, targetType: 'exam', targetId: t, voterId: student_id });
-      const subject = ex.subjectId ? (await Subject.findById(ex.subjectId)) : null;
-      return { ...s, targetId: t, name: ex.title, gradeLevel: ex.gradeLevel, subject: subject ? subject.name : '', criteria: criteria.map(c => c.name), criteriaStats: s.criteria, myCriteria: toCrit(my || {}), review: my ? my.review : '', blocked };
+      const targetId = String(ex._id);
+      const s = await aggregate(school_id, 'exam', targetId);
+      return {
+        ...s,
+        targetId,
+        targetType: 'exam',
+        name: ex.title,
+        gradeLevel: ex.gradeLevel,
+        examStatus: ex.status,
+        semester: ex.semester,
+        academicYear: ex.academicYear || '',
+        createdAt: ex.createdAt,
+        subject: ex.subjectId ? (subjectMap.get(String(ex.subjectId)) || '') : '',
+        criteria,
+        criteriaStats: s.criteria,
+        blocked,
+        ...ownFields(mine.get(targetId))
+      };
     }));
     res.json({ exams: out });
-  } catch  {
+  } catch {
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -388,14 +579,119 @@ router.get('/service-targets', requireStudent, async (req, res) => {
   const { school_id, student_id } = req.session;
   try {
     const blocked = await targetBlocked(req, 'service');
-    const criteria = (await getCriteria(school_id)).filter(c => c.targetType === 'service' && c.active);
+    const criteria = (await getCriteria(school_id))
+      .filter(c => c.targetType === 'service' && c.active)
+      .map(c => c.name);
+    const mine = await myRatingsByTarget(
+      school_id, 'service', student_id, SERVICES.map(s => s.id)
+    );
     const out = await Promise.all(SERVICES.map(async (sv) => {
       const s = await aggregate(school_id, 'service', sv.id);
-      const my = await Rating.findOne({ schoolId: school_id, targetType: 'service', targetId: sv.id, voterId: student_id });
-      return { ...s, targetId: sv.id, name: sv.name, criteria: criteria.map(c => c.name), criteriaStats: s.criteria, myCriteria: toCrit(my || {}), review: my ? my.review : '', blocked };
+      return {
+        ...s,
+        targetId: sv.id,
+        targetType: 'service',
+        serviceId: sv.id,
+        name: sv.name,
+        criteria,
+        criteriaStats: s.criteria,
+        blocked,
+        ...ownFields(mine.get(sv.id))
+      };
     }));
     res.json({ services: out });
-  } catch  {
+  } catch {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// The authenticated student's own submissions. This is the only endpoint that
+// reads ratings by voter, and it always filters by the session student id; it
+// never accepts a student identifier from the client.
+router.get('/my-history', requireStudent, async (req, res) => {
+  const { school_id, student_id } = req.session;
+  try {
+    const [rows, blockedTeacher, blockedSubject, blockedExam, blockedService, student] = await Promise.all([
+      Rating.find({
+        schoolId: school_id,
+        voterId: student_id,
+        targetType: { $in: STUDENT_TARGET_TYPES }
+      }).sort({ createdAt: -1 }).lean(),
+      targetBlocked(req, 'teacher'),
+      targetBlocked(req, 'subject'),
+      targetBlocked(req, 'exam'),
+      targetBlocked(req, 'service'),
+      studentFor(req)
+    ]);
+    const blockedByType = {
+      teacher: blockedTeacher,
+      subject: blockedSubject,
+      exam: blockedExam,
+      service: blockedService
+    };
+    const activeByType = {};
+    (await getCriteria(school_id)).filter(c => c.active).forEach(c => {
+      if (!activeByType[c.targetType]) activeByType[c.targetType] = [];
+      activeByType[c.targetType].push(c.name);
+    });
+
+    const teacherIds = rows.filter(r => r.targetType === 'teacher' && isObjectId(r.targetId)).map(r => r.targetId);
+    const subjectIds = rows.filter(r => r.targetType === 'subject' && isObjectId(r.targetId)).map(r => r.targetId);
+    const examIds = rows.filter(r => r.targetType === 'exam' && isObjectId(r.targetId)).map(r => r.targetId);
+    const [teacherRows, subjectRows, examRows, teacherAssignments] = await Promise.all([
+      teacherIds.length ? Admin.find({ _id: { $in: teacherIds }, schoolId: school_id }).select('fullName username role isActive').lean() : [],
+      subjectIds.length ? Subject.find({ _id: { $in: subjectIds }, schoolId: school_id }).lean() : [],
+      examIds.length ? Exam.find({ _id: { $in: examIds }, schoolId: school_id }).select('title gradeLevel subjectId status semester academicYear').lean() : [],
+      teacherIds.length ? TeacherAssignment.find({ schoolId: school_id, adminId: { $in: teacherIds } }).select('adminId').lean() : []
+    ]);
+    const teacherMap = new Map(teacherRows.map(t => [String(t._id), t]));
+    const subjectMap = new Map(subjectRows.map(s => [String(s._id), s]));
+    const examMap = new Map(examRows.map(e => [String(e._id), e]));
+    const assignedTeacherIds = new Set(teacherAssignments.map(a => String(a.adminId)));
+    const serviceMap = new Map(SERVICES.map(s => [s.id, s]));
+
+    const out = rows.map((r) => {
+      let name = '';
+      let subtitle = '';
+      let eligible = false;
+      if (r.targetType === 'teacher') {
+        const t = teacherMap.get(String(r.targetId));
+        name = t ? (t.fullName || t.username) : 'Teacher no longer available';
+        subtitle = t ? roleLabel(t.role) : '';
+        eligible = isTeachingStaff(t, assignedTeacherIds.has(String(r.targetId)));
+      } else if (r.targetType === 'subject') {
+        const s = subjectMap.get(String(r.targetId));
+        name = s ? s.name : 'Subject no longer available';
+        subtitle = s ? `Grade ${s.gradeLevel}${s.stream ? ` • ${s.stream}` : ''}` : '';
+        eligible = Boolean(s && subjectInScope(s, student));
+      } else if (r.targetType === 'exam') {
+        const e = examMap.get(String(r.targetId));
+        name = e ? e.title : 'Exam no longer available';
+        subtitle = e ? `Grade ${e.gradeLevel} • Exam` : '';
+        eligible = Boolean(e && examInScope(e, student));
+      } else if (r.targetType === 'service') {
+        const s = serviceMap.get(String(r.targetId));
+        name = s ? s.name : 'Service no longer available';
+        subtitle = 'School service';
+        eligible = Boolean(s);
+      }
+      const criteriaNames = activeByType[r.targetType] || [];
+      return {
+        targetType: r.targetType,
+        targetId: String(r.targetId),
+        name,
+        subtitle,
+        criteria: toCrit(r),
+        review: r.review || '',
+        submittedAt: r.createdAt,
+        editable: Boolean(eligible && !blockedByType[r.targetType] && criteriaNames.length),
+        closed: Boolean(blockedByType[r.targetType]),
+        unavailable: !eligible
+      };
+    });
+
+    res.json({ ratings: out });
+  } catch {
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -409,18 +705,18 @@ router.get('/admin-teacher-summary', requireAdmin, async (req, res) => {
     const teachers = await teacherList(school_id);
     const out = await Promise.all(teachers.map(async (t) => {
       const s = await aggregate(school_id, 'teacher', t.targetId);
-      const revs = await reviews('teacher', t.targetId);
+      const revs = await reviews(school_id, 'teacher', t.targetId);
       return { ...t, ...s, reviews: revs };
     }));
     res.json({ teachers: out });
-  } catch  {
+  } catch {
     res.status(500).json({ error: 'Server error' });
   }
 });
 
-// Full summary of ALL rated things for the school (admin). Includes teachers,
+// Full summary of all rated things for the school (admin). Includes teachers,
 // subjects, exams, services and learning resources with per-criterion averages,
-// overall score and recent reviews.
+// overall score and recent anonymous reviews.
 router.get('/admin-summary', requireAdmin, async (req, res) => {
   const { school_id } = req.session;
   try {
@@ -429,73 +725,77 @@ router.get('/admin-summary', requireAdmin, async (req, res) => {
         const list = await teacherList(school_id);
         return Promise.all(list.map(async (t) => {
           const s = await aggregate(school_id, 'teacher', t.targetId);
-          const revs = await reviews('teacher', t.targetId);
+          const revs = await reviews(school_id, 'teacher', t.targetId);
           return { targetType: 'teacher', targetId: t.targetId, name: t.name, role: t.role, ...s, reviews: revs };
         }));
       })(),
       (async () => {
-        const subs = await Subject.find({ schoolId: school_id });
+        const subs = await Subject.find({ schoolId: school_id }).lean();
         return Promise.all(subs.map(async (sub) => {
           const t = String(sub._id);
           const s = await aggregate(school_id, 'subject', t);
-          const revs = await reviews('subject', t);
+          const revs = await reviews(school_id, 'subject', t);
           return { targetType: 'subject', targetId: t, name: sub.name, gradeLevel: sub.gradeLevel, ...s, reviews: revs };
         }));
       })(),
       (async () => {
-        const exs = await Exam.find({ schoolId: school_id });
+        const exs = await Exam.find({ schoolId: school_id }).lean();
         return Promise.all(exs.map(async (ex) => {
           const t = String(ex._id);
           const s = await aggregate(school_id, 'exam', t);
-          const revs = await reviews('exam', t);
-          const subject = ex.subjectId ? (await Subject.findById(ex.subjectId)) : null;
+          const revs = await reviews(school_id, 'exam', t);
+          const subject = ex.subjectId
+            ? await Subject.findOne({ _id: ex.subjectId, schoolId: school_id }).select('name').lean()
+            : null;
           return { targetType: 'exam', targetId: t, name: ex.title, gradeLevel: ex.gradeLevel, subject: subject ? subject.name : '', ...s, reviews: revs };
         }));
       })(),
       (async () => Promise.all(SERVICES.map(async (sv) => {
         const s = await aggregate(school_id, 'service', sv.id);
-        const revs = await reviews('service', sv.id);
+        const revs = await reviews(school_id, 'service', sv.id);
         return { targetType: 'service', targetId: sv.id, name: sv.name, ...s, reviews: revs };
       })))(),
       (async () => {
-        const res2 = await LearningResource.find({ schoolId: school_id });
-        return Promise.all(res2.map(async (r) => {
+        const list = await LearningResource.find({ schoolId: school_id }).lean();
+        return Promise.all(list.map(async (r) => {
           const t = String(r._id);
           const s = await aggregate(school_id, 'learningResource', t);
-          const revs = await reviews('learningResource', t);
+          const revs = await reviews(school_id, 'learningResource', t);
           return { targetType: 'learningResource', targetId: t, name: r.title || 'Resource', ...s, reviews: revs };
         }));
       })()
     ]);
     res.json({ teachers, subjects, exams, services, resources });
-  } catch  {
+  } catch {
     res.status(500).json({ error: 'Server error' });
   }
 });
 
 // Own aggregate + reviews, for the rated teacher (or admin). Teachers can see
-// their OWN teacher rating and their OWN exams' ratings here.
+// their OWN teacher rating and their OWN exams' ratings here. Reviews are
+// anonymous: no voter id or student identity is included.
 router.get('/my-summary', requireAdmin, async (req, res) => {
   const { school_id, admin_id, role } = req.session;
   try {
-    const t = await Admin.findById(admin_id);
+    const t = await Admin.findOne({ _id: admin_id, schoolId: school_id }).lean();
 
-    // own teacher rating
-    const teacher = (() => {
-      const s = aggregate(school_id, 'teacher', String(admin_id)).then(async (agg) => ({
-        ...agg, reviews: await reviews('teacher', String(admin_id))
-      }));
-      return s;
+    const teacher = (async () => {
+      const agg = await aggregate(school_id, 'teacher', String(admin_id));
+      return {
+        ...agg,
+        reviews: await reviews(school_id, 'teacher', String(admin_id))
+      };
     })();
 
-    // exams this teacher created
-    const exams = await Exam.find({ schoolId: school_id, createdBy: admin_id });
+    const exams = await Exam.find({ schoolId: school_id, createdBy: admin_id }).lean();
     const examSummaries = await Promise.all(exams.map(async (ex) => {
-      const t2 = String(ex._id);
-      const s = await aggregate(school_id, 'exam', t2);
-      const revs = await reviews('exam', t2);
-      const subject = ex.subjectId ? (await Subject.findById(ex.subjectId)) : null;
-      return { targetId: t2, name: ex.title, gradeLevel: ex.gradeLevel, subject: subject ? subject.name : '', ...s, reviews: revs };
+      const targetId = String(ex._id);
+      const s = await aggregate(school_id, 'exam', targetId);
+      const revs = await reviews(school_id, 'exam', targetId);
+      const subject = ex.subjectId
+        ? await Subject.findOne({ _id: ex.subjectId, schoolId: school_id }).select('name').lean()
+        : null;
+      return { targetId, name: ex.title, gradeLevel: ex.gradeLevel, subject: subject ? subject.name : '', ...s, reviews: revs };
     }));
 
     const teacherRes = await teacher;
@@ -505,7 +805,7 @@ router.get('/my-summary', requireAdmin, async (req, res) => {
       exams: examSummaries,
       role
     });
-  } catch  {
+  } catch {
     res.status(500).json({ error: 'Server error' });
   }
 });

@@ -24,7 +24,12 @@ const COLLECTION = 'migrations';
 // that has shipped, because an existing database records ids, not positions.
 const migrations = [
   require('./001-mark-provenance'),
-  require('./002-class-structure')
+  require('./002-class-structure'),
+  require('./004-school-registry'),
+  require('./005-transfer-register'),
+  require('./006-absence-workflow-types'),
+  require('./007-report-card-revisions'),
+  require('./008-school-event-management')
 ];
 
 function isMigration(m) {

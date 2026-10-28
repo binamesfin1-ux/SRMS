@@ -146,6 +146,64 @@ test('practice quiz asks for more than requested and never returns more than req
   }
 });
 
+test('practice quiz supports true/false and mixed question styles', async () => {
+  let seenPrompt = '';
+  const mixed = loadAiWithStubbedAxios({ post: async (_url, body) => {
+    seenPrompt = body.prompt;
+    return { data: { response: JSON.stringify([
+      { type: 'mcq', question: 'Which is a prime?', options: ['4', '6', '7', '9'], correct_index: 2 },
+      { type: 'true_false', question: 'Water boils at 100 C at sea level.', options: ['True', 'False'], correct_index: 0 },
+      { type: 'true_false', question: 'The sun orbits the earth.', options: ['True', 'False'], correct_answer: 'False' }
+    ]) } };
+  } });
+  try {
+    const questions = await mixed.ai.generatePracticeQuiz({
+      subject: 'Science', topic: 'Basic facts', count: 3, questionTypes: ['mixed'],
+      instructions: 'Use everyday examples.'
+    });
+    assert.equal(questions.length, 3);
+    assert.equal(questions[0].kind, 'mcq');
+    assert.equal(questions[1].kind, 'true_false');
+    assert.deepEqual(questions[1].options, ['True', 'False']);
+    assert.equal(questions[2].correctIndex, 1, 'a word answer resolves inside the true/false pair');
+    assert.match(seenPrompt, /alternating multiple-choice and true-or-false/i);
+    assert.match(seenPrompt, /Use everyday examples\./);
+  } finally {
+    mixed.restore();
+  }
+});
+
+test('a true/false-only request drops multiple-choice rows', async () => {
+  const onlyTf = loadAiWithStubbedAxios(stubbedAxios(JSON.stringify([
+    { question: 'MCQ row', options: ['a', 'b', 'c', 'd'], correct_index: 0 },
+    { type: 'true_false', question: 'Sky is blue.', options: ['True', 'False'], correct_index: 0 }
+  ])));
+  try {
+    const questions = await onlyTf.ai.generatePracticeQuiz({
+      subject: 'Science', topic: 'Sky', count: 3, questionTypes: ['true_false']
+    });
+    assert.equal(questions.length, 1);
+    assert.equal(questions[0].kind, 'true_false');
+  } finally {
+    onlyTf.restore();
+  }
+});
+
+test('randomized options keep the correct answer attached to its text', async () => {
+  const shuffled = loadAiWithStubbedAxios(stubbedAxios(JSON.stringify([
+    { question: 'Pick the right one', options: ['wrong', 'right', 'also wrong', 'nope'], correct_index: 1 }
+  ])));
+  try {
+    const questions = await shuffled.ai.generatePracticeQuiz({
+      subject: 'Math', topic: 'T', count: 3, randomizeOptions: true
+    });
+    assert.equal(questions.length, 1);
+    assert.equal(questions[0].options[questions[0].correctIndex], 'right');
+  } finally {
+    shuffled.restore();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
@@ -373,10 +431,76 @@ async function generatePracticeQuizFixture(stubbed, difficulty) {
   return generatePracticeQuiz({ subject: 'Math', topic: 'T', difficulty, count: 3 });
 }
 
+test('autosaved answers resume on the next open and never reveal the answer key', async () => {
+  const quiz = await makeQuiz();
+  const [first] = quiz.questions;
+  const save = await request('PATCH', `/api/quiz/${quiz._id}/draft`, {
+    cookie: student.cookie,
+    body: {
+      answers: [{ questionId: String(first._id), selectedIndex: 2 }],
+      markedQuestionIds: [String(first._id)]
+    }
+  });
+  assert.equal(save.status, 200, JSON.stringify(save.data));
+  assert.ok(save.data.startedAt, 'the first save starts the attempt clock');
+  assert.equal(save.data.answeredCount, 1);
+
+  const opened = await request('GET', `/api/quiz/${quiz._id}`, { cookie: student.cookie });
+  assert.equal(opened.status, 200);
+  assert.equal(opened.data.quiz.draftAnswers[0].selectedIndex, 2);
+  assert.deepEqual(opened.data.quiz.markedQuestionIds, [String(first._id)]);
+  assert.equal(opened.data.quiz.questions[0].correctIndex, undefined, 'a draft does not unlock answers');
+  assert.equal(opened.data.quiz.questions[0].explanation, undefined);
+
+  // An out-of-range index is ignored instead of being stored as a fake answer.
+  const bad = await request('PATCH', `/api/quiz/${quiz._id}/draft`, {
+    cookie: student.cookie,
+    body: { answers: [{ questionId: String(first._id), selectedIndex: 99 }] }
+  });
+  assert.equal(bad.status, 200);
+  assert.equal(bad.data.answeredCount, 0);
+});
+
+test('a timed quiz is finalized from the last autosave once the deadline passes', async () => {
+  const quiz = await makeQuiz({
+    timeLimitSeconds: 60,
+    startedAt: new Date(Date.now() - 120000),
+    draftAnswers: [{ questionId: 'placeholder', selectedIndex: 0 }]
+  });
+  const [first] = quiz.questions;
+  await PracticeQuiz.updateOne(
+    { _id: quiz._id },
+    { draftAnswers: [{ questionId: String(first._id), selectedIndex: 1 }] }
+  );
+
+  const res = await request('GET', `/api/quiz/${quiz._id}`, { cookie: student.cookie });
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.equal(res.data.quiz.status, 'completed');
+  assert.equal(res.data.quiz.score, 1);
+  assert.equal(res.data.quiz.percentage, 50);
+  assert.equal(res.data.quiz.answers[1].selectedIndex, null, 'unanswered questions are recorded as wrong');
+  assert.ok(res.data.quiz.timeSpentSeconds >= 60);
+  assert.equal(res.data.quiz.draftAnswers.length, 0, 'the draft is cleared on submission');
+});
+
+test('student-facing AI status never exposes server configuration', async () => {
+  const quizStatus = await request('GET', '/api/quiz/status', { cookie: student.cookie });
+  assert.equal(quizStatus.status, 200);
+  assert.equal(typeof quizStatus.data.online, 'boolean');
+  assert.equal(typeof quizStatus.data.hasModel, 'boolean');
+  assert.doesNotMatch(quizStatus.data.message, /OPENAI_|OLLAMA_|ollama login|API key|pull the model/i);
+
+  const publicStatus = await request('GET', '/api/ai/status', { cookie: student.cookie });
+  assert.equal(publicStatus.status, 200);
+  assert.equal(typeof publicStatus.data.hasModel, 'boolean');
+  assert.doesNotMatch(publicStatus.data.message, /OPENAI_|OLLAMA_|ollama login|API key|pull the model/i);
+});
+
 test('quiz routes require a student session', async () => {
   const quiz = await makeQuiz();
   assert.equal((await request('GET', '/api/quiz')).status, 401);
   assert.equal((await request('GET', `/api/quiz/${quiz._id}`)).status, 401);
+  assert.equal((await request('PATCH', `/api/quiz/${quiz._id}/draft`, { body: {} })).status, 401);
   assert.equal((await request('POST', '/api/quiz/generate', { body: {} })).status, 401);
   assert.equal((await request('POST', `/api/quiz/${quiz._id}/submit`, { body: {} })).status, 401);
   assert.equal((await request('DELETE', `/api/quiz/${quiz._id}`)).status, 401);

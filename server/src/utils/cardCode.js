@@ -24,12 +24,19 @@ const TOKEN_VERSION = 'v1';
 const SIG_BYTES = 8;
 const SEP = '.';
 
+// A site-wide secret. The school id is mixed in regardless, so sharing a secret
+// never risks two schools cross-verifying each other's codes. Outside
+// production a fixed local value keeps dev/test working; in production it is
+// mandatory, because a known default would let anyone forge a card for any
+// student. Mirrors the JWT_SECRET check in middleware/auth.js.
+const CARD_SIGNING_SECRET = process.env.CARD_SIGNING_SECRET
+  || (process.env.NODE_ENV === 'production' ? '' : 'eduos-local-id-card-signer');
+if (!CARD_SIGNING_SECRET) {
+  throw new Error('CARD_SIGNING_SECRET must be set (server/.env) when NODE_ENV=production.');
+}
+
 function keyFor(schoolId) {
-  // A site-wide secret defaults harmlessly for local/test deployments; the
-  // school id is mixed in regardless, so sharing a secret never risks two
-  // schools cross-verifying each other's codes.
-  const base = process.env.CARD_SIGNING_SECRET || 'eduos-local-id-card-signer';
-  return Buffer.from(`${base}::${String(schoolId)}`, 'utf8');
+  return Buffer.from(`${CARD_SIGNING_SECRET}::${String(schoolId)}`, 'utf8');
 }
 
 function b64(v) {
@@ -83,8 +90,13 @@ function verifyCardCode(code, schoolId) {
   if (parts.length !== 3) return { ok: false };
   const payload = parts.join(SEP);
   const expected = sign(payload, schoolId);
-  const a = Buffer.from(dot[dot.length - 1] || '', 'base64url');
-  const b = Buffer.from(expected, 'base64url');
+  const given = dot[dot.length - 1] || '';
+  // Compare the encoded signature itself, not its decoded bytes. An 8-byte
+  // signature is 11 base64url characters, so the last character only carries
+  // four significant bits -- decoding first would accept a code whose final
+  // character was swapped for any of its three siblings.
+  const a = Buffer.from(given, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return { ok: false };
   return { ok: true, schoolId: un64(parts[0]), studentId: un64(parts[1]), seq: un64(parts[2]) };
 }

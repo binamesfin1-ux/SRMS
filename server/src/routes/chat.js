@@ -96,6 +96,14 @@ const requireChatAllowed = (req, res, next) => {
   next();
 };
 
+// RoomParticipant and Message carry no schoolId of their own: the Room is the
+// tenant boundary. Every roomId taken from the client must be resolved through
+// Room first, or a crafted id would reach another school's conversation.
+async function roomInSchool(roomId, schoolId) {
+  if (!roomId || !mongoose.Types.ObjectId.isValid(roomId)) return null;
+  return Room.findOne({ _id: roomId, schoolId });
+}
+
 // POST /api/chat/file — secure chat file upload (§15 fix): safe whitelist, 20MB cap,
 // magic-byte MIME verification for images, random server-side filename.
 router.post('/file', requireAnyUser, requireChatAllowed, upload.single('file'), async (req, res) => {
@@ -140,6 +148,16 @@ router.post('/voice', requireAnyUser, requireChatAllowed, voiceUpload.single('au
 
 function isImageExt(ext) {
   return ['.jpg', '.jpeg', '.png', '.gif', '.webp'].includes(ext);
+}
+
+// A reply quote is presentation only, so it is trimmed hard and only the three
+// expected keys survive. Never trust a client to send a whole message object.
+function sanitizeReplyTo(replyTo) {
+  if (!replyTo || typeof replyTo !== 'object') return undefined;
+  const ground = (v, n) => String(v == null ? '' : v).slice(0, n);
+  const msgId = ground(replyTo.msgId, 40);
+  if (!/^[a-f0-9]{24}$/i.test(msgId)) return undefined;
+  return { msgId, senderName: ground(replyTo.senderName, 80), preview: ground(replyTo.preview, 140) };
 }
 
 router.use((err, req, res, _next) => {
@@ -195,7 +213,7 @@ router.get('/rooms', requireAnyUser, requireChatAllowed, async (req, res) => {
     const user = currentUser(req);
     const parts = await RoomParticipant.find({ userType: user.userType, userIdentifier: user.id });
     const roomIds = parts.map(p => p.roomId);
-    const rooms = await Room.find({ _id: { $in: roomIds } });
+    const rooms = await Room.find({ _id: { $in: roomIds }, schoolId: req.session.school_id });
 
     const result = [];
     for (const room of rooms) {
@@ -234,6 +252,8 @@ router.get('/messages', requireAnyUser, requireChatAllowed, async (req, res) => 
   const { roomId } = req.query;
   try {
     const user = currentUser(req);
+    const room = await roomInSchool(roomId, req.session.school_id);
+    if (!room) return res.status(404).json({ error: 'Room not found' });
     const part = await RoomParticipant.findOne({ roomId, userType: user.userType, userIdentifier: user.id });
     if (!part) return res.status(403).json({ error: 'Not a participant' });
     const messages = await Message.find({ roomId }).sort({ createdAt: 1 }).limit(200);
@@ -250,9 +270,14 @@ router.get('/messages', requireAnyUser, requireChatAllowed, async (req, res) => 
   }
 });
 
-router.get('/poll', requireAnyUser, async (req, res) => {
+router.get('/poll', requireAnyUser, requireChatAllowed, async (req, res) => {
   const { roomId, sinceId } = req.query;
   try {
+    const user = currentUser(req);
+    const room = await roomInSchool(roomId, req.session.school_id);
+    if (!room) return res.status(404).json({ error: 'Room not found' });
+    const part = await RoomParticipant.findOne({ roomId, userType: user.userType, userIdentifier: user.id });
+    if (!part) return res.status(403).json({ error: 'Not a participant' });
     const filter = { roomId };
     if (sinceId) filter._id = { $gt: new mongoose.Types.ObjectId(sinceId) };
     const messages = await Message.find(filter).sort({ createdAt: 1 }).limit(50);
@@ -265,9 +290,11 @@ router.get('/poll', requireAnyUser, async (req, res) => {
 });
 
 router.post('/message', requireAnyUser, requireChatAllowed, async (req, res) => {
-  const { roomId, content, mediaUrl, fileName, messageType, durationSeconds } = req.body;
+  const { roomId, content, mediaUrl, fileName, messageType, durationSeconds, replyTo } = req.body;
   try {
     const user = currentUser(req);
+    const room = await roomInSchool(roomId, req.session.school_id);
+    if (!room) return res.status(404).json({ error: 'Room not found' });
     const part = await RoomParticipant.findOne({ roomId, userType: user.userType, userIdentifier: user.id });
     if (!part) return res.status(403).json({ error: 'Not a participant' });
     const type = ['text', 'file', 'image', 'voice'].includes(messageType) ? messageType : (mediaUrl ? 'file' : 'text');
@@ -275,7 +302,8 @@ router.post('/message', requireAnyUser, requireChatAllowed, async (req, res) => 
       roomId, senderType: user.userType, senderIdentifier: user.id,
       content: content || '', mediaUrl: mediaUrl || '', fileName: fileName || '',
       messageType: type,
-      durationSeconds: type === 'voice' ? Math.max(0, Math.min(600, parseInt(durationSeconds || 0, 10) || 0)) : 0
+      durationSeconds: type === 'voice' ? Math.max(0, Math.min(600, parseInt(durationSeconds || 0, 10) || 0)) : 0,
+      replyTo: sanitizeReplyTo(replyTo)
     });
     let isFlagged = false;
     // Only the spoken/text words of a student are moderated; a voice note is
@@ -397,7 +425,7 @@ router.get('/search', requireAnyUser, requireChatAllowed, async (req, res) => {
 
     // Label every involved room once: a direct room is stored as "A & B", so
     // the useful label is the other person's name, not the stored string.
-    const roomDocs = await Room.find({ _id: { $in: roomIds } }).select('name type');
+    const roomDocs = await Room.find({ _id: { $in: roomIds }, schoolId: req.session.school_id }).select('name type');
     const roomLabels = new Map();
     for (const room of roomDocs) {
       if (room.type !== 'direct') {
@@ -512,8 +540,9 @@ router.post('/room/create', requireAnyUser, requireChatAllowed, async (req, res)
 
     // Reuse the existing direct room if there is one.
     const myRooms = await RoomParticipant.find({ userType: user.userType, userIdentifier: user.id }).select('roomId');
+    const schoolRoomIds = await Room.find({ _id: { $in: myRooms.map(r => r.roomId) }, schoolId: req.session.school_id }).distinct('_id');
     const existing = await RoomParticipant.findOne({
-      roomId: { $in: myRooms.map(r => r.roomId) },
+      roomId: { $in: schoolRoomIds },
       userType: target.userType,
       userIdentifier: String(target.id)
     });
@@ -574,6 +603,38 @@ router.post('/room/create', requireAnyUser, requireChatAllowed, async (req, res)
   }
 });
 
+// GET /api/chat/room/:id/info — describes one conversation for the context panel.
+// Works for every account type (the older student-only /group get_info could not
+// serve staff or parents). Authorisation is participation, checked server-side.
+router.get('/room/:id/info', requireAnyUser, requireChatAllowed, async (req, res) => {
+  try {
+    const user = currentUser(req);
+    const room = await roomInSchool(req.params.id, req.session.school_id);
+    if (!room) return res.status(404).json({ error: 'Room not found' });
+    const me = await RoomParticipant.findOne({ roomId: room._id, userType: user.userType, userIdentifier: user.id });
+    if (!me) return res.status(403).json({ error: 'Not a participant' });
+    const parts = await RoomParticipant.find({ roomId: room._id });
+    const members = [];
+    for (const p of parts) {
+      const described = await describeParticipant(p);
+      if (described) members.push({ ...described, role: p.role });
+    }
+    members.sort((a, b) => (['owner', 'admin'].includes(b.role) - ['owner', 'admin'].includes(a.role)) || String(a.name).localeCompare(String(b.name)));
+    res.json({
+      room: {
+        _id: room._id, type: room.type, name: room.name, description: room.description,
+        avatar: room.avatar, isPublic: room.isPublic, createdAt: room.createdAt
+      },
+      myRole: me.role,
+      memberCount: parts.length,
+      members
+    });
+  } catch (err) {
+    console.error('[chat.js] room info', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // ---------- Actions: edit/delete/clear ----------
 router.post('/actions', requireAnyUser, async (req, res) => {
   const { action, msgId, roomId, content } = req.body;
@@ -584,6 +645,9 @@ router.post('/actions', requireAnyUser, async (req, res) => {
       if (!msg) return res.status(404).json({ error: 'Not found' });
       if (msg.senderType !== user.userType || msg.senderIdentifier !== user.id) {
         return res.status(403).json({ error: 'Forbidden' });
+      }
+      if (!(await roomInSchool(msg.roomId, req.session.school_id))) {
+        return res.status(404).json({ error: 'Not found' });
       }
       msg.content = content;
       msg.isEdited = true;
@@ -598,6 +662,9 @@ router.post('/actions', requireAnyUser, async (req, res) => {
       if (msg.senderType !== user.userType || msg.senderIdentifier !== user.id) {
         return res.status(403).json({ error: 'Forbidden' });
       }
+      if (!(await roomInSchool(msg.roomId, req.session.school_id))) {
+        return res.status(404).json({ error: 'Not found' });
+      }
       msg.isDeleted = true;
       msg.content = 'This message was deleted';
       msg.mediaUrl = '';
@@ -606,8 +673,15 @@ router.post('/actions', requireAnyUser, async (req, res) => {
       return res.json({ message: await populateMessage(msg) });
     }
     if (action === 'clear_room') {
+      const room = await roomInSchool(roomId, req.session.school_id);
+      if (!room) return res.status(404).json({ error: 'Not found' });
       const part = await RoomParticipant.findOne({ roomId, userType: user.userType, userIdentifier: user.id });
       if (!part) return res.status(403).json({ error: 'Not a participant' });
+      // Wiping a whole room erases everyone's history, so only the owner or an
+      // admin may do it -- a plain member must not destroy the conversation.
+      if (!['owner', 'admin'].includes(part.role)) {
+        return res.status(403).json({ error: 'Only the room owner or an admin can clear the conversation.' });
+      }
       await Message.deleteMany({ roomId });
       broadcastToRoom(req.session.school_id, roomId, { type: 'room_cleared', roomId }).catch(() => {});
       return res.json({ ok: true });
@@ -627,19 +701,24 @@ router.post('/group', requireStudent, async (req, res) => {
     if (action === 'create') {
       const { name, description, type, avatar, isPublic, memberIds, staffIds } = req.body;
       const studentIds = Array.isArray(memberIds) ? memberIds : [];
+      const staff = Array.isArray(staffIds) ? staffIds : [];
+      // Only accounts enrolled at, or employed by, this school may join: an id
+      // from another tenant must not become a participant in this school's room.
+      const validStaff = staff.length
+        ? await Admin.find({ schoolId: school_id, _id: { $in: staff } }).select('role')
+        : [];
+      const validStudents = studentIds.length
+        ? (await Student.find({ schoolId: school_id, studentId: { $in: studentIds } }).select('studentId')).map(s => String(s.studentId))
+        : [];
       // A student-led group would be Student <-> Student, which the matrix does
       // not allow. A student group must therefore be run with a member of staff
-      // in it, so a teacher is always part of the conversation.
-      if (studentIds.length > 0) {
-        const staff = Array.isArray(staffIds) ? staffIds : [];
-        const teachers = await Admin.find({ schoolId, _id: { $in: staff } }).select('role');
-        const hasStaff = teachers.some(t => t.role !== 'admin' || staff.length > 0);
-        if (!hasStaff) {
-          return res.status(403).json({
-            error: 'Students cannot form groups among themselves. Add a teacher to the group first.',
-            code: 'communication_matrix'
-          });
-        }
+      // in it, so a teacher is always part of the conversation. The staff member
+      // must be a real in-school account -- a bogus id cannot satisfy the rule.
+      if (validStudents.length > 0 && validStaff.length === 0) {
+        return res.status(403).json({
+          error: 'Students cannot form groups among themselves. Add a teacher to the group first.',
+          code: 'communication_matrix'
+        });
       }
       const room = await Room.create({
         schoolId: school_id, type: type === 'channel' ? 'channel' : 'group',
@@ -647,10 +726,10 @@ router.post('/group', requireStudent, async (req, res) => {
         creatorType: 'student', creatorId: req.session.student_id, isPublic: !!isPublic
       });
       await RoomParticipant.create({ roomId: room._id, userType: 'student', userIdentifier: req.session.student_id, role: 'owner' });
-      for (const sid of (Array.isArray(staffIds) ? staffIds : [])) {
-        await RoomParticipant.create({ roomId: room._id, userType: 'admin', userIdentifier: String(sid), role: 'admin' }).catch(() => {});
+      for (const t of validStaff) {
+        await RoomParticipant.create({ roomId: room._id, userType: 'admin', userIdentifier: String(t._id), role: 'admin' }).catch(() => {});
       }
-      for (const mid of studentIds) {
+      for (const mid of validStudents) {
         await RoomParticipant.create({ roomId: room._id, userType: 'student', userIdentifier: mid, role: 'member' }).catch(() => {});
       }
       await Message.create({ roomId: room._id, senderType: 'system', senderIdentifier: 'system', content: 'Welcome to the group!' });
@@ -658,9 +737,10 @@ router.post('/group', requireStudent, async (req, res) => {
     }
     if (action === 'get_info') {
       const { roomId } = req.body;
+      const room = await roomInSchool(roomId, school_id);
+      if (!room) return res.status(404).json({ error: 'Not found' });
       const part = await RoomParticipant.findOne({ roomId, userType: 'student', userIdentifier: req.session.student_id });
       if (!part) return res.status(403).json({ error: 'Not a participant' });
-      const room = await Room.findById(roomId);
       const members = await RoomParticipant.find({ roomId });
       const students = await Student.find({ schoolId: school_id, studentId: { $in: members.map(m => m.userIdentifier) } });
       const sMap = {};
@@ -670,27 +750,36 @@ router.post('/group', requireStudent, async (req, res) => {
     }
     if (action === 'join') {
       const { roomId } = req.body;
-      const room = await Room.findById(roomId);
+      const room = await roomInSchool(roomId, school_id);
       if (!room) return res.status(404).json({ error: 'Not found' });
       if (room.type === 'direct') return res.status(400).json({ error: 'Cannot join DM' });
       const exists = await RoomParticipant.findOne({ roomId, userType: 'student', userIdentifier: req.session.student_id });
       if (exists) return res.json({ ok: true });
+      // Only a public group may be joined by discovering it. A private group is
+      // invitation-only, so a room id alone must not grant entry.
+      if (!room.isPublic) return res.status(403).json({ error: 'This group is private.' });
       await RoomParticipant.create({ roomId, userType: 'student', userIdentifier: req.session.student_id, role: 'member' }).catch(() => {});
       return res.json({ ok: true });
     }
     if (action === 'leave') {
       const { roomId } = req.body;
+      if (!(await roomInSchool(roomId, school_id))) return res.status(404).json({ error: 'Not found' });
       await RoomParticipant.deleteOne({ roomId, userType: 'student', userIdentifier: req.session.student_id });
       return res.json({ ok: true });
     }
     if (action === 'add_members' || action === 'remove_member') {
       const { roomId, memberIds, memberId } = req.body;
+      const room = await roomInSchool(roomId, school_id);
+      if (!room) return res.status(404).json({ error: 'Not found' });
       const part = await RoomParticipant.findOne({ roomId, userType: 'student', userIdentifier: req.session.student_id });
       if (!part || !['owner', 'admin'].includes(part.role)) {
         return res.status(403).json({ error: 'Only owner/admin can manage members.' });
       }
       if (action === 'add_members') {
-        for (const mid of memberIds || []) {
+        // Only students enrolled at this school may be added: an id from another
+        // tenant must not become a participant in this school's room.
+        const allowed = (await Student.find({ schoolId: school_id, studentId: { $in: memberIds || [] } }).select('studentId')).map(s => String(s.studentId));
+        for (const mid of allowed) {
           await RoomParticipant.create({ roomId, userType: 'student', userIdentifier: mid, role: 'member' }).catch(() => {});
         }
       } else {

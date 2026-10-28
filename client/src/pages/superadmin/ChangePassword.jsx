@@ -137,7 +137,7 @@ export default function SuperAdminChangePassword() {
         </form>
 
         <div className="login-foot">
-          <Link to="/superadmin/payments">Payments &amp; Subscriptions</Link>
+          <Link to="/superadmin/dashboard">Back to overview</Link>
         </div>
       </div>
     </div>

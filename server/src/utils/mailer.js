@@ -1,26 +1,58 @@
 // Production-ready emailer. Configure SMTP via env vars to send real email:
 //   SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS, MAIL_FROM, APP_URL
-// When no SMTP is configured the reset link is printed to the server console
-// so the flow is fully testable in local development.
+// When no SMTP is configured the message (and reset link) is printed to the
+// server console so the flow is fully testable in local development.
+//
+// APP_URL is normally resolved from PUBLIC_URL.txt before this module loads, so
+// reset links point at the current tunnel/host instead of localhost.
+
 const FROM = process.env.MAIL_FROM || 'EduOS <no-reply@eduos.app>';
-const APP_URL = process.env.APP_URL || 'http://localhost:8080';
 
-async function sendResetEmail({ to, resetToken, fullName }) {
-  const resetUrl = `${APP_URL}/auth/reset-password?token=${resetToken}`;
+function appUrl() {
+  return process.env.APP_URL || 'http://localhost:8080';
+}
+// Kept for existing importers (services/notify.js); APP_URL is resolved at boot.
+const APP_URL = appUrl();
 
-  if (process.env.SMTP_HOST && process.env.SMTP_USER) {
+function isSmtpConfigured() {
+  return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER);
+}
+
+// One connection pool for the whole process instead of a new transporter per
+// message, which leaked sockets when a school fanned out many notifications.
+let transporter = null;
+function getTransport() {
+  if (!transporter) {
     const nodemailer = require('nodemailer');
-    const transport = nodemailer.createTransport({
+    transporter = nodemailer.createTransport({
       host: process.env.SMTP_HOST,
       port: parseInt(process.env.SMTP_PORT || '587', 10),
       secure: process.env.SMTP_SECURE === 'true',
       auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
     });
-    await transport.sendMail({
-      from: FROM,
-      to,
-      subject: 'Reset your EduOS password',
-      text: `Hello ${fullName || ''},
+  }
+  return transporter;
+}
+
+// Round-trips the SMTP credentials so a misconfiguration is caught up front
+// (npm run test-email) instead of silently dropping a password reset.
+async function verifyMailer() {
+  if (!isSmtpConfigured()) {
+    return { ok: false, reason: 'SMTP not configured (set SMTP_HOST + SMTP_USER)' };
+  }
+  try {
+    await getTransport().verify();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: err.message };
+  }
+}
+
+async function sendResetEmail({ to, resetToken, fullName }) {
+  if (!to) return { sent: false, error: 'No recipient' };
+  const resetUrl = `${appUrl()}/auth/reset-password?token=${resetToken}`;
+  const subject = 'Reset your EduOS password';
+  const text = `Hello ${fullName || ''},
 
 We received a request to reset the password for your EduOS account.
 
@@ -30,14 +62,16 @@ ${resetUrl}
 
 If you did not request this, you can safely ignore this email.
 
-- EduOS Team`,
-      html: `<p>Hello ${fullName || ''},</p>
+- EduOS Team`;
+  const html = `<p>Hello ${fullName || ''},</p>
 <p>We received a request to reset the password for your EduOS account.</p>
 <p>Open this link to choose a new password (valid for 15 minutes):</p>
 <p><a href="${resetUrl}">${resetUrl}</a></p>
 <p>If you did not request this, you can safely ignore this email.</p>
-<p>- EduOS Team</p>`
-    });
+<p>- EduOS Team</p>`;
+
+  if (isSmtpConfigured()) {
+    await getTransport().sendMail({ from: FROM, to, subject, text, html });
     return { sent: true, resetUrl: null };
   }
 
@@ -47,20 +81,57 @@ If you did not request this, you can safely ignore this email.
   return { sent: false, resetUrl };
 }
 
-// Generic plain send used for registration approval/rejection and welcome
-// emails. Falls back to console logging when SMTP is not configured.
-async function sendEmail({ to, subject, text, html, _fullName }) {
+// Generic plain send used for registration approval/rejection, welcome emails
+// and notification fan-out. Falls back to console logging without SMTP.
+async function sendEmail({ to, subject, text, html }) {
   if (!to) return { sent: false, error: 'No recipient' };
-  if (process.env.SMTP_HOST && process.env.SMTP_USER) {
+  if (isSmtpConfigured()) {
     try {
-      const nodemailer = require('nodemailer');
-      const transport = nodemailer.createTransport({
-        host: process.env.SMTP_HOST,
-        port: parseInt(process.env.SMTP_PORT || '587', 10),
-        secure: process.env.SMTP_SECURE === 'true',
-        auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
-      });
-      await transport.sendMail({ from: FROM, to, subject, text, html: html || text });
+      await getTransport().sendMail({ from: FROM, to, subject, text, html: html || text });
+      return { sent: true };
+    } catch (e) {
+      console.error('[mailer] send failed:', e.message);
+      return { sent: false, error: e.message };
+    }
+  }
+  console.log(`[mailer] To: ${to} | Subject: ${subject}`);
+  console.log(`[mailer] BODY:\n${text}\n`);
+  return { sent: false, error: null };
+}
+
+async function sendWelcomeWithCredentials({ to, fullName, username, password, portal, appUrlBase }) {
+  if (!to) return { sent: false, error: 'No recipient' };
+  const url = appUrlBase || appUrl();
+  const subject = 'Your EduOS account credentials';
+  const text = `Hello ${fullName || ''},
+
+Your account has been created on EduOS.
+
+Login details:
+- Username: ${username}
+- Temporary password: ${password}
+- Portal: ${portal || 'School Portal'}
+
+You must change your password on first login.
+
+Sign in here: ${url}
+
+- EduOS Team`;
+  const html = `<p>Hello ${fullName || ''},</p>
+<p>Your account has been created on EduOS.</p>
+<p><strong>Login details:</strong></p>
+<ul>
+  <li><strong>Username:</strong> ${username}</li>
+  <li><strong>Temporary password:</strong> ${password}</li>
+  ${portal ? `<li><strong>Portal:</strong> ${portal}</li>` : ''}
+</ul>
+<p>You must change your password on first login.</p>
+<p><a href="${url}">Sign in here</a></p>
+<p>- EduOS Team</p>`;
+
+  if (isSmtpConfigured()) {
+    try {
+      await getTransport().sendMail({ from: FROM, to, subject, text, html: html || text });
       return { sent: true };
     } catch (e) {
       console.error('[mailer] send failed:', e.message);
@@ -71,5 +142,4 @@ async function sendEmail({ to, subject, text, html, _fullName }) {
   console.log(`[mailer] BODY:\n${text}\n`);
   return { sent: false, error: null };
 }
-
-module.exports = { sendResetEmail, sendEmail, APP_URL };
+module.exports = { sendWelcomeWithCredentials, sendResetEmail, sendEmail, verifyMailer, isSmtpConfigured, APP_URL, appUrl };

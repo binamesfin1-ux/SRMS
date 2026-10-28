@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import BrandMark from '../components/BrandMark';
 import './landing.css';
 
 const prefersReducedMotion = () =>
@@ -106,8 +107,8 @@ const capabilities = [
   {
     icon: '📈',
     title: 'Insight & Administration',
-    body: 'Directors see the whole school at a glance: who is passing, which subjects are dragging a class down, and where fees are outstanding. Staff accounts, roles and every change are logged.',
-    points: ['Pass ratios and per-grade averages', 'Class and school-wide rankings', 'At-risk student reporting', 'Staff accounts with separate workspaces', 'Fees, billing and an audit log']
+    body: 'Directors see the whole school at a glance: who is passing and which subjects are dragging a class down. Staff accounts, roles and every change are logged.',
+    points: ['Pass ratios and per-grade averages', 'Class and school-wide rankings', 'At-risk student reporting', 'Staff accounts with separate workspaces', 'A full audit log']
   }
 ];
 
@@ -133,7 +134,7 @@ const roles = [
     icon: '🎯',
     title: 'Director',
     workspace: 'School administration',
-    body: 'Owns one school: staff accounts, enrollment oversight, fees, discipline and school-wide settings. Can read the academic and admissions workspaces but cannot edit them.',
+    body: 'Owns one school: staff accounts, enrollment oversight, discipline and school-wide settings. Can read the academic and admissions workspaces but cannot edit them.',
     hint: 'Director username'
   },
   {
@@ -227,7 +228,7 @@ export default function Welcome() {
     <div className="landing">
       <nav className="landing-nav">
         <div className="container nav-inner">
-          <span className="brand-grad">EduOS</span>
+          <span className="nav-brand"><BrandMark size={22} /><span className="brand-grad">EduOS</span></span>
           <div className="nav-links">
             <a href="#problem">The Problem</a>
             <a href="#platform">The Platform</a>
@@ -431,7 +432,7 @@ export default function Welcome() {
 
       <footer className="landing-footer">
         <div className="container footer-inner">
-          <span className="brand-grad">EduOS</span>
+          <span className="nav-brand"><BrandMark size={22} /><span className="brand-grad">EduOS</span></span>
           <span className="text-muted">© {new Date().getFullYear()} Student Result Management System. All rights reserved.</span>
           <span><Link to="/developer">Created by Biniam Mesfin</Link></span>
         </div>

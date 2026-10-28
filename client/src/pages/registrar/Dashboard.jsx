@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../api';
 import { useRoleFlags } from '../../utils/portal';
+import DirectorAccessSettings from '../../components/DirectorAccessSettings';
+import { EmptyState, Spinner } from '../../components/ui/States';
 import '../../components/portal.css';
 import '../pages.css';
 
@@ -30,7 +32,7 @@ export default function RegistrarDashboard() {
       .finally(() => setLoading(false));
   }, []);
 
-  if (loading) return <div className="page fade-in"><div className="spinner" /></div>;
+  if (loading) return <div className="page fade-in"><Spinner /></div>;
   if (error) {
     return (
       <div className="page fade-in">
@@ -52,7 +54,7 @@ export default function RegistrarDashboard() {
             {paymentRequired ? ' — a receipt must be verified before approval.' : ' — approval does not require payment.'}
           </div>
         </div>
-        <Link to="admissions" className="btn btn-primary">
+        <Link to="/registrar/admissions" className="btn btn-primary">
           {canEditAdmissions ? 'Open Admissions Queue' : 'View Admissions Queue'}
         </Link>
       </div>
@@ -73,7 +75,7 @@ export default function RegistrarDashboard() {
       <div className="glass panel">
         <div className="panel-title">Latest Applications</div>
         {!recent?.length ? (
-          <div className="empty">No registrations yet.</div>
+          <EmptyState icon="inbox" title="No registrations yet" hint="New applications will appear here when students register." />
         ) : (
           <div className="table-wrap">
             <table className="data-table">
@@ -98,6 +100,8 @@ export default function RegistrarDashboard() {
           </div>
         )}
       </div>
+
+      <DirectorAccessSettings workspace="registrar" />
     </div>
   );
 }

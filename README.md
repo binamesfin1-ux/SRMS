@@ -4,7 +4,7 @@ A full rewrite of the legacy "SRMS v3" PHP application as a modern, fully **loca
 
 - **Frontend:** React 19 + React Router 7 + Vite + vanilla CSS (dark glassmorphism, `#0f172a`)
 - **Backend:** Node.js + Express (REST + WebSocket on port **8080**) + Mongoose / MongoDB
-- **AI ("BnexusAI"):** local Ollama (default model `phi3`) on port **11434** with graceful fallback when Ollama is offline
+- **AI ("BnexusAI"):** local Ollama (default model `gemma4:31b-cloud`) on port **11434** with graceful fallback when Ollama is offline
 
 Everything runs on your machine — no external services required.
 
@@ -28,12 +28,17 @@ Everything runs on your machine — no external services required.
 
 2. Make sure MongoDB is running.
 
-3. (Optional) Start Ollama and pull the model if you want BnexusAI to work:
+3. (Optional) Start Ollama and pull the local model if you want BnexusAI to work:
 
    ```powershell
    ollama serve
    ollama pull phi3
    ```
+
+   The default model (`gemma4:31B-cloud`) is a **cloud** model — it replies over
+   the internet and needs no download (just a signed-in Ollama with internet).
+   Pulled models like `phi3` stay selectable in the BnexusAI chat; the dropdown
+   lets you switch between all available models.
 
 ### Choosing an AI provider
 
@@ -74,11 +79,11 @@ npm run dev
 |------|-------------|
 | Director (admin) | `director` / `director123` |
 | Homeroom teacher | `hroom` / `teacher123` |
-| Subject teacher | `subj` / `teacher123` |
-| Student (no password) | `STU1001` / `Abebe` / `Kebede` |
+| Cafeteria manager | `cafeteria` / `cafeteria123` |
+| Student | `STU1001` (or `STU1002`) / `student123` |
 | Super admin | `superadmin` / `SuperAdmin@123` (must change on first login) |
 
-Student IDs range `STU1001`–`STU1007`.
+Seeded students: `STU1001` (Abebe Kebede) and `STU1002` (Chaltu Bekele).
 
 ## AI Practice Quiz (student self-test)
 

@@ -5,26 +5,12 @@ import { useAuth } from '../../context/AuthContext';
 import { usePortalBase } from '../../utils/portal';
 import '../pages.css';
 
-const EVENT_LABELS = {
-  blur: 'Window blur',
-  tab_switch: 'Tab switched',
-  copy_paste: 'Copy/paste',
-  idle: 'Prolonged idle',
-  app_switch: 'Opened another app',
-  admin_flag: 'Flagged by invigilator'
-};
+import { labelOf, severityOf, severityTone, sourceLabel } from '../../utils/proctor';
 
 function EType({ type }) {
-  const m = {
-    tab_switch: ['rgba(245,158,11,.25)', 'var(--amber)'],
-    app_switch: ['rgba(239,68,68,.25)', 'var(--danger)'],
-    blur: ['rgba(239,68,68,.25)', 'var(--danger)'],
-    copy_paste: ['rgba(239,68,68,.25)', 'var(--danger)'],
-    idle: ['rgba(168,85,247,.25)', '#a855f7'],
-    admin_flag: ['rgba(59,130,246,.2)', 'var(--primary)']
-  };
-  const [bg, fg] = m[type] || ['rgba(148,163,184,.2)', 'var(--text-muted)'];
-  return <span className="tag" style={{ background: bg, color: fg }}>{EVENT_LABELS[type] || type}</span>;
+  const sev = severityOf(type);
+  const { background, color } = severityTone(sev);
+  return <span className="tag" style={{ background, color }}>{labelOf(type)}</span>;
 }
 
 export default function ExamLive() {
@@ -38,6 +24,9 @@ export default function ExamLive() {
   const [lastSync, setLastSync] = useState(null);
   const [toast, setToast] = useState(null);
   const [online, setOnline] = useState(false);
+  const [tab, setTab] = useState('board');
+  const [timeline, setTimeline] = useState([]);
+  const [timelineLoading, setTimelineLoading] = useState(false);
 
   const wsRef = useRef(null);
   const toastTimer = useRef(null);
@@ -89,7 +78,7 @@ export default function ExamLive() {
         const msg = JSON.parse(e.data);
         if (msg.type === 'cheat_alert' && msg.examId === examId) {
           showToast(
-            `${msg.studentId} — ${EVENT_LABELS[msg.event] || msg.event} (violation #${msg.flags}${msg.score != null ? ' · score ' + msg.score + '%' : ''})`,
+            `${msg.studentId} — ${labelOf(msg.event)} (violation #${msg.flags}${msg.score != null ? ' · score ' + msg.score + '%' : ''})`,
             'alert'
           );
           fetchLive();
@@ -104,10 +93,22 @@ export default function ExamLive() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [examId, fetchLive, showToast]);
 
+  const fetchTimeline = useCallback(() => {
+    setTimelineLoading(true);
+    api.get(`/admin/exams/${examId}/proctor-report`)
+      .then(res => {
+        const events = (res.data.sessions || []).flatMap(s => (s.events || []).map(ev => ({ ...ev, name: s.name, studentId: s.studentId, grade: s.grade, section: s.section, sessionId: s.sessionId })));
+        events.sort((a, b) => new Date(b.at) - new Date(a.at));
+        setTimeline(events);
+      })
+      .catch(() => setTimeline([]))
+      .finally(() => setTimelineLoading(false));
+  }, [examId]);
+
   const flagSession = async (row) => {
     if (!window.confirm(`Flag ${row.studentName || row.studentId} for a live-displayed violation?`)) return;
     try {
-      await api.post(`/admin/exams/${examId}/live/flag`, { sessionId: row.sessionId, event: 'admin_flag' });
+      await api.post(`/admin/exams/${examId}/live/flag`, { sessionId: row.sessionId, note: 'flagged by invigilator' });
       showToast(`Flagged ${row.studentName || row.studentId} — discipline evidence added`, 'ok');
       fetchLive();
     } catch (e) {
@@ -153,8 +154,19 @@ export default function ExamLive() {
         <div className="glass stat-card"><div className="stat-value" style={{ color: counts.withViolations ? 'var(--danger)' : 'var(--text-muted)' }}>{counts.withViolations}</div><div className="stat-label">With Violations</div></div>
       </div>
 
+      <div style={{ marginBottom: 16, display: 'flex', gap: 8 }}>
+        <button className={`btn btn-sm ${tab === 'board' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('board')}>
+          Live Board
+        </button>
+        <button className={`btn btn-sm ${tab === 'timeline' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => { setTab('timeline'); fetchTimeline(); }}>
+          Proctoring Timeline
+        </button>
+      </div>
+
       <div className="glass panel">
-        {board.length === 0 ? (
+        {tab === 'timeline' ? (
+          <TimelineView timeline={timeline} loading={timelineLoading} onRefresh={fetchTimeline} />
+        ) : board.length === 0 ? (
           <div className="empty">No students have started this exam yet. Scores update live as they answer.</div>
         ) : (
           <div className="table-wrap">
@@ -193,9 +205,6 @@ export default function ExamLive() {
                     </td>
                     <td>{row.answered}/{row.totalQuestions}</td>
                     <td>{row.status === 'in_progress' ? `${Math.floor(row.activeElapsedSeconds / 60)}m ${row.activeElapsedSeconds % 60}s` : '—'}</td>
-                    {/* Informational only. Opening the calculator is allowed
-                        when the creator enabled it, so this is not a violation
-                        and is deliberately kept out of the Violations column. */}
                     <td>
                       {row.calculatorUnlocks > 0 ? (
                         <span
@@ -236,6 +245,50 @@ export default function ExamLive() {
             </table>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+function TimelineView({ timeline, loading, onRefresh }) {
+  if (loading) return <div className="spinner" />;
+  if (!timeline.length) return <div className="empty">No proctoring events recorded yet for this paper.</div>;
+  return (
+    <div>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+        <button className="btn btn-sm btn-ghost" onClick={onRefresh}>Refresh</button>
+      </div>
+      <div className="table-wrap">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Student</th>
+              <th>Event</th>
+              <th>Source</th>
+              <th>Detail</th>
+            </tr>
+          </thead>
+          <tbody>
+            {timeline.map((e, i) => (
+              <tr key={i}>
+                <td>{e.at ? new Date(e.at).toLocaleTimeString() : '—'}</td>
+                <td>
+                  <div style={{ fontWeight: 600 }}>{e.name || e.studentId}</div>
+                  <div className="text-muted" style={{ fontSize: 11 }}>{e.studentId}</div>
+                </td>
+                <td><EType type={e.type} /></td>
+                <td><span className="tag">{sourceLabel(e.source)}</span></td>
+                <td style={{ maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {e.url && <a href={e.url} target="_blank" rel="noreferrer noopener" style={{ color: 'var(--primary)' }}>{e.url}</a>}
+                  {e.title && <div className="text-muted" style={{ fontSize: 11 }}>{e.title}</div>}
+                  {e.keyCombo && <div className="text-muted" style={{ fontSize: 11 }}>Keys: {e.keyCombo}</div>}
+                  {e.detail && <div className="text-muted" style={{ fontSize: 11 }}>{e.detail}</div>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
     </div>
   );

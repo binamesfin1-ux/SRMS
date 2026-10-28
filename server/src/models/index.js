@@ -12,18 +12,6 @@ const {
   HomeroomAssignmentSchema
 } = require('./academic');
 
-const FeeStructureSubdoc = new mongoose.Schema({
-  name: { type: String, required: true },
-  description: { type: String, default: '' },
-  feeType: { type: String, enum: ['tuition', 'registration', 'examination', 'transport', 'library', 'other'], default: 'tuition' },
-  gradeLevel: { type: Number },
-  amount: { type: Number, required: true },
-  currency: { type: String, default: 'ETB' },
-  isRequired: { type: Boolean, default: false },
-  discountPct: { type: Number, default: 0 },
-  createdAt: { type: Date, default: Date.now }
-}, { _id: true });
-
 const AcademicHistoryEntrySubdoc = new mongoose.Schema({
   type: { type: String, enum: ['promotion', 'transfer', 'withdrawal', 'reactivation', 'enrollment'], required: true },
   fromGrade: { type: Number },
@@ -86,12 +74,48 @@ const StudentDocumentSubdoc = new mongoose.Schema({
 
 const SchoolSchema = new mongoose.Schema({
   name: { type: String, required: true },
-  premium: {
-    active: { type: Boolean, default: false },
-    plan: { type: String, default: null },
-    theme: { type: String, default: null }
+  // Platform-level identifier shown on the owner's registry and used to hand a
+  // school over to support staff without quoting the Mongo id. Deliberately has
+  // NO default: a field that is simply absent is skipped by the sparse unique
+  // index below, whereas defaulting to '' would make every legacy school claim
+  // the same code and fail the index.
+  code: { type: String, trim: true, uppercase: true },
+  // Registration details the platform owner records. None of it is academic
+  // data: it says who runs the school and where to reach them.
+  contactName: { type: String, default: '' },
+  contactEmail: { type: String, default: '' },
+  contactPhone: { type: String, default: '' },
+  region: { type: String, default: '' },
+  address: { type: String, default: '' },
+  // Owner-only remarks (support history, onboarding notes). Never rendered in a
+  // school workspace.
+  notes: { type: String, default: '' },
+  // The school's Director, resolved to the staff account that holds the role.
+  // This is what makes assignment an explicit relationship rather than an
+  // emergent one: a school is "unmanaged" exactly while this is null.
+  directorAdminId: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin', default: null },
+  directorAssignedAt: { type: Date, default: null },
+  directorAssignedBy: { type: String, default: '' },
+  // Assignment/reassignment trail. Append-only: the current Director lives in
+  // directorAdminId, every predecessor stays here so the owner can see the chain.
+  directorHistory: {
+    type: [{
+      adminId: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin', default: null },
+      fullName: { type: String, default: '' },
+      assignedAt: { type: Date, default: Date.now },
+      assignedBy: { type: String, default: '' },
+      endedAt: { type: Date, default: null },
+      endedBy: { type: String, default: '' },
+      reason: { type: String, default: '' }
+    }],
+    default: []
   },
-  isPremium: { type: Boolean, default: false },
+  // Retired-but-not-deleted. The owner deletes a school only after destroying
+  // it; archiving keeps the record (and its audit trail) while removing it from
+  // the active registry.
+  archived: { type: Boolean, default: false },
+  archivedAt: { type: Date, default: null },
+  archivedReason: { type: String, default: '' },
   suspended: { type: Boolean, default: false },
   suspensionReason: { type: String, default: '' },
   suspensionStartsAt: { type: Date, default: null },
@@ -101,7 +125,18 @@ const SchoolSchema = new mongoose.Schema({
     endsAt: { type: Date, default: null },
     limits: { type: String, default: '' }
   },
-  feeStructures: { type: [FeeStructureSubdoc], default: [] },
+  // Which pages of each specialist workspace the director may open, keyed by
+  // workspace ('academics' / 'registrar') and then by nav segment. Owned by the
+  // specialist roles themselves: routes/academics.js and routes/registrar.js
+  // expose it as their '/oversight' endpoints.
+  directorOversight: { type: Object, default: {} },
+  // What a printed report card shows for this school (logo, rank, attendance
+  // block, header/footer note), edited from the Report Cards page. Flat object
+  // like directorOversight so it can be patched without a migration.
+  reportCardTemplate: { type: Object, default: {} },
+  // School branding chosen by the director under Settings. A path under
+  // /uploads/branding (publicly served) so every workspace shell can render it.
+  logo: { type: String, default: '' },
   // Per-school atomic counters for generated student IDs, keyed
   // "<PREFIX>-<year>". Incremented with $inc so two concurrent approvals
   // cannot be handed the same ID.
@@ -109,41 +144,18 @@ const SchoolSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 
-const PaymentPlanSchema = new mongoose.Schema({
-  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', default: null },
-  name: { type: String, required: true },
-  monthlyFee: { type: Number, required: true },
-  currency: { type: String, default: 'ETB' },
-  features: { type: [String], default: [] },
-  graceDays: { type: Number, default: 3 },
-  isActive: { type: Boolean, default: true },
-  createdAt: { type: Date, default: Date.now }
-});
+// Sparse so the majority of schools (created before codes existed) are simply
+// not indexed; any school that is given a code must be given a unique one.
+SchoolSchema.index({ code: 1 }, { unique: true, sparse: true });
+// The registry resolves the Director for every row, so keep it index-backed.
+SchoolSchema.index({ directorAdminId: 1 });
+SchoolSchema.index({ name: 1 });
 
-const SubscriptionSchema = new mongoose.Schema({
-  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
-  planId: { type: mongoose.Schema.Types.ObjectId, ref: 'PaymentPlan', default: null },
-  planName: { type: String, default: '' },
-  monthlyFee: { type: Number, default: 0 },
-  billingCycle: { type: String, enum: ['monthly'], default: 'monthly' },
-  status: {
-    type: String,
-    enum: ['inactive', 'active', 'approaching_due', 'overdue', 'suspended'],
-    default: 'inactive'
-  },
-  dueDate: { type: Date, default: null },
-  lastPaymentDate: { type: Date, default: null },
-  reminderLastSent: { type: Date, default: null },
-  reminderLastLevel: { type: String, default: '' },
-  createdAt: { type: Date, default: Date.now },
-  updatedAt: { type: Date, default: Date.now }
-});
-
+// A registration/admission payment recorded against a school. The platform no
+// longer bills schools, so the only payments kept here are the ones a registrar
+// records when a new student is admitted.
 const PaymentSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
-  subscriptionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Subscription', default: null },
-  planId: { type: mongoose.Schema.Types.ObjectId, ref: 'PaymentPlan', default: null },
-  planName: { type: String, default: '' },
   amount: { type: Number, required: true },
   currency: { type: String, default: 'ETB' },
   method: { type: String, default: '' },
@@ -151,22 +163,16 @@ const PaymentSchema = new mongoose.Schema({
   senderName: { type: String, default: '' },
   senderPhone: { type: String, default: '' },
   receivedAt: { type: Date, default: null },
-  coverPeriodStart: { type: Date, default: null },
-  coverPeriodEnd: { type: Date, default: null },
   status: { type: String, enum: ['pending', 'verified', 'rejected'], default: 'pending' },
-  // Provider checkout intent (TeleBirr / CBE Birr API).
-  provider: { type: String, default: '' },
-  providerIntentId: { type: String, default: '' },
-  providerRef: { type: String, default: '' },
-  paymentUrl: { type: String, default: '' },
-  initiatedBy: { type: String, default: '' },
-  initiatedAt: { type: Date, default: null },
-  callbackData: { type: Object, default: {} },
   receipt: {
     filePath: { type: String, default: '' },
     fileName: { type: String, default: '' },
     rawText: { type: String, default: '' },
-    extracted: { type: Object, default: {} }
+    extracted: { type: Object, default: {} },
+    // Fingerprints of the receipt image itself, so the same card cannot be
+    // reused across registrations. See services/receiptDedupe.js.
+    sha256: { type: String, default: '' },
+    phash: { type: String, default: '' }
   },
   verifiedBy: { type: String, default: '' },
   verifiedAt: { type: Date, default: null },
@@ -175,12 +181,20 @@ const PaymentSchema = new mongoose.Schema({
 });
 
 PaymentSchema.index({ schoolId: 1, status: 1, createdAt: 1 });
+PaymentSchema.index({ schoolId: 1, 'receipt.sha256': 1 });
 
 const AdminSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
   username: { type: String, required: true },
   fullName: { type: String, required: true },
   email: { type: String, default: '' },
+  // The staff profile grew beyond the name so the school has a way to reach the
+  // person and their family in an emergency. Every field optional so existing
+  // staff need no backfill; the Profile page renders what is recorded.
+  phone: { type: String, default: '' },
+  address: { type: String, default: '' },
+  dateOfBirth: { type: Date, default: null },
+  emergencyContacts: { type: [EmergencyContactSubdoc], default: [] },
   passwordHash: { type: String, required: true },
   role: { type: String, enum: ['admin', 'academics', 'homeroom_teacher', 'subject_teacher', 'registrar', 'cafeteria_manager'], default: 'admin' },
   // Lets the school switch a staff account off without deleting it, so the
@@ -191,13 +205,19 @@ const AdminSchema = new mongoose.Schema({
   isActive: { type: Boolean, default: true },
   // Why an account was switched off, shown on the staff list.
   inactiveReason: { type: String, default: '' },
-  // The director can slim down their own sidebar by hiding either standalone
-  // workspace. A missing value reads as visible, so existing directors are
-  // unaffected and no backfill is required.
-  workspaceVisibility: {
-    academics: { type: Boolean, default: true },
-    registrar: { type: Boolean, default: true }
-  },
+  // Director-defined organisational bucket the person belongs to (e.g.
+  // "Natural Science", "Support"). Purely a label: it never affects what the
+  // account is allowed to do, which stays governed by role + permissions.
+  categoryId: { type: mongoose.Schema.Types.ObjectId, ref: 'StaffCategory', default: null },
+  // A district/regional exam creator (the account that prepares the shared
+  // regional paper, e.g. the "Oromia Bureau" account). Flagged accounts may
+  // create and manage exams regardless of role, alongside the teachers who have
+  // subjects assigned to them. Directors and academics stay read-only.
+  higherExamCreator: { type: Boolean, default: false },
+  // The school's own department/work-unit label for this staff account,
+  // searchable from the staff screen (e.g. "Administration", "Teaching",
+  // "Support", "Management").
+  department: { type: String, default: '' },
   homeroomGrade: { type: Number, default: null },
   homeroomSection: { type: String, default: null },
   isOnline: { type: Boolean, default: false },
@@ -206,10 +226,17 @@ const AdminSchema = new mongoose.Schema({
     name: { type: String, default: '' },
     job: { type: String, default: '' },
     hobbies: { type: String, default: '' },
-    notes: { type: String, default: '' }
+    notes: { type: String, default: '' },
+    // The last model the user picked in the BnexusAI chat. Every AI feature
+    // resolves it through getUserPreferredModel() so the choice follows the
+    // user across the whole platform, not just the chat.
+    model: { type: String, default: '' }
   },
   resetToken: { type: String, default: null },
   resetTokenExpiry: { type: Date, default: null },
+  // Base64 data URL, same shape the student portal already uses, so a staff
+  // member can set a profile photo from the Profile page.
+  profileImage: { type: String, default: '' },
   createdAt: { type: Date, default: Date.now }
 });
 AdminSchema.index({ schoolId: 1, username: 1 }, { unique: true });
@@ -219,6 +246,7 @@ const SuperAdminSchema = new mongoose.Schema({
   passwordHash: { type: String, required: true },
   fullName: { type: String, default: '' },
   email: { type: String, default: '' },
+  profileImage: { type: String, default: '' },
   resetToken: { type: String, default: null },
   resetTokenExpiry: { type: Date, default: null },
   mustChangePassword: { type: Boolean, default: true },
@@ -236,6 +264,9 @@ const StudentSchema = new mongoose.Schema({
   section: { type: String, default: 'A' },
   stream: { type: String, default: null },
   profileImage: { type: String, default: '' },
+  // A short self-description shown on the student's profile header. Optional;
+  // defaults to '' so no existing student needs a backfill.
+  bio: { type: String, default: '' },
   // The only thing the ID card's QR encodes. A random token rather than the
   // Mongo id, so a lost card can be reissued without touching anything else
   // and a printed code cannot be used to guess other records.
@@ -278,6 +309,17 @@ const StudentSchema = new mongoose.Schema({
   mustChangePassword: { type: Boolean, default: true },
   status: { type: String, enum: ['active', 'graduated', 'transferred', 'withdrawn', 'suspended', 'inactive'], default: 'active' },
   lastUpdated: { type: Date, default: Date.now },
+  // BnexusAI personalization. Present on students too — the chat already reads
+  // and writes user.aiMemory for both portals, but without the schema field
+  // Mongoose strict mode silently dropped it for students, so their memory and
+  // saved model never persisted.
+  aiMemory: {
+    name: { type: String, default: '' },
+    job: { type: String, default: '' },
+    hobbies: { type: String, default: '' },
+    notes: { type: String, default: '' },
+    model: { type: String, default: '' }
+  },
   // Academic history
   previousSchool: {
     name: { type: String, default: '' },
@@ -317,6 +359,10 @@ const StudentSchema = new mongoose.Schema({
   },
   graduatedDate: { type: Date, default: null },
   transferredTo: { type: String, default: '' },
+  // The destination school as an id, so a transfer history can resolve the other
+  // side's name/logo long after the move. `transferredTo` above stays the
+  // human-readable name recorded by the older outbound-only lifecycle flow.
+  transferredToSchoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', default: null },
   withdrawnDate: { type: Date, default: null },
   transferReason: { type: String, default: '' },
   academicHistory: { type: [AcademicHistoryEntrySubdoc], default: [] }
@@ -397,7 +443,12 @@ const SubjectSchema = new mongoose.Schema({
   gradeLevel: { type: Number, required: true },
   stream: { type: String, default: null },
   isEes: { type: Boolean, default: false }
-});
+}, { timestamps: true });
+// The subject directory is always school-scoped and usually filtered by grade
+// and stream. This is deliberately not unique: legacy databases may already
+// contain duplicate configurations, and the API reports those as curriculum
+// health issues instead of failing index creation on boot.
+SubjectSchema.index({ schoolId: 1, gradeLevel: 1, stream: 1, name: 1 });
 
 const TeacherAssignmentSchema = new mongoose.Schema({
   adminId: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin', required: true },
@@ -445,11 +496,24 @@ const ExamSchema = new mongoose.Schema({
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin', required: true },
   subjectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Subject', default: null },
   maxMarks: { type: Number, default: 10 },
+  // Contribution of this exam to the final subject mark (out of 100), kept
+  // deliberately separate from maxMarks (the raw maximum a student can score on
+  // the paper). They often differ: a 40-mark paper may be worth only 20 of the
+  // final grade. Left null on legacy exams, where maxMarks acted as the weight.
+  weight: { type: Number, default: null, min: 0, max: 100 },
   semester: { type: Number, enum: [1, 2], default: 1 },
   academicYear: { type: String, default: '' },
   // Whether this exam's result contributes to the student's final mark.
   // Set by the exam creator. Informational exams (false) never write to Mark.
   includeInFinalMark: { type: Boolean, default: true },
+  // Proctoring. When enabled (default), the server records in-page proctoring
+  // signals and, when the browser extension is present, tab/URL activity. This is
+  // report-only: observations are shown to staff and never auto-submit or fail a
+  // paper. `requireProctorExtension` additionally refuses to open the paper until
+  // the extension is detected; it is off by default so schools without the
+  // extension can still run exams.
+  proctorEnabled: { type: Boolean, default: true },
+  requireProctorExtension: { type: Boolean, default: false },
   // On-screen calculator for exams that need one (maths, physics, chemistry).
   // The creator decides whether it is offered at all; when it is, each student
   // must enter this exam's password to open it, so one student cannot simply
@@ -531,6 +595,19 @@ const QuestionBankSchema = new mongoose.Schema({
   // "rotate these stale questions" and keeps popular items visible in the UI.
   timesUsed: { type: Number, default: 0 },
   lastUsedAt: { type: Date, default: null },
+  // Platform-wide pool (item 17). A shared question is readable by every
+  // school's authors on top of its own school, which is what lets a regional
+  // gateway paper draw on one bank instead of ten copies of the same list.
+  // Sharing is per question, never a whole bank: whoever wrote it decides.
+  shared: { type: Boolean, default: false },
+  sharedAt: { type: Date, default: null },
+  sharedBy: { type: String, default: '' },
+  // Provenance for questions filed automatically when an exam ends. `sourceExamQid`
+  // is what makes the archive idempotent — the same paper being closed twice
+  // (a reopen and a re-close) must not file its questions twice.
+  sourceExamId: { type: mongoose.Schema.Types.ObjectId, ref: 'Exam', default: null },
+  sourceExamQid: { type: mongoose.Schema.Types.ObjectId, default: null },
+  sourceExamTitle: { type: String, default: '' },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin', default: null },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now }
@@ -539,6 +616,42 @@ const QuestionBankSchema = new mongoose.Schema({
 // index that exact access pattern.
 QuestionBankSchema.index({ schoolId: 1, subjectId: 1, gradeLevel: 1, createdAt: -1 });
 QuestionBankSchema.index({ schoolId: 1, tags: 1 });
+// The platform pool browses shared questions by grade/subject across schools.
+QuestionBankSchema.index({ shared: 1, gradeLevel: 1, subjectId: 1, createdAt: -1 });
+// Filing an ended exam's paper is idempotent per question.
+QuestionBankSchema.index({ sourceExamQid: 1 }, { unique: true, sparse: true });
+
+// One proctoring observation. Typed rather than a free-form Object so a
+// malformed or hostile payload cannot smuggle arbitrary fields into the
+// database and every consumer can rely on the shape. The set of allowed `type`
+// values is owned by the server (services/proctor.js) and enforced in the
+// ingest routes, never taken on trust from the page or the extension.
+const ProctorEventSchema = new mongoose.Schema({
+  type: { type: String, required: true },
+  // Where the observation came from: the exam page itself, the browser
+  // extension, or an invigilator flagging the student by hand.
+  source: { type: String, enum: ['page', 'extension', 'admin'], default: 'page' },
+  at: { type: Date, default: Date.now },
+  // How long the student was away, for focus-loss events (tab switch / window
+  // blur). Zero for instantaneous events such as a copy or a blocked shortcut.
+  durationMs: { type: Number, default: 0 },
+  // For browsing events only: origin + path of the tab that took focus. The
+  // query string is stripped before storage so a proctoring log never becomes a
+  // credential/identifier leak.
+  url: { type: String, default: '' },
+  title: { type: String, default: '' },
+  // Keyboard forensics, e.g. 'Ctrl+P', 'F12', 'PrintScreen'.
+  keyCombo: { type: String, default: '' },
+  detail: { type: String, default: '' },
+  // `note` is the pre-existing admin-flag field; kept so historical rows still
+  // render. New rows write `detail`.
+  note: { type: String, default: '' },
+  // Running violation total at the moment of the event, so a timeline can be
+  // read without replaying the whole array.
+  total: { type: Number, default: 0 },
+  // Set when an invigilator flags the student by hand.
+  by: { type: String, default: '' }
+}, { _id: false });
 
 const ExamSessionSchema = new mongoose.Schema({
   examId: { type: mongoose.Schema.Types.ObjectId, ref: 'Exam', required: true },
@@ -547,8 +660,19 @@ const ExamSessionSchema = new mongoose.Schema({
   startTime: { type: Date, default: Date.now },
   endTime: { type: Date, required: true },
   status: { type: String, enum: ['in_progress', 'submitted', 'invalidated'], default: 'in_progress' },
+  // `cheatFlags` is the running total (kept for the live board and the behaviour
+  // score); `cheatEvents` is the durable per-observation record the proctor
+  // report reads. Proctoring is report-only: no count here ever auto-submits or
+  // fails a paper.
   cheatFlags: { type: Number, default: 0 },
-  cheatEvents: { type: [Object], default: [] },
+  cheatEvents: { type: [ProctorEventSchema], default: [] },
+  // The browser extension is best-effort: a student who never installs it can
+  // still sit the exam, but the paper records that it never checked in so an
+  // invigilator knows the tab/URL coverage was partial rather than clean.
+  proctorExtensionSeen: { type: Boolean, default: false },
+  proctorExtensionVersion: { type: String, default: '' },
+  // When the student acknowledged the monitoring notice on the start screen.
+  monitoringConsentAt: { type: Date, default: null },
   // Calculator state, kept separate from the proctoring counters above.
   // Using an allowed calculator is not cheating, so an unlock must never touch
   // cheatFlags — otherwise legitimate use would push a student towards the
@@ -566,6 +690,11 @@ const ExamSessionSchema = new mongoose.Schema({
   score: { type: Number, default: null },
   createdAt: { type: Date, default: Date.now }
 });
+
+// The per-exam proctor report lists every sitting, most-flagged first.
+ExamSessionSchema.index({ examId: 1, cheatFlags: -1 });
+// The school-wide report orders observations by time across exams.
+ExamSessionSchema.index({ schoolId: 1, 'cheatEvents.at': -1 });
 
 const ExamAnswerSchema = new mongoose.Schema({
   sessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'ExamSession', required: true },
@@ -616,17 +745,25 @@ const MessageSchema = new mongoose.Schema({
   isEdited: { type: Boolean, default: false },
   isDeleted: { type: Boolean, default: false },
   isRead: { type: Boolean, default: false },
+  // A lightweight quote of the message being answered: enough to paint the reply
+  // preview (who + a short excerpt) without a second lookup, and enough to jump
+  // back to the original by id. Additive and optional, so old messages are valid.
+  replyTo: {
+    msgId: { type: String, default: '' },
+    senderName: { type: String, default: '' },
+    preview: { type: String, default: '' }
+  },
   createdAt: { type: Date, default: Date.now }
 });
 
 const NotificationSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
-  type: { type: String, enum: ['ad', 'announcement', 'warning', 'system', 'exam', 'chat', 'assignment', 'grade', 'friend_request', 'media', 'behavior'], default: 'system' },
+  type: { type: String, enum: ['ad', 'announcement', 'warning', 'system', 'exam', 'event', 'exam_schedule', 'chat', 'assignment', 'grade', 'friend_request', 'media', 'behavior'], default: 'system' },
   title: { type: String, default: '' },
   targetStudent: { type: String, default: null },
   content: { type: String, required: true },
   // Who may receive this notification.
-  recipientType: { type: String, enum: ['student', 'admin', 'all'], default: 'student' },
+  recipientType: { type: String, enum: ['student', 'admin', 'parent', 'all'], default: 'student' },
   // Empty string => group/broadcast (delivered via audiences). Non-empty => single recipient.
   recipientId: { type: String, default: '' },
   // Announcement target codes, e.g. all_students, grade_11, all_teachers,
@@ -644,6 +781,46 @@ const NotificationSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 
+// Per-user notification controls surfaced on the Profile page. A missing row
+// means "everything on", so no backfill is required; the dispatcher treats
+// absence as email-on / in-app-on. `categories` is a free-form opt-out map keyed
+// by the notification category ('resources', 'absence', 'reports', 'general').
+const NotificationPreferenceSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  userType: { type: String, enum: ['student', 'admin', 'parent'], required: true },
+  userId: { type: String, required: true },
+  email: { type: String, default: '' },
+  emailEnabled: { type: Boolean, default: true },
+  inAppEnabled: { type: Boolean, default: true },
+  categories: { type: Object, default: {} },
+  updatedAt: { type: Date, default: Date.now }
+});
+NotificationPreferenceSchema.index({ schoolId: 1, userType: 1, userId: 1 }, { unique: true });
+
+// Director-defined staff groupings (administrative, Natural Science, Sports,
+// Support, ...). Primarily organisational labels -- the academics assign
+// teachers to them for grouping and reporting. On top of the label a category
+// may carry EXTRA capabilities (`permissions`, permission-matrix strings from
+// auth/permissions.js): they widen what the member's role can do, never narrow
+// it, and only the director can set them.
+const StaffCategorySchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  name: { type: String, required: true },
+  description: { type: String, default: '' },
+  // Visual identity is optional and only ever a key from the catalogue. A
+  // category's name, icon and colour are organisational labels; they never
+  // influence authorization.
+  color: { type: String, default: '' },
+  icon: { type: String, default: '' },
+  permissions: { type: [String], default: [] },
+  createdBy: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+  // Existing categories predate this field. They read back as undefined and the
+  // UI says "Not recorded" rather than inventing an update date.
+  updatedAt: { type: Date, default: Date.now }
+});
+StaffCategorySchema.index({ schoolId: 1, name: 1 }, { unique: true });
+
 const StudentWarningSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
   studentId: { type: String, required: true },
@@ -651,6 +828,22 @@ const StudentWarningSchema = new mongoose.Schema({
   message: { type: String, required: true },
   reason: { type: String, default: '' },
   issuedBy: { type: String, default: 'AI' },
+  issuedByName: { type: String, default: '' },
+  isRead: { type: Boolean, default: false },
+  sentAt: { type: Date, default: Date.now }
+});
+
+// Warnings issued to staff (admins/teachers). Recipient is identified by
+// the Admin document _id (stored as a string for compatibility).
+const StaffWarningSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  recipientId: { type: String, required: true },
+  recipientRole: { type: String, default: '' },
+  level: { type: String, enum: ['Soft', 'Strict', 'Final', 'Admin Action'], default: 'Soft' },
+  message: { type: String, required: true },
+  reason: { type: String, default: '' },
+  issuedBy: { type: String, default: 'AI' },
+  issuedByName: { type: String, default: '' },
   isRead: { type: Boolean, default: false },
   sentAt: { type: Date, default: Date.now }
 });
@@ -679,11 +872,17 @@ const ReportSchema = new mongoose.Schema({
 });
 
 const AuditLogSchema = new mongoose.Schema({
-  // Nullable: platform-level events (payment plan changes, billing runs) belong
-  // to no single school. School-scoped queries filter on a real value, so a
-  // null here never leaks into a school's trail.
+  // Nullable: platform-level events belong to no single school. School-scoped
+  // queries filter on a real value, so a null here never leaks into a school's
+  // trail.
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', default: null },
-  actorType: { type: String, enum: ['admin', 'superadmin', 'system', 'ai'], default: 'system' },
+  // student/parent: a student or family member editing their own profile, so
+  // the trail can say whose change it was rather than lumping it into 'system'.
+  actorType: {
+    type: String,
+    enum: ['admin', 'director', 'academics', 'homeroom_teacher', 'subject_teacher', 'registrar', 'cafeteria_manager', 'superadmin', 'student', 'parent', 'system', 'ai'],
+    default: 'system'
+  },
   actorId: { type: String, default: '' },
   action: { type: String, required: true },
   targetType: { type: String, default: '' },
@@ -691,6 +890,12 @@ const AuditLogSchema = new mongoose.Schema({
   details: { type: Object, default: {} },
   createdAt: { type: Date, default: Date.now }
 });
+// The activity centre always asks school-first and newest-first. Action and
+// actor filters ride on top of that same prefix, so the compound indexes let a
+// large school page through its trail without a collection scan.
+AuditLogSchema.index({ schoolId: 1, createdAt: -1 });
+AuditLogSchema.index({ schoolId: 1, action: 1, createdAt: -1 });
+AuditLogSchema.index({ schoolId: 1, actorType: 1, createdAt: -1 });
 
 const LearningResourceSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
@@ -702,6 +907,12 @@ const LearningResourceSchema = new mongoose.Schema({
   fileType: { type: String, enum: ['book', 'document', 'video', 'audio', 'other'], default: 'document' },
   thumbnailPath: { type: String, default: '' },
   category: { type: String, enum: ['#books', '#videos', '#audios', '#documents', '#others'], default: '#documents' },
+  // Subject and grade drive the "find me the Grade 7 physics notes" search the
+  // library is built around. subjectName is denormalised so a list renders
+  // without a lookup and survives a subject being renamed or removed.
+  subjectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Subject', default: null },
+  subjectName: { type: String, default: '' },
+  gradeLevel: { type: Number, default: null },
   uploadedByType: { type: String, enum: ['admin', 'student'], default: 'student' },
   uploadedById: { type: String, default: '' },
   uploaderName: { type: String, default: '' },
@@ -710,6 +921,10 @@ const LearningResourceSchema = new mongoose.Schema({
   downloadCount: { type: Number, default: 0 },
   createdAt: { type: Date, default: Date.now }
 });
+// The library is always browsed school-first, then by status; the new subject /
+// grade / keyword filters all ride on top of that.
+LearningResourceSchema.index({ schoolId: 1, status: 1, createdAt: -1 });
+LearningResourceSchema.index({ schoolId: 1, subjectId: 1, gradeLevel: 1 });
 
 const ResourceReactionSchema = new mongoose.Schema({
   resourceId: { type: mongoose.Schema.Types.ObjectId, ref: 'LearningResource', required: true },
@@ -742,8 +957,127 @@ const StudyPlanSchema = new mongoose.Schema({
   html: { type: String, default: '' },
   status: { type: String, enum: ['generating', 'ready', 'failed'], default: 'generating' },
   error: { type: String, default: '' },
+  // Structured breakdown of the plan so the planner can tick items off, rather
+  // than only reading the generated HTML.
+  items: {
+    type: [{
+      title: String,
+      subject: String,
+      dueDate: Date,
+      // Wall-clock window for the session, stored as "HH:MM" so the plan can be
+      // read as a day schedule. endTime is optional; the client derives one from
+      // startTime + durationMinutes when it is not set.
+      startTime: { type: String, default: '' },
+      endTime: { type: String, default: '' },
+      durationMinutes: Number,
+      done: Boolean
+    }],
+    default: []
+  },
+  // Set when this plan was accepted from a recommendation, so the plan links
+  // back to the goal it was created for.
+  goalId: { type: mongoose.Schema.Types.ObjectId, ref: 'StudentGoal', default: null },
+  source: { type: String, enum: ['manual', 'recommendation', 'goal'], default: 'manual' },
+  notes: { type: String, default: '' },
+  startDate: { type: Date, default: null },
+  endDate: { type: Date, default: null },
+  // Archiving keeps a plan out of the default list without destroying the work
+  // the student already ticked off.
+  archived: { type: Boolean, default: false },
   createdAt: { type: Date, default: Date.now }
 });
+
+// A personal study goal a student sets for themselves, or accepts from a
+// recommendation. A goal is a self-declared intention, never a prediction:
+// baselineValue is a snapshot of what was true when the goal was created, so a
+// later progress view compares against a real starting point instead of
+// treating the latest value as if it were the baseline.
+const StudentGoalSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  studentId: { type: String, required: true },
+  type: {
+    type: String,
+    enum: ['subject_target', 'exam_target', 'improvement', 'study_consistency', 'practice_completion', 'revision_completion', 'semester_average', 'yearly_average'],
+    default: 'subject_target'
+  },
+  title: { type: String, required: true },
+  description: { type: String, default: '' },
+  subject: { type: String, default: '' },
+  // The number the goal is measured against: a score for subject targets, a
+  // percentage for averages, or a count for consistency/completion goals.
+  targetValue: { type: Number, default: null },
+  // What was true when the goal was created. Kept so progress is measured from a
+  // real baseline rather than the latest value being mistaken for the start.
+  baselineValue: { type: Number, default: null },
+  unit: { type: String, default: 'score' },
+  examId: { type: mongoose.Schema.Types.ObjectId, ref: 'Exam', default: null },
+  deadline: { type: Date, default: null },
+  startDate: { type: Date, default: null },
+  priority: { type: String, enum: ['low', 'medium', 'high'], default: 'medium' },
+  notes: { type: String, default: '' },
+  status: { type: String, enum: ['active', 'achieved', 'archived'], default: 'active' },
+  source: { type: String, enum: ['student', 'recommendation'], default: 'student' },
+  recKey: { type: String, default: '' },
+  // Every status change is stamped so the detail view can show a real timeline
+  // instead of reconstructing one from updatedAt.
+  history: {
+    type: [{ status: String, at: { type: Date, default: Date.now }, note: String }],
+    default: []
+  },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+StudentGoalSchema.index({ schoolId: 1, studentId: 1, status: 1 });
+
+// A single to-do on a student's planner. Tasks can come from a goal, a study
+// plan, a recommendation, or the student directly, but they are always editable
+// and deletable: accepting a recommendation proposes tasks, it never locks them in.
+const PlannerTaskSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  studentId: { type: String, required: true },
+  title: { type: String, required: true },
+  subject: { type: String, default: '' },
+  goalId: { type: mongoose.Schema.Types.ObjectId, ref: 'StudentGoal', default: null },
+  planId: { type: mongoose.Schema.Types.ObjectId, ref: 'StudyPlan', default: null },
+  dueDate: { type: Date, default: null },
+  durationMinutes: { type: Number, default: 30 },
+  priority: { type: String, enum: ['low', 'medium', 'high'], default: 'medium' },
+  status: { type: String, enum: ['todo', 'done'], default: 'todo' },
+  source: { type: String, enum: ['manual', 'recommendation', 'plan', 'goal'], default: 'manual' },
+  recKey: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+  completedAt: { type: Date, default: null }
+});
+PlannerTaskSchema.index({ schoolId: 1, studentId: 1, status: 1, dueDate: 1 });
+
+// Remembers that a student dismissed (or accepted) a recommendation. The
+// contextHash pins the state to the academic data that produced the advice, so a
+// dismissal holds until a new result or upcoming exam arrives -- at which point
+// the recommendation is allowed to resurface rather than being hidden forever.
+const RecommendationStateSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  studentId: { type: String, required: true },
+  recKey: { type: String, required: true },
+  status: { type: String, enum: ['dismissed', 'accepted'], default: 'dismissed' },
+  contextHash: { type: String, default: '' },
+  reason: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+RecommendationStateSchema.index({ schoolId: 1, studentId: 1, recKey: 1 }, { unique: true });
+
+// A short written reflection a student keeps about how their planning is going:
+// what worked, what got in the way, what they will try next. It is the student's
+// own words, so it is stored verbatim and never scored or summarised into a grade.
+const PlannerReflectionSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  studentId: { type: String, required: true },
+  area: { type: String, default: 'general' },
+  content: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+PlannerReflectionSchema.index({ schoolId: 1, studentId: 1, createdAt: -1 });
 
 // A self-test quiz the student asked BnexusAI to write for themselves: they pick
 // a subject, a topic, a difficulty and how many questions they want, then answer
@@ -756,7 +1090,10 @@ const PracticeQuizQuestionSchema = new mongoose.Schema({
   // be thrown off by a model that rewords the option in its explanation.
   correctIndex: { type: Number, default: 0 },
   explanation: { type: String, default: '' },
-  points: { type: Number, default: 1 }
+  points: { type: Number, default: 1 },
+  // Both kinds grade through the same option-index path. True/false is stored as
+  // ["True", "False"] so the player and review screen need no special scorer.
+  kind: { type: String, enum: ['mcq', 'true_false'], default: 'mcq' }
 }, { _id: true });
 
 const PracticeQuizSchema = new mongoose.Schema({
@@ -766,9 +1103,18 @@ const PracticeQuizSchema = new mongoose.Schema({
   topic: { type: String, required: true },
   difficulty: { type: String, enum: ['easy', 'medium', 'hard'], default: 'medium' },
   questionCount: { type: Number, default: 5 },
+  instructions: { type: String, default: '' },
+  questionTypes: { type: [String], default: ['mcq'] },
+  timeLimitSeconds: { type: Number, default: 0 },
+  randomizeQuestions: { type: Boolean, default: false },
+  randomizeOptions: { type: Boolean, default: false },
   questions: { type: [PracticeQuizQuestionSchema], default: [] },
   // questionId -> the option index the student picked. Null/absent = skipped.
   answers: { type: [{ questionId: String, selectedIndex: Number, isCorrect: Boolean }], default: [] },
+  // Autosaved answers while the quiz is open. `answers` is only written at
+  // submission, so a draft can be replaced freely without implying a result.
+  draftAnswers: { type: [{ questionId: String, selectedIndex: Number }], default: [] },
+  markedQuestionIds: { type: [String], default: [] },
   score: { type: Number, default: null },
   totalPoints: { type: Number, default: 0 },
   percentage: { type: Number, default: null },
@@ -776,6 +1122,12 @@ const PracticeQuizSchema = new mongoose.Schema({
   error: { type: String, default: '' },
   // Which AI provider actually answered, so the UI can be honest about it.
   provider: { type: String, default: '' },
+  // Which model generated the quiz (stored so the UI can name it, and so a
+  // failed quiz can be retried with the same model the student chose).
+  model: { type: String, default: '' },
+  startedAt: { type: Date, default: null },
+  lastSavedAt: { type: Date, default: null },
+  timeSpentSeconds: { type: Number, default: 0 },
   createdAt: { type: Date, default: Date.now },
   completedAt: { type: Date, default: null }
 });
@@ -811,10 +1163,17 @@ const PracticeQuizAttemptSchema = new mongoose.Schema({
   assignmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'PracticeQuizAssignment', required: true },
   studentId: { type: String, required: true },
   answers: { type: [{ questionId: String, selectedIndex: Number, isCorrect: Boolean }], default: [] },
+  draftAnswers: { type: [{ questionId: String, selectedIndex: Number }], default: [] },
+  markedQuestionIds: { type: [String], default: [] },
+  // Legacy rows have no status field; readers treat anything other than
+  // `in_progress` as a completed attempt.
+  status: { type: String, enum: ['in_progress', 'completed'], default: 'completed' },
   score: { type: Number, default: 0 },
   totalPoints: { type: Number, default: 0 },
   percentage: { type: Number, default: 0 },
   startedAt: { type: Date, default: Date.now },
+  lastSavedAt: { type: Date, default: null },
+  timeSpentSeconds: { type: Number, default: 0 },
   completedAt: { type: Date, default: null }
 });
 // One attempt per student per assignment; a resubmit is rejected, not merged.
@@ -844,10 +1203,34 @@ const ExamScheduleSchema = new mongoose.Schema({
 });
 ExamScheduleSchema.index({ schoolId: 1, date: 1, gradeLevel: 1 });
 
+// A piece of learning the student chose to keep in their own BnexusAI Learning
+// Studio: a saved explanation, a summary, a flashcard set, a revision plan, a
+// practice-quiz summary, or a free note. Owner-scoped by (schoolId, studentId):
+// it is private study material and is never readable by anyone else. `payload`
+// holds the tool-specific shape (strings, arrays of cards, etc.) without a
+// schema change per tool.
+const StudyItemSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  studentId: { type: String, required: true },
+  kind: {
+    type: String,
+    enum: ['explanation', 'summary', 'flashcards', 'quiz', 'plan', 'note'],
+    default: 'note'
+  },
+  title: { type: String, required: true },
+  subject: { type: String, default: '' },
+  topic: { type: String, default: '' },
+  body: { type: String, default: '' },
+  payload: { type: mongoose.Schema.Types.Mixed, default: null },
+  createdAt: { type: Date, default: Date.now }
+});
+StudyItemSchema.index({ schoolId: 1, studentId: 1, createdAt: -1 });
+
 // Rating: anonymous per-voter, per-target review. Holds one score per criterion
 // (from the admin-defined criteria for that target type) plus an optional review
-// note. Voter identity is NOT exposed to other students (anonymous voting).
-// Admins and (for teachers) the rated teacher may inspect voterId / reviews.
+// note. The voterId below is a private duplicate-submission guard: it is never
+// returned by a summary or history API. Students and rated teachers see
+// aggregate results and anonymous reviews only.
 const RatingSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
   targetType: { type: String, enum: ['learningResource', 'teacher', 'subject', 'exam', 'service'], required: true },
@@ -859,6 +1242,8 @@ const RatingSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 RatingSchema.index({ schoolId: 1, targetType: 1, targetId: 1, voterId: 1 }, { unique: true });
+// "My submissions" reads every rating for one signed-in student, newest first.
+RatingSchema.index({ schoolId: 1, voterId: 1, targetType: 1, createdAt: -1 });
 
 // Admin-defined rating criteria per target type (e.g. teacher: "Teaching skill",
 // "Finishing portion"; exam: "Compatibility", "Quality"). Students rate each
@@ -893,6 +1278,19 @@ const DiscussionPostSchema = new mongoose.Schema({
   mediaUrl: { type: String, default: '' },
   status: { type: String, enum: ['active', 'hidden', 'reported'], default: 'active' },
   reportCount: { type: Number, default: 0 },
+  pinned: { type: Boolean, default: false },
+  pinnedAt: { type: Date, default: null },
+  editedAt: { type: Date, default: null },
+  reactions: {
+    type: [{
+      _id: false,
+      userType: { type: String, enum: ['student', 'admin'] },
+      userId: { type: String },
+      kind: { type: String },
+      createdAt: { type: Date, default: Date.now }
+    }],
+    default: []
+  },
   createdAt: { type: Date, default: Date.now }
 });
 
@@ -906,10 +1304,22 @@ const DiscussionCommentSchema = new mongoose.Schema({
   body: { type: String, required: true },
   status: { type: String, enum: ['active', 'hidden', 'reported'], default: 'active' },
   reportCount: { type: Number, default: 0 },
+  editedAt: { type: Date, default: null },
+  reactions: {
+    type: [{
+      _id: false,
+      userType: { type: String, enum: ['student', 'admin'] },
+      userId: { type: String },
+      kind: { type: String },
+      createdAt: { type: Date, default: Date.now }
+    }],
+    default: []
+  },
   createdAt: { type: Date, default: Date.now }
 });
 
 const StudentVerificationSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
   studentId: { type: String, required: true },
   token: { type: String, required: true },
   verified: { type: Boolean, default: false },
@@ -938,11 +1348,100 @@ const AttendanceSchema = new mongoose.Schema({
   date: { type: String, required: true },
   status: { type: String, enum: ['present', 'absent', 'late', 'excused', 'granted_leave', 'approved_absence'], default: 'present' },
   reason: { type: String, default: '' },
+  // An approved absence explanation never changes the attendance fact. It adds
+  // a structured classification beside `status`, so reports can tell a sick
+  // absence from an unexplained one while the student is still counted absent.
+  // `absenceReasonCategory` keeps the value the family/student selected;
+  // `attendanceClassification` is the reporting code derived from it.
+  absenceReasonCategory: { type: String, default: '' },
+  absenceReasonCode: { type: String, default: '' },
+  absenceReasonLabel: { type: String, default: '' },
+  attendanceClassification: { type: String, default: '' },
+  absenceExplanationStatus: {
+    type: String,
+    enum: ['', 'pending', 'approved', 'rejected'],
+    default: ''
+  },
+  absenceRequestId: { type: String, default: '' },
+  leaveRequestId: { type: String, default: '' },
+  absenceExplanationReviewedAt: { type: Date, default: null },
+  // Append-only audit trail for every automatic or reviewer-driven change. The
+  // current status is never overwritten without leaving the previous value here.
+  statusHistory: [{
+    status: { type: String, default: '' },
+    previousStatus: { type: String, default: '' },
+    action: { type: String, default: '' },
+    reason: { type: String, default: '' },
+    changedByType: { type: String, default: '' },
+    changedById: { type: String, default: '' },
+    changedAt: { type: Date, default: Date.now }
+  }],
+  updatedAt: { type: Date, default: Date.now },
   recordedByType: { type: String, default: 'admin' },
   recordedById: { type: String, default: '' },
   createdAt: { type: Date, default: Date.now }
 });
 AttendanceSchema.index({ schoolId: 1, studentId: 1, date: 1 }, { unique: true });
+// Date-first index for the school-wide overview, daily class summaries and
+// exports. The unique index above starts with studentId, so a date-range query
+// would otherwise scan every register row for the school.
+AttendanceSchema.index({ schoolId: 1, date: 1, status: 1 });
+
+// The family-facing side of attendance: one row per student per day the register
+// marked them absent or late. It carries the date, the teacher's reason, whether
+// the family has acknowledged it, and the reason the family gives back. Unique
+// per day, like Attendance, so re-marking a register updates the same alert
+// rather than stacking duplicates.
+//
+// A notice is also resolved when the register is corrected to present/excused.
+// Keeping the row instead of deleting it preserves the fact that an alert was
+// raised, while `resolvedAt` stops it appearing in the active follow-up queue.
+const AttendanceNoticeSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  studentId: { type: String, required: true },
+  date: { type: String, required: true },
+  status: { type: String, enum: ['absent', 'late'], required: true },
+  reason: { type: String, default: '' },
+  recordedByType: { type: String, default: 'admin' },
+  recordedById: { type: String, default: '' },
+  recordedByName: { type: String, default: '' },
+  notifiedAt: { type: Date, default: null },
+  // Delivery truth is deliberately separate from acknowledgement. `pending`
+  // means no attempt has completed, `sent` means at least one channel accepted
+  // the alert, and `failed` means the school has no deliverable channel (for
+  // example, no parent account linked). Legacy rows fall back to notifiedAt.
+  notificationStatus: {
+    type: String,
+    enum: ['pending', 'sent', 'failed'],
+    default: 'pending'
+  },
+  notificationChannels: { type: [String], default: [] },
+  notificationDetail: { type: String, default: '' },
+  lastNotifiedAt: { type: Date, default: null },
+  notificationAttempts: { type: Number, default: 0 },
+  acknowledged: { type: Boolean, default: false },
+  acknowledgedBy: { type: String, default: '' },
+  acknowledgedAt: { type: Date, default: null },
+  parentReason: { type: String, default: '' },
+  resolvedAt: { type: Date, default: null },
+  resolvedByType: { type: String, default: '' },
+  resolvedById: { type: String, default: '' },
+  resolvedStatus: { type: String, default: '' },
+  // Administrative follow-up notes are append-only so the office can see who
+  // acted on a family reply and when, without rewriting the family's answer.
+  followUps: [{
+    note: { type: String, default: '' },
+    byType: { type: String, default: '' },
+    byId: { type: String, default: '' },
+    byName: { type: String, default: '' },
+    at: { type: Date, default: Date.now }
+  }],
+  updatedAt: { type: Date, default: Date.now },
+  createdAt: { type: Date, default: Date.now }
+});
+AttendanceNoticeSchema.index({ schoolId: 1, studentId: 1, date: 1 }, { unique: true });
+AttendanceNoticeSchema.index({ schoolId: 1, date: -1 });
+AttendanceNoticeSchema.index({ schoolId: 1, resolvedAt: 1, acknowledged: 1, date: -1 });
 
 // One row per student per meal per day. The unique index is what actually stops
 // a double-serving: the check-and-insert in the route can race with itself when
@@ -987,19 +1486,106 @@ const MealMenuSchema = new mongoose.Schema({
 });
 MealMenuSchema.index({ schoolId: 1, dayOfWeek: 1, mealType: 1 }, { unique: true });
 
+// The school's serving windows for the three meals, in "HH:MM" 24-hour form.
+// One document per school; the station reads it to decide which meal is being
+// served right now, so a school that runs a late breakfast or an early dinner
+// is no longer forced into the hard-coded 4-11 / 11-16 / 16-24 defaults.
+const MealSettingSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true, unique: true },
+  windows: {
+    breakfast: { from: { type: String, default: '' }, to: { type: String, default: '' } },
+    lunch: { from: { type: String, default: '' }, to: { type: String, default: '' } },
+    dinner: { from: { type: String, default: '' }, to: { type: String, default: '' } }
+  },
+  updatedBy: { type: String, default: '' },
+  updatedAt: { type: Date, default: Date.now }
+});
+
+// A weekly class lesson. The original schema stored only grade/section/day/
+// period plus denormalised names; every field added below is optional so an
+// existing row keeps working and a school with no timetable configuration still
+// has a usable default week.
 const TimetableEntrySchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  // null means a legacy row that predates academic-year scoping. Readers treat
+  // those rows as belonging to the current year until they are next edited.
+  academicYearId: { type: mongoose.Schema.Types.ObjectId, ref: 'AcademicYear', default: null },
   gradeLevel: { type: Number, required: true },
   section: { type: String, default: '' },
   stream: { type: String, default: '' },
   day: { type: Number, required: true },
   period: { type: Number, required: true },
+  startTime: { type: String, default: '' },
+  endTime: { type: String, default: '' },
   subjectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Subject', default: null },
   subjectName: { type: String, default: '' },
   teacherId: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin', default: null },
   teacherName: { type: String, default: '' },
-  room: { type: String, default: '' }
+  // A stable room relationship when the school has a Classroom catalogue. The
+  // free-text `room` remains the fallback for legacy slots and rooms entered
+  // before the catalogue existed.
+  roomId: { type: mongoose.Schema.Types.ObjectId, ref: 'Classroom', default: null },
+  room: { type: String, default: '' },
+  notes: { type: String, default: '' },
+  createdBy: { type: String, default: '' },
+  updatedBy: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
 });
+// Deliberately not unique: legacy databases may already contain two rows for
+// one slot. The timetable service reports and prevents new duplicates instead
+// of failing index creation during boot.
+TimetableEntrySchema.index({ schoolId: 1, academicYearId: 1, gradeLevel: 1, section: 1, day: 1, period: 1 });
+TimetableEntrySchema.index({ schoolId: 1, academicYearId: 1, teacherId: 1, day: 1, period: 1 });
+TimetableEntrySchema.index({ schoolId: 1, academicYearId: 1, roomId: 1, day: 1, period: 1 });
+
+// The school day: which days are taught, which periods exist, when they start
+// and end, and where breaks and lunch sit. One configuration per school and
+// academic year; null is the school-wide default used before any year exists.
+const TimetableConfigSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  academicYearId: { type: mongoose.Schema.Types.ObjectId, ref: 'AcademicYear', default: null },
+  name: { type: String, default: 'Standard week', trim: true },
+  days: { type: [String], default: [] },
+  periods: {
+    type: [{
+      number: { type: Number, default: null },
+      label: { type: String, default: '', trim: true },
+      startTime: { type: String, default: '' },
+      endTime: { type: String, default: '' },
+      kind: { type: String, enum: ['lesson', 'break', 'lunch'], default: 'lesson' }
+    }],
+    default: []
+  },
+  roomRequired: { type: Boolean, default: false },
+  updatedBy: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+TimetableConfigSchema.index({ schoolId: 1, academicYearId: 1 }, { unique: true });
+
+// Publication state for one class timetable. The lessons remain the source of
+// truth; this record records the draft/published lifecycle and version number
+// without duplicating the schedule itself.
+const TimetablePlanSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  academicYearId: { type: mongoose.Schema.Types.ObjectId, ref: 'AcademicYear', default: null },
+  gradeLevel: { type: Number, required: true },
+  section: { type: String, default: '' },
+  stream: { type: String, default: '' },
+  status: { type: String, enum: ['draft', 'published', 'changes_pending'], default: 'draft' },
+  version: { type: Number, default: 0 },
+  publishedAt: { type: Date, default: null },
+  publishedBy: { type: String, default: '' },
+  publishedByName: { type: String, default: '' },
+  updatedBy: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+TimetablePlanSchema.index(
+  { schoolId: 1, academicYearId: 1, gradeLevel: 1, section: 1 },
+  { unique: true }
+);
 
 const AssignmentSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
@@ -1014,6 +1600,13 @@ const AssignmentSchema = new mongoose.Schema({
   maxScore: { type: Number, default: 100 },
   filePath: { type: String, default: '' },
   fileName: { type: String, default: '' },
+  fileSize: { type: Number, default: 0 },
+  mimeType: { type: String, default: '' },
+  // Existing assignments were created immediately and read back as published.
+  // Keeping the same default preserves that behaviour while allowing a teacher
+  // to prepare a draft that students must never see.
+  status: { type: String, enum: ['draft', 'published'], default: 'published' },
+  publishedAt: { type: Date, default: Date.now },
   assignedByType: { type: String, default: 'admin' },
   assignedById: { type: String, default: '' },
   assignedByName: { type: String, default: '' },
@@ -1028,25 +1621,161 @@ const AssignmentSubmissionSchema = new mongoose.Schema({
   content: { type: String, default: '' },
   filePath: { type: String, default: '' },
   fileName: { type: String, default: '' },
+  fileSize: { type: Number, default: 0 },
+  mimeType: { type: String, default: '' },
   status: { type: String, enum: ['submitted', 'graded'], default: 'submitted' },
   score: { type: Number, default: null },
   feedback: { type: String, default: '' },
-  submittedAt: { type: Date, default: Date.now }
+  // Stamped at submission time from the teacher's actual due date. It records
+  // what happened; it is not used to decide whether the submission is allowed,
+  // because the existing workflow accepts late work.
+  isLate: { type: Boolean, default: false },
+  submittedAt: { type: Date, default: Date.now },
+  gradedAt: { type: Date, default: null }
 });
 AssignmentSubmissionSchema.index({ schoolId: 1, assignmentId: 1, studentId: 1 }, { unique: true });
 
+// A private working copy that belongs to one student and one assignment. It is
+// deliberately a separate collection from AssignmentSubmission: saving a draft
+// must never look like handing work in. It is deleted the moment the real
+// submission is accepted.
+const AssignmentDraftSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  assignmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Assignment', required: true },
+  studentId: { type: String, required: true },
+  content: { type: String, default: '' },
+  filePath: { type: String, default: '' },
+  fileName: { type: String, default: '' },
+  fileSize: { type: Number, default: 0 },
+  mimeType: { type: String, default: '' },
+  updatedAt: { type: Date, default: Date.now }
+});
+AssignmentDraftSchema.index({ schoolId: 1, assignmentId: 1, studentId: 1 }, { unique: true });
+AssignmentDraftSchema.index({ schoolId: 1, studentId: 1, updatedAt: -1 });
+
+// Who an event is for. Empty class arrays mean "everyone in that group".
+// Kept as a subdocument rather than a free-form JSON blob so a malformed
+// audience written by an older client can never widen visibility silently.
+const EventAudienceSchema = new mongoose.Schema({
+  roles: {
+    type: [String],
+    enum: ['students', 'parents', 'staff'],
+    default: ['students', 'parents', 'staff']
+  },
+  grades: { type: [Number], default: [] },
+  sections: { type: [String], default: [] },
+  streams: { type: [String], default: [] },
+  staffRoles: { type: [String], default: [] }
+}, { _id: false });
+
+// School events used to be a flat "title + one date" record shown to every
+// student. The fields below are additive: `date`/`time` remain the canonical
+// start because every existing reader and the reminder job already use them,
+// while `endDate`/`endTime` let a sports day or exam week span several days.
 const SchoolEventSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
-  title: { type: String, required: true },
+  title: { type: String, required: true, trim: true },
+  summary: { type: String, default: '' },
   description: { type: String, default: '' },
   date: { type: String, required: true },
   time: { type: String, default: '' },
+  endDate: { type: String, default: '' },
+  endTime: { type: String, default: '' },
+  allDay: { type: Boolean, default: false },
   location: { type: String, default: '' },
+  locationType: {
+    type: String,
+    enum: ['campus', 'classroom', 'auditorium', 'sports_field', 'online', 'external', 'custom'],
+    default: 'campus'
+  },
+  // A classroom picked from the academic structure; `location` keeps the
+  // human-readable label so the event still renders if the room is renamed.
+  roomId: { type: mongoose.Schema.Types.ObjectId, ref: 'Classroom', default: null },
+  onlineUrl: { type: String, default: '' },
   category: { type: String, default: 'general' },
+  organizerName: { type: String, default: '' },
+  organizerId: { type: String, default: '' },
+  contactPerson: { type: String, default: '' },
+  contactEmail: { type: String, default: '' },
+  contactPhone: { type: String, default: '' },
+  coverImage: { type: String, default: '' },
+  audience: {
+    type: EventAudienceSchema,
+    default: () => ({ roles: ['students', 'parents', 'staff'], grades: [], sections: [], streams: [], staffRoles: [] })
+  },
+  // Explicit workflow state. Time-based states (upcoming/ongoing/completed)
+  // are derived from dates, never stored, so a stale record cannot claim to be
+  // ongoing after it ended.
+  //
+  // Published is the default for backward compatibility: events existed before
+  // this workflow and were visible to the whole school. The management route
+  // always sets `draft` explicitly for a new unpublished event, so the default
+  // only applies to legacy/direct writers that never knew about status.
+  status: { type: String, enum: ['draft', 'published', 'cancelled'], default: 'published' },
+  publishedAt: { type: Date, default: null },
+  publishedBy: { type: String, default: '' },
+  publishedByName: { type: String, default: '' },
+  cancelledAt: { type: Date, default: null },
+  cancelledBy: { type: String, default: '' },
+  cancelledByName: { type: String, default: '' },
+  cancellationReason: { type: String, default: '' },
+  // Registration. Capacity 0 means unlimited. The counter is authoritative for
+  // capacity checks and is only ever changed atomically alongside a registration
+  // row, so two simultaneous sign-ups cannot both take the last seat.
+  registrationEnabled: { type: Boolean, default: false },
+  registrationDeadline: { type: String, default: '' },
+  capacity: { type: Number, default: 0, min: 0 },
+  registrationCount: { type: Number, default: 0, min: 0 },
+  preparationInstructions: { type: String, default: '' },
+  participationNotes: { type: String, default: '' },
+  // Staff-only notes. Never serialised to students or parents.
+  internalNotes: { type: String, default: '' },
+  // Notification bookkeeping. `announcedAt` is the idempotency guard for the
+  // "new event" fan-out; edits only notify when a material field changed.
+  announcedAt: { type: Date, default: null },
+  lastNotifiedAt: { type: Date, default: null },
+  lastNotificationKind: { type: String, default: '' },
+  lastNotificationCount: { type: Number, default: 0 },
   createdByType: { type: String, default: 'admin' },
   createdById: { type: String, default: '' },
+  createdByName: { type: String, default: '' },
+  remindedAt: { type: Date, default: null },
+  updatedAt: { type: Date, default: Date.now },
   createdAt: { type: Date, default: Date.now }
 });
+
+// A legacy writer only knew `date`. Mirror it into `endDate` before validation
+// so date-range queries (planner, reminders, analytics) do not silently drop an
+// event that has no explicit end. The migration does the same for stored rows.
+SchoolEventSchema.pre('validate', function ensureEndDate() {
+  if (this.date && !this.endDate) this.endDate = this.date;
+});
+
+// The management centre filters by date/status, by category, and by author
+// (teachers only manage their own drafts); all three are index-backed.
+SchoolEventSchema.index({ schoolId: 1, date: 1, status: 1 });
+SchoolEventSchema.index({ schoolId: 1, endDate: 1 });
+SchoolEventSchema.index({ schoolId: 1, category: 1, date: 1 });
+SchoolEventSchema.index({ schoolId: 1, createdById: 1 });
+SchoolEventSchema.index({ schoolId: 1, status: 1, createdAt: -1 });
+
+// One row per person per event. The unique index is what actually prevents a
+// double-clicked Register button from creating two seats; the counter on the
+// event is adjusted only when this insert/re-activation succeeds.
+const EventRegistrationSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  eventId: { type: mongoose.Schema.Types.ObjectId, ref: 'SchoolEvent', required: true },
+  userType: { type: String, enum: ['student', 'parent'], required: true },
+  userId: { type: String, required: true },
+  userName: { type: String, default: '' },
+  userEmail: { type: String, default: '' },
+  status: { type: String, enum: ['registered', 'cancelled'], default: 'registered' },
+  registeredAt: { type: Date, default: Date.now },
+  cancelledAt: { type: Date, default: null },
+  createdAt: { type: Date, default: Date.now }
+});
+EventRegistrationSchema.index({ schoolId: 1, eventId: 1, userType: 1, userId: 1 }, { unique: true });
+EventRegistrationSchema.index({ schoolId: 1, eventId: 1, status: 1 });
 
 // ---------------- Family Portal: Parent accounts ----------------
 // A parent belongs to one school and is linked to one or more students
@@ -1116,6 +1845,10 @@ const RegistrationSchema = new mongoose.Schema({
     receiptFileName: { type: String, default: '' },
     receiptRawText: { type: String, default: '' },
     receiptExtracted: { type: Object, default: {} },
+    // Image fingerprints of the receipt (bytes + perceptual dHash) used to stop
+    // one receipt card being submitted for more than one student.
+    receiptSha256: { type: String, default: '' },
+    receiptPhash: { type: String, default: '' },
     duplicate: { type: Boolean, default: false },
     duplicateOf: { type: String, default: '' }
   },
@@ -1131,9 +1864,24 @@ const RegistrationSchema = new mongoose.Schema({
     studentUsername: { type: String, default: '' },
     parentUsername: { type: String, default: '' }
   },
+  // Outcome of the welcome emails sent on approval, so the registrar can see
+  // whether the login details actually reached the applicant (and why not).
+  credentialEmails: {
+    student: {
+      to: { type: String, default: '' },
+      sent: { type: Boolean, default: false },
+      error: { type: String, default: '' }
+    },
+    parent: {
+      to: { type: String, default: '' },
+      sent: { type: Boolean, default: false },
+      error: { type: String, default: '' }
+    },
+    sentAt: { type: Date, default: null }
+  },
   // Secret handed to the applicant when the wizard starts. The public wizard
   // endpoints (save progress, upload receipt, submit) are unauthenticated by
-  // necessity â€” this token is what stops anyone else from editing a
+  // necessity — this token is what stops anyone else from editing a
   // registration they do not own.
   applicantToken: { type: String, default: '' },
   createdAt: { type: Date, default: Date.now },
@@ -1142,6 +1890,7 @@ const RegistrationSchema = new mongoose.Schema({
 RegistrationSchema.index({ schoolId: 1, createdAt: -1 });
 RegistrationSchema.index({ 'payment.reference': 1 });
 RegistrationSchema.index({ 'payment.receiptExtracted.reference': 1 });
+RegistrationSchema.index({ schoolId: 1, 'payment.receiptSha256': 1 });
 
 // ---------------- Absence request workflow ----------------// A student submits an excused-absence request with optional medical card upload.
 // The homeroom teacher approves/rejects; approval writes Attendance records.
@@ -1155,17 +1904,35 @@ const AbsenceRequestSchema = new mongoose.Schema({
   // Inclusive bounds of `dates`, kept alongside for cheap range queries.
   fromDate: { type: String, default: '' },
   toDate: { type: String, default: '' },
-  // 'leave' is what staff submit through /staff-request; a sick card is the
-  // photo-backed student case. Omitting it made Mongoose reject every staff leave.
+  // `type` is the legacy display value kept for existing rows and staff forms.
+  // `requestType` is the canonical workflow: a past absence explanation and a
+  // future leave permission are deliberately different decisions.
   type: { type: String, enum: ['sick_card', 'reason', 'leave'], default: 'reason' },
+  requestType: {
+    type: String,
+    enum: ['absence_explanation', 'leave_permission', 'staff_leave'],
+    default: 'absence_explanation'
+  },
+  // Structured category selected by the requester. The free-text explanation
+  // stays in `reason`; this value is what attendance reports group by.
+  reasonCategory: {
+    type: String,
+    enum: ['', 'sick_medical', 'family_emergency', 'personal_reasons', 'family_reasons', 'bereavement', 'other'],
+    default: ''
+  },
   reason: { type: String, default: '' },
   filePath: { type: String, default: '' },
   fileName: { type: String, default: '' },
   // 'pending'         -> waiting on a parent to countersign (optional step)
-  // 'pending_approval'-> waiting on the homeroom teacher (the only decider)
-  // 'approved'        -> attendance written as granted_leave
+  // 'pending_approval'-> waiting on the homeroom teacher / academic office
+  // 'approved'        -> decision recorded and attendance reconciled
   // 'rejected'        -> closed, see staffRemarks/rejectionReason
-  status: { type: String, enum: ['pending', 'pending_approval', 'approved', 'rejected'], default: 'pending_approval' },
+  // 'revoked'         -> an approved leave was withdrawn and attendance restored
+  status: {
+    type: String,
+    enum: ['pending', 'pending_approval', 'approved', 'rejected', 'revoked'],
+    default: 'pending_approval'
+  },
   // 'admin' has to be listed alongside 'director': the director's session role is
 // literally 'admin', and requestedBy is written straight from req.session.role,
 // so without it a director's own request failed enum validation.
@@ -1201,30 +1968,74 @@ requestedBy: {
   reviewedBy: { type: String, default: '' },
   reviewedAt: { type: Date, default: null },
   rejectionReason: { type: String, default: '' },
+  // When an authorised staff member raises a request for a student from the
+  // Students module, the student is still the requester (so the normal homeroom
+  // / academic queue applies) but the staff member is recorded here for audit.
+  submittedByStaffId: { type: String, default: '' },
+  submittedByStaffName: { type: String, default: '' },
+  submittedByStaffRole: { type: String, default: '' },
+  // Outcome of the attendance reconciliation. Kept on the request so a reviewer
+  // can see a preserved Present record or a missing attendance row instead of
+  // assuming every requested date was applied.
+  attendanceSummary: { type: mongoose.Schema.Types.Mixed, default: null },
+  attendanceIssue: { type: String, default: '' },
+  attendanceReconciledAt: { type: Date, default: null },
+  revokedAt: { type: Date, default: null },
+  revokedBy: { type: String, default: '' },
+  revokedByName: { type: String, default: '' },
+  revokeReason: { type: String, default: '' },
   createdAt: { type: Date, default: Date.now }
 });
 AbsenceRequestSchema.index({ schoolId: 1, studentId: 1, createdAt: -1 });
 AbsenceRequestSchema.index({ schoolId: 1, status: 1, createdAt: -1 });
 AbsenceRequestSchema.index({ schoolId: 1, staffRequesterId: 1, createdAt: -1 });
+AbsenceRequestSchema.index({ schoolId: 1, requestType: 1, status: 1, createdAt: -1 });
+AbsenceRequestSchema.index({ schoolId: 1, studentId: 1, requestType: 1, fromDate: 1, toDate: 1 });
 // Who still has to answer this request. Every "my requests" list and every
 // approval queue filters on it.
 AbsenceRequestSchema.index({ schoolId: 1, approverRoles: 1, status: 1, createdAt: -1 });
 
 // ---------------- Polls ----------------
 // Admin-created polls (like Telegram polls): single or multiple choice, optional
-// closing date, live vote counts visible to everyone in the school.
+// opening/closing dates and audience targeting. Fields added later are optional
+// so polls created before this schema change keep their current behaviour:
+// published immediately, visible to the whole school, live results, and a voter
+// may change their answer while the poll is open.
 const PollSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
   title: { type: String, required: true },
+  description: { type: String, default: '' },
+  category: { type: String, default: 'General' },
   options: { type: [String], required: true },
   multiple: { type: Boolean, default: false },
+  openingDate: { type: Date, default: null },
   closingDate: { type: Date, default: null },
-  status: { type: String, enum: ['open', 'closed'], default: 'open' },
+  status: { type: String, enum: ['draft', 'open', 'closed'], default: 'open' },
+  // Empty audience fields mean "everyone in the school". Existing rows have no
+  // value here, so they remain visible exactly as before.
+  gradeLevel: { type: Number, default: null },
+  section: { type: String, default: '' },
+  stream: { type: String, default: '' },
+  // `anonymous` hides the student's own selection after it is cast and never
+  // exposes an identifying vote record through member APIs. A private vote row
+  // still exists for duplicate-vote protection; this is not cryptographic
+  // anonymity and the UI does not claim that it is.
+  anonymous: { type: Boolean, default: false },
+  allowVoteChange: { type: Boolean, default: true },
+  resultsPolicy: {
+    type: String,
+    enum: ['always', 'after_vote', 'after_close', 'scheduled'],
+    default: 'always'
+  },
+  resultsReleaseAt: { type: Date, default: null },
+  publishedAt: { type: Date, default: null },
+  closedAt: { type: Date, default: null },
   createdByType: { type: String, default: 'admin' },
   createdById: { type: String, default: '' },
   createdByName: { type: String, default: '' },
   createdAt: { type: Date, default: Date.now }
 });
+PollSchema.index({ schoolId: 1, status: 1, createdAt: -1 });
 
 const PollVoteSchema = new mongoose.Schema({
   pollId: { type: mongoose.Schema.Types.ObjectId, ref: 'Poll', required: true },
@@ -1232,9 +2043,11 @@ const PollVoteSchema = new mongoose.Schema({
   voterType: { type: String, enum: ['student', 'parent', 'admin', 'registrar'], default: 'student' },
   voterId: { type: String, required: true },
   choices: { type: [Number], default: [] },
-  createdAt: { type: Date, default: Date.now }
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
 });
 PollVoteSchema.index({ pollId: 1, voterType: 1, voterId: 1 }, { unique: true });
+PollVoteSchema.index({ schoolId: 1, voterType: 1, voterId: 1, createdAt: -1 });
 
 // ---------------- School payment settings ----------------
 // How a school collects registration/admission payments from students.
@@ -1253,36 +2066,102 @@ const SchoolPaymentSettingsSchema = new mongoose.Schema({
 // Live payment provider (Telebirr) merchant details for this school.
   merchantAppId: { type: String, default: '' },
   merchantShortcode: { type: String, default: '' },
-  // Fee structures live embedded on School.feeStructures and are managed through
-// /api/fee-structure; there is no standalone FeeStructure collection. This field
-// used to declare `ref: 'FeeStructure'`, naming a model that has never existed,
-// so any attempt to populate it could not resolve and any value written to it
-// was a dangling reference.
-//
-// Held as plain strings rather than removed: the ids still point at the embedded
-// School.feeStructures entries, so nothing is lost, and this type at least
-// round-trips instead of being silently dropped. Callers wanting the structures
-// themselves should read School.feeStructures.
-  feeStructure: {
-    type: [String],
-    default: []
-  },
   accountPrefix: { type: String, default: '' },
   updatedBy: { type: String, default: '' },
   updatedAt: { type: Date, default: Date.now }
 });
 
 // ---------------- Platform-wide settings ----------------
-// SuperAdmin-owned: revenue share, trial, subscription pricing.
+// SuperAdmin-owned: the knobs that affect every school. A single document keyed
+// 'main' is read/written through services/platformSettings.js so there is one
+// place that applies defaults for a fresh install.
 const PlatformSettingsSchema = new mongoose.Schema({
   key: { type: String, default: 'main', unique: true },
+  siteName: { type: String, default: 'EduOS' },
+  supportEmail: { type: String, default: '' },
+  supportPhone: { type: String, default: '' },
+  // When maintenance is on, a platform banner is shown and (optionally) new
+  // school registrations are paused. It does NOT take schools offline: the owner
+  // manages the platform, not the schools running on it.
+  maintenance: {
+    enabled: { type: Boolean, default: false },
+    message: { type: String, default: '' }
+  },
+  registrationOpen: {
+    enabled: { type: Boolean, default: true },
+    message: { type: String, default: '' }
+  },
   revenueSharePct: { type: Number, default: 10 },
   deductionPct: { type: Number, default: 0 },
   trial: {
     durationDays: { type: Number, default: 14 },
     limits: { type: String, default: '' }
   },
-  pricing: { type: [{ name: String, monthlyFee: Number, features: [String] }], default: [] },
+  updatedBy: { type: String, default: '' },
+  updatedAt: { type: Date, default: Date.now }
+});
+
+// ---------------- Platform incidents ----------------
+// Operational notes the owner keeps about the platform itself (an AI outage, a
+// storage failure, a bad deploy). Distinct from a school's own reports: these
+// describe the shared infrastructure, so they are never written by school staff.
+const PlatformIncidentSchema = new mongoose.Schema({
+  title: { type: String, required: true },
+  details: { type: String, default: '' },
+  severity: { type: String, enum: ['info', 'minor', 'major', 'critical'], default: 'info' },
+  status: { type: String, enum: ['open', 'investigating', 'resolved'], default: 'open' },
+  component: {
+    type: String,
+    enum: ['database', 'ai', 'storage', 'email', 'scheduler', 'frontend', 'jobs', 'other'],
+    default: 'other'
+  },
+  // Optional: an incident may be scoped to one school (that school's uploads are
+  // failing) or to the platform as a whole (null).
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', default: null },
+  createdBy: { type: String, default: '' },
+  resolvedBy: { type: String, default: '' },
+  resolvedAt: { type: Date, default: null },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+PlatformIncidentSchema.index({ status: 1, createdAt: -1 });
+
+// ---------------- Platform announcements ----------------
+// Owner -> schools notices (scheduled maintenance, policy changes). Read-only
+// for schools; only the owner portal can create or retire them.
+const PlatformAnnouncementSchema = new mongoose.Schema({
+  title: { type: String, required: true },
+  body: { type: String, default: '' },
+  audience: { type: String, enum: ['all_schools', 'directors', 'staff', 'students'], default: 'directors' },
+  // When set, the announcement is scoped to a single school (e.g. "your trial
+  // ends tomorrow"); null broadcasts to the chosen audience everywhere.
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', default: null },
+  status: { type: String, enum: ['draft', 'published', 'archived'], default: 'draft' },
+  pinned: { type: Boolean, default: false },
+  publishedAt: { type: Date, default: null },
+  expiresAt: { type: Date, default: null },
+  createdBy: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+PlatformAnnouncementSchema.index({ status: 1, publishedAt: -1 });
+
+// ---------------- Platform alert state ----------------
+// The alerts themselves are never stored: they are derived on every read from
+// live health probes, open incidents and unmanaged schools. This row only holds
+// what the owner *did* about a given alert — acknowledged it, snoozed it, or was
+// emailed about it — so a recurring condition does not nag on every refresh.
+const PlatformAlertStateSchema = new mongoose.Schema({
+  key: { type: String, required: true, unique: true },
+  acknowledgedAt: { type: Date, default: null },
+  acknowledgedBy: { type: String, default: '' },
+  snoozedUntil: { type: Date, default: null },
+  snoozedBy: { type: String, default: '' },
+  // Set when the owner was emailed about this alert, so the same alert is
+  // announced once. Cleared when the alert is manually cleared, which lets a
+  // genuinely recurring outage notify again.
+  notifiedAt: { type: Date, default: null },
+  notifiedSeverity: { type: String, default: '' },
   updatedAt: { type: Date, default: Date.now }
 });
 
@@ -1319,6 +2198,126 @@ const FamilyReportSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 FamilyReportSchema.index({ schoolId: 1, studentId: 1, semester: 1, academicYear: 1 }, { unique: true });
+
+// One row per student per academic year; regenerating refreshes the numbers
+// while preserving the comments already written. A transcript is simply every
+// published row for a student, in order.
+const ReportCardSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  studentId: { type: String, required: true },
+  studentName: { type: String, default: '' },
+  grade: { type: Number, default: null },
+  section: { type: String, default: '' },
+  stream: { type: String, default: '' },
+  academicYear: { type: String, default: '' },
+  subjects: [{
+    subjectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Subject', default: null },
+    name: { type: String, default: '' },
+    sem1: { type: Number, default: null },
+    sem2: { type: Number, default: null },
+    average: { type: Number, default: null },
+    passMark: { type: Number, default: null },
+    passed: { type: Boolean, default: null },
+    // Whether the subject was an EES (examination-eligible subject) when the
+    // snapshot was taken. The presentation layer and the printed document both
+    // read this, but it was never persisted here, so every stored card rendered
+    // as non-EES and the printed EES column silently disappeared. Captured on
+    // the snapshot so reclassifying the subject later cannot rewrite history.
+    isEes: { type: Boolean, default: false }
+  }],
+  overallAverage: { type: Number, default: null },
+  eesAverage: { type: Number, default: null },
+  evaluationAverage: { type: Number, default: null },
+  rank: { type: Number, default: null },
+  result: { type: String, default: '' },
+  attendance: {
+    present: { type: Number, default: 0 },
+    absent: { type: Number, default: 0 },
+    late: { type: Number, default: 0 },
+    excused: { type: Number, default: 0 },
+    grantedLeave: { type: Number, default: 0 },
+    approvedAbsence: { type: Number, default: 0 },
+    // Approved explanations keep the underlying absent status; these counts
+    // make the structured reason visible without turning the day into leave.
+    sick: { type: Number, default: 0 },
+    familyEmergency: { type: Number, default: 0 },
+    personalReasons: { type: Number, default: 0 },
+    familyReasons: { type: Number, default: 0 },
+    bereavement: { type: Number, default: 0 },
+    otherExcused: { type: Number, default: 0 },
+    approvedExplanations: { type: Number, default: 0 },
+    total: { type: Number, default: 0 },
+    rate: { type: Number, default: null }
+  },
+  classTeacherComment: { type: String, default: '' },
+  principalComment: { type: String, default: '' },
+  extracurricular: { type: String, default: '' },
+  awards: { type: String, default: '' },
+  // Subject-specific feedback written by staff, one entry per subject. An
+  // additive array on the existing document: older cards simply have none, so
+  // no migration/backfill is required. The subject name is denormalised here so
+  // a comment still reads correctly if the subject catalogue later changes.
+  subjectTeacherComments: [{
+    subjectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Subject', default: null },
+    subjectName: { type: String, default: '' },
+    comment: { type: String, default: '' },
+    authorId: { type: String, default: '' },
+    authorName: { type: String, default: '' },
+    updatedAt: { type: Date, default: Date.now }
+  }],
+  status: { type: String, enum: ['draft', 'published'], default: 'draft' },
+  // ---------------------------------------------------------------------
+  // Snapshot identity and revision history
+  // ---------------------------------------------------------------------
+  // `revision` counts how many times the stored snapshot has been replaced.
+  // A card starts at revision 1; every regeneration that actually changes the
+  // numbers bumps it and archives the superseded snapshot in `revisions`.
+  revision: { type: Number, default: 1 },
+  // When the stored snapshot was last (re)generated. Distinct from updatedAt,
+  // which also moves for a comment edit, so the table can say "last generated"
+  // without claiming a card was regenerated because someone wrote a remark.
+  lastGeneratedAt: { type: Date, default: null },
+  // Append-only history of superseded snapshots (newest first, capped by the
+  // service). Comments are not rewritten by a regeneration, but a copy is kept
+  // here so a revision can still be read back as it was published.
+  revisions: [{
+    revision: { type: Number, default: 0 },
+    snapshot: { type: Object, default: {} },
+    changes: { type: [String], default: [] },
+    reason: { type: String, default: '' },
+    byId: { type: String, default: '' },
+    byName: { type: String, default: '' },
+    createdAt: { type: Date, default: Date.now }
+  }],
+  // A published card must never be silently rewritten. When a regeneration
+  // produces different numbers for a card families can already see, the new
+  // snapshot is parked here as a proposed correction and the published numbers
+  // stay untouched until an authorized user explicitly applies it.
+  pendingSnapshot: { type: Object, default: null },
+  pendingSummary: { type: [String], default: [] },
+  pendingSnapshotAt: { type: Date, default: null },
+  pendingSnapshotBy: { type: String, default: '' },
+  pendingSnapshotByName: { type: String, default: '' },
+  // Validation result captured at generation time, so "needs attention" in the
+  // workspace reflects real stored data instead of a frontend guess.
+  validation: {
+    complete: { type: Boolean, default: true },
+    blocking: { type: [String], default: [] },
+    issues: { type: [String], default: [] },
+    checkedAt: { type: Date, default: null }
+  },
+  generatedBy: { type: String, default: '' },
+  generatedByName: { type: String, default: '' },
+  publishedBy: { type: String, default: '' },
+  publishedByName: { type: String, default: '' },
+  publishedAt: { type: Date, default: null },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+ReportCardSchema.index({ schoolId: 1, studentId: 1, academicYear: 1 }, { unique: true });
+// The management workspace always reads one class and year at a time and then
+// filters by status, so index that exact prefix instead of scanning the school.
+ReportCardSchema.index({ schoolId: 1, grade: 1, section: 1, academicYear: 1, status: 1 });
 
 // ---------------- Academic structure ----------------
 // Academic year -> term -> semester hierarchy
@@ -1369,41 +2368,203 @@ GradeScaleSchema.index({ schoolId: 1, gradeLevel: 1, order: 1 });
 // A ledger document per student per academic period. Items are generated from
 // the school's fee structure; payments are recorded against the account and
 // applied to outstanding items first.
-const StudentFeeItemSubdoc = new mongoose.Schema({
-  name: { type: String, required: true },
-  feeType: { type: String, enum: ['tuition', 'registration', 'examination', 'transport', 'library', 'other'], default: 'tuition' },
-  amount: { type: Number, required: true },
-  discountPct: { type: Number, default: 0 },
-  dueDate: { type: Date, default: null },
-  paidAmount: { type: Number, default: 0 }
-}, { _id: true });
-
-const StudentFeePaymentSubdoc = new mongoose.Schema({
-  amount: { type: Number, required: true },
-  method: { type: String, default: 'cash' },
-  reference: { type: String, default: '' },
+// ---------------------------------------------------------------------------
+// Cross-school student transfer
+// ---------------------------------------------------------------------------
+// A registrar of the source school asks to move an enrolled student to another
+// school on the platform; the source director releases the student and the
+// RECEIVING school's registrar accepts (or declines). The student only moves on
+// the receiver's acceptance — a request the receiving school never accepts (or
+// declines) leaves the student enrolled at the source school. A director
+// submitting directly releases at once, but still cannot move the student past
+// the receiver. On acceptance routes/transfer.js moves the student's
+// school-scoped records across and notifies both schools. The row keeps its own
+// snapshot of the student's name/grade and of both school ids so the history
+// stays readable after the student has moved.
+// Append-only workflow history. Decisions must never live only in a mutable
+// notes field: each transition records who did it, from which school, and the
+// state it moved from/to. Only server code appends to this array.
+const TransferEventSchema = new mongoose.Schema({
+  type: { type: String, required: true },
+  at: { type: Date, default: Date.now },
+  byId: { type: String, default: '' },
+  byName: { type: String, default: '' },
+  byRole: { type: String, default: '' },
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', default: null },
+  schoolName: { type: String, default: '' },
   note: { type: String, default: '' },
-  receivedBy: { type: String, default: '' },
-  receivedAt: { type: Date, default: Date.now }
+  fromStatus: { type: String, default: '' },
+  toStatus: { type: String, default: '' }
 }, { _id: true });
 
-const StudentFeeAccountSchema = new mongoose.Schema({
-  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
-  studentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Student', required: true },
-  studentCode: { type: String, default: '' },
+// Metadata for a document uploaded against a transfer. The file itself lives
+// under the private uploads/transfers directory; it is only ever streamed back
+// through the authorization-checked download route in routes/transfer.js.
+const TransferDocumentSchema = new mongoose.Schema({
+  fileName: { type: String, default: '' },
+  filePath: { type: String, default: '' },
+  mimeType: { type: String, default: '' },
+  sizeBytes: { type: Number, default: 0 },
+  category: { type: String, default: 'supporting' },
+  uploadedBy: { type: String, default: '' },
+  uploadedByName: { type: String, default: '' },
+  uploadedAt: { type: Date, default: Date.now }
+}, { _id: true });
+
+const TransferInfoRequestSchema = new mongoose.Schema({
+  note: { type: String, default: '' },
+  requestedBy: { type: String, default: '' },
+  requestedByName: { type: String, default: '' },
+  requestedAt: { type: Date, default: Date.now },
+  response: { type: String, default: '' },
+  respondedBy: { type: String, default: '' },
+  respondedByName: { type: String, default: '' },
+  respondedAt: { type: Date, default: null }
+}, { _id: true });
+
+const TransferRequestSchema = new mongoose.Schema({
+  // Human-readable identity: TRF-2026-00001. Generated by an atomic counter so
+  // two simultaneous submissions can never share one. No default: a sparse
+  // unique index must skip legacy rows entirely, and '' is still a value.
+  reference: { type: String, trim: true },
+  sourceSchoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  destinationSchoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  // Denormalised so the register and exports stay readable even if a school is
+  // later renamed or archived.
+  sourceSchoolName: { type: String, default: '' },
+  destinationSchoolName: { type: String, default: '' },
+  // The student's identifier at the SOURCE school at the time of the request.
+  studentId: { type: String, required: true },
   studentName: { type: String, default: '' },
-  grade: { type: Number, default: 0 },
+  grade: { type: Number, default: null },
+  section: { type: String, default: '' },
+  stream: { type: String, default: '' },
+  academicYear: { type: String, default: '' },
+  reason: { type: String, default: '' },
+  // Stable policy code (family-relocation, school-change, ...) so reports group
+  // correctly while the human label stays stored in `reason`.
+  reasonCode: { type: String, default: '' },
+  reasonDetail: { type: String, default: '' },
+  notes: { type: String, default: '' },
+  // The intended date of the move. Informational only: it never bypasses the
+  // director's release or the receiver's acceptance.
+  effectiveDate: { type: Date, default: null },
+  // pending         — awaiting the source director's release
+  // released        — the source let the student go; awaiting the receiving registrar
+  // info_requested  — the receiver asked for more information from the source
+  // approved        — the receiver accepted and the student was moved
+  // rejected        — the source director refused to release the student
+  // declined        — the receiving school refused the incoming student (unchanged)
+  // cancelled       — the source withdrew the request before a decision
+  // failed          — acceptance was attempted but the enrollment update failed
+  status: {
+    type: String,
+    enum: ['pending', 'released', 'info_requested', 'approved', 'rejected', 'declined', 'cancelled', 'failed'],
+    default: 'pending'
+  },
+  // How the request entered the workflow. A director submission releases at once.
+  entryPath: { type: String, enum: ['registrar', 'director'], default: 'registrar' },
+  // The student's identifier at the DESTINATION after the move — differs from
+  // studentId only when a clash forced a fresh id. Empty until accepted.
+  movedStudentId: { type: String, default: '' },
+  requestedBy: { type: String, default: '' },
+  requestedByName: { type: String, default: '' },
+  requestedByRole: { type: String, default: '' },
+  // The source director's release/reject decision.
+  decidedBy: { type: String, default: '' },
+  decidedByName: { type: String, default: '' },
+  decisionNotes: { type: String, default: '' },
+  decidedAt: { type: Date, default: null },
+  // The receiving registrar's accept/decline decision.
+  acceptedBy: { type: String, default: '' },
+  acceptedByName: { type: String, default: '' },
+  acceptNotes: { type: String, default: '' },
+  acceptedAt: { type: Date, default: null },
+  completedAt: { type: Date, default: null },
+  // Cancellation is a recorded decision, never a delete.
+  cancelledBy: { type: String, default: '' },
+  cancelledByName: { type: String, default: '' },
+  cancelReason: { type: String, default: '' },
+  cancelledAt: { type: Date, default: null },
+  // Acceptance/enrollment failure state. `processing` is the concurrency lock:
+  // only one acceptance or retry may run for a transfer at a time.
+  failedAt: { type: Date, default: null },
+  processingError: { type: String, default: '' },
+  processing: { type: Boolean, default: false },
+  processingStartedAt: { type: Date, default: null },
+  // Duplicate-submission protection from the client (one key per form session).
+  clientRequestId: { type: String },
+  infoRequests: { type: [TransferInfoRequestSchema], default: [] },
+  documents: { type: [TransferDocumentSchema], default: [] },
+  events: { type: [TransferEventSchema], default: [] }
+}, { timestamps: true });
+TransferRequestSchema.index({ sourceSchoolId: 1, status: 1, createdAt: -1 });
+TransferRequestSchema.index({ destinationSchoolId: 1, status: 1, createdAt: -1 });
+// One live request per student per source school: a second registrar must not be
+// able to queue the same move while the first is still waiting on the director
+// or on the receiving school. Decided rows are unrestricted so the full history
+// stays queryable.
+TransferRequestSchema.index(
+  { sourceSchoolId: 1, studentId: 1 },
+  { unique: true, partialFilterExpression: { $or: [{ status: 'pending' }, { status: 'released' }] } }
+);
+// The later workflow states need the same guard. A separate partial index (with
+// its own name) keeps the original index untouched on existing databases.
+TransferRequestSchema.index(
+  { sourceSchoolId: 1, studentId: 1 },
+  {
+    name: 'transfer_active_later_states',
+    unique: true,
+    partialFilterExpression: { $or: [{ status: 'info_requested' }, { status: 'failed' }] }
+  }
+);
+// A reference is unique across the platform. Sparse so legacy rows without one
+// do not all claim ''.
+TransferRequestSchema.index({ reference: 1 }, { unique: true, sparse: true });
+// One request per client submission key; sparse for callers that send none.
+TransferRequestSchema.index({ clientRequestId: 1 }, { unique: true, sparse: true });
+
+// One request per batch of printed report cards. Printing a card is an
+// academic-office privilege; everyone else files a request that the
+// coordinator or the director must approve. The row doubles as the audit
+// trail for who printed what, when, and on whose authority.
+const ReportCardPrintRequestSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  // Who files the request: any staff member who can read report cards.
+  requesterId: { type: String, required: true },
+  requesterName: { type: String, default: '' },
+  requesterRole: { type: String, default: '' },
+  // What they want to print. cardId for one card; otherwise a class scope.
+  cardId: { type: mongoose.Schema.Types.ObjectId, ref: 'ReportCard', default: null },
+  scope: { type: String, enum: ['card', 'class'], default: 'card' },
+  grade: { type: Number, default: null },
   section: { type: String, default: '' },
   academicYear: { type: String, default: '' },
-  periodLabel: { type: String, default: '' },
-  items: { type: [StudentFeeItemSubdoc], default: [] },
-  payments: { type: [StudentFeePaymentSubdoc], default: [] },
-  updatedAt: { type: Date, default: Date.now }
+  reason: { type: String, default: '' },
+  status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
+  decidedById: { type: String, default: '' },
+  decidedByName: { type: String, default: '' },
+  decisionNotes: { type: String, default: '' },
+  decidedAt: { type: Date, default: null },
+  // Stamped when a print actually happens under an approved request.
+  printedAt: { type: Date, default: null },
+  printedBy: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now }
 });
-StudentFeeAccountSchema.index({ schoolId: 1, studentId: 1 });
-StudentFeeAccountSchema.index({ schoolId: 1, grade: 1, academicYear: 1 });
+ReportCardPrintRequestSchema.index({ schoolId: 1, status: 1, createdAt: -1 });
+ReportCardPrintRequestSchema.index({ requesterId: 1, status: 1, createdAt: -1 });
+
+// Atomic named counters. Used for human-readable transfer references; the
+// upsert + $inc pair is a single atomic operation, so concurrent submissions
+// cannot receive the same sequence number. `_id` is a string such as
+// 'transfer-2026'.
+const SequenceSchema = new mongoose.Schema({
+  _id: { type: String, required: true },
+  seq: { type: Number, default: 0 }
+}, { versionKey: false });
 
 module.exports = {
+  Sequence: mongoose.model('Sequence', SequenceSchema),
   School: mongoose.model('School', SchoolSchema),
   AcademicYear: mongoose.model('AcademicYear', AcademicYearSchema),
   Term: mongoose.model('Term', TermSchema),
@@ -1413,8 +2574,6 @@ module.exports = {
   Classroom: mongoose.model('Classroom', ClassroomSchema),
   HomeroomAssignment: mongoose.model('HomeroomAssignment', HomeroomAssignmentSchema),
   GradeScale: mongoose.model('GradeScale', GradeScaleSchema),
-  PaymentPlan: mongoose.model('PaymentPlan', PaymentPlanSchema),
-  Subscription: mongoose.model('Subscription', SubscriptionSchema),
   Payment: mongoose.model('Payment', PaymentSchema),
   Admin: mongoose.model('Admin', AdminSchema),
   SuperAdmin: mongoose.model('SuperAdmin', SuperAdminSchema),
@@ -1432,7 +2591,10 @@ module.exports = {
   RoomParticipant: mongoose.model('RoomParticipant', RoomParticipantSchema),
   Message: mongoose.model('Message', MessageSchema),
   Notification: mongoose.model('Notification', NotificationSchema),
+  NotificationPreference: mongoose.model('NotificationPreference', NotificationPreferenceSchema),
+  StaffCategory: mongoose.model('StaffCategory', StaffCategorySchema),
   StudentWarning: mongoose.model('StudentWarning', StudentWarningSchema),
+  StaffWarning: mongoose.model('StaffWarning', StaffWarningSchema),
   BehaviorEvent: mongoose.model('BehaviorEvent', BehaviorEventSchema),
   Report: mongoose.model('Report', ReportSchema),
   AuditLog: mongoose.model('AuditLog', AuditLogSchema),
@@ -1440,10 +2602,15 @@ module.exports = {
   ResourceReaction: mongoose.model('ResourceReaction', ResourceReactionSchema),
   ResourceComment: mongoose.model('ResourceComment', ResourceCommentSchema),
   StudyPlan: mongoose.model('StudyPlan', StudyPlanSchema),
+  StudentGoal: mongoose.model('StudentGoal', StudentGoalSchema),
+  PlannerTask: mongoose.model('PlannerTask', PlannerTaskSchema),
+  RecommendationState: mongoose.model('RecommendationState', RecommendationStateSchema),
+  PlannerReflection: mongoose.model('PlannerReflection', PlannerReflectionSchema),
   PracticeQuiz: mongoose.model('PracticeQuiz', PracticeQuizSchema),
   PracticeQuizAssignment: mongoose.model('PracticeQuizAssignment', PracticeQuizAssignmentSchema),
   PracticeQuizAttempt: mongoose.model('PracticeQuizAttempt', PracticeQuizAttemptSchema),
   ExamSchedule: mongoose.model('ExamSchedule', ExamScheduleSchema),
+  StudyItem: mongoose.model('StudyItem', StudyItemSchema),
   Rating: mongoose.model('Rating', RatingSchema),
   RatingCriteria: mongoose.model('RatingCriteria', RatingCriteriaSchema),
   RatingRestriction: mongoose.model('RatingRestriction', RatingRestrictionSchema),
@@ -1452,12 +2619,18 @@ module.exports = {
   StudentVerification: mongoose.model('StudentVerification', StudentVerificationSchema),
   SchoolRequest: mongoose.model('SchoolRequest', SchoolRequestSchema),
   Attendance: mongoose.model('Attendance', AttendanceSchema),
+  AttendanceNotice: mongoose.model('AttendanceNotice', AttendanceNoticeSchema),
   MealRecord: mongoose.model('MealRecord', MealRecordSchema),
   MealMenu: mongoose.model('MealMenu', MealMenuSchema),
+  MealSetting: mongoose.model('MealSetting', MealSettingSchema),
   TimetableEntry: mongoose.model('TimetableEntry', TimetableEntrySchema),
+  TimetableConfig: mongoose.model('TimetableConfig', TimetableConfigSchema),
+  TimetablePlan: mongoose.model('TimetablePlan', TimetablePlanSchema),
   Assignment: mongoose.model('Assignment', AssignmentSchema),
   AssignmentSubmission: mongoose.model('AssignmentSubmission', AssignmentSubmissionSchema),
+  AssignmentDraft: mongoose.model('AssignmentDraft', AssignmentDraftSchema),
   SchoolEvent: mongoose.model('SchoolEvent', SchoolEventSchema),
+  EventRegistration: mongoose.model('EventRegistration', EventRegistrationSchema),
   Parent: mongoose.model('Parent', ParentSchema),
   Registration: mongoose.model('Registration', RegistrationSchema),
   AbsenceRequest: mongoose.model('AbsenceRequest', AbsenceRequestSchema),
@@ -1465,8 +2638,13 @@ module.exports = {
   PollVote: mongoose.model('PollVote', PollVoteSchema),
   SchoolPaymentSettings: mongoose.model('SchoolPaymentSettings', SchoolPaymentSettingsSchema),
   PlatformSettings: mongoose.model('PlatformSettings', PlatformSettingsSchema),
+  PlatformIncident: mongoose.model('PlatformIncident', PlatformIncidentSchema),
+  PlatformAnnouncement: mongoose.model('PlatformAnnouncement', PlatformAnnouncementSchema),
+  PlatformAlertState: mongoose.model('PlatformAlertState', PlatformAlertStateSchema),
   FamilyMessage: mongoose.model('FamilyMessage', FamilyMessageSchema),
   FamilyReport: mongoose.model('FamilyReport', FamilyReportSchema),
-  StudentFeeAccount: mongoose.model('StudentFeeAccount', StudentFeeAccountSchema),
-  StudentCard: mongoose.model('StudentCard', StudentCardSchema)
+  ReportCard: mongoose.model('ReportCard', ReportCardSchema),
+  StudentCard: mongoose.model('StudentCard', StudentCardSchema),
+  TransferRequest: mongoose.model('TransferRequest', TransferRequestSchema),
+  ReportCardPrintRequest: mongoose.model('ReportCardPrintRequest', ReportCardPrintRequestSchema)
 };

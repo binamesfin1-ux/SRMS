@@ -2,9 +2,41 @@ const express = require('express');
 const router = express.Router();
 const {
   Admin, Student, Subject, TeacherAssignment, Mark, Exam,
-  AcademicYear, Term, Semester, GradeScale, ExamSchedule
+  AcademicYear, Term, Semester, GradeScale, ExamSchedule, School
 } = require('../models');
 const { requireAcademic, requireAcademicEdit } = require('../middleware/auth');
+const { logAudit } = require('../services/audit');
+const { notifyStudentAccounts, notifyParentAccounts } = require('../services/notify');
+
+async function notifyExamSchedule(schoolId, action, row) {
+  const verb = action === 'created' ? 'A new exam has been scheduled'
+    : action === 'updated' ? 'An exam schedule entry was updated'
+    : 'An exam schedule entry was removed';
+  const when = `${row.date || ''}${row.startTime ? ` at ${row.startTime}` : ''}`;
+  const detail = `${row.title}${row.subject ? ` (${row.subject})` : ''} for Grade ${row.gradeLevel} — ${when}`;
+  try {
+    await notifyStudentAccounts({
+      schoolId, grade: row.gradeLevel, category: 'reports', type: 'exam_schedule',
+      title: `Exam schedule ${action}`,
+      content: `${verb}: ${detail}.`,
+      link: '/student/exam-schedule'
+    });
+    const studentIds = (await Student.find({ schoolId, grade: row.gradeLevel }).select('studentId').lean())
+      .map(s => s.studentId);
+    // Only send when the grade actually has students: notifyParentAccounts with
+    // an empty list broadcasts to every parent in the school.
+    if (studentIds.length) {
+      await notifyParentAccounts({
+        schoolId, studentIds, category: 'reports', type: 'exam_schedule',
+        title: `Exam schedule ${action}`,
+        content: `${verb}: ${detail}.`,
+        link: ''
+      });
+    }
+  } catch (err) {
+    console.error('[academics.js] exam-schedule notify failed:', err.message);
+  }
+}
 
 // The academic coordinator's own API surface. Everything here is scoped to the
 // coordinator's workspace; the director is allowed for oversight, but the
@@ -18,6 +50,55 @@ function schoolOnly(req, res, next) {
     res.status(400).json({ error: 'Missing school.' });
   }
 }
+
+// ---------- Director oversight access ----------
+// Which pages of this workspace the director may open. The academic
+// coordinator owns the choice (they edit it from their Overview page); the
+// director may read it so their navigation can be trimmed, but never grant it
+// to themselves. Keys must match the nav entries in
+// client/src/components/academics/AcademicsLayout.jsx. The dashboard key is
+// absent on purpose: the director always keeps the overview page.
+const OVERSIGHT_PAGES = [
+  'structure', 'subjects', 'coverage', 'exam-schedule', 'students', 'class-list',
+  'teachers', 'marks-entry', 'exams', 'practice-quizzes', 'analytics', 'absence',
+  'attendance', 'learning-resources', 'chat', 'family-portal', 'bnexus'
+];
+// Pages that start off until the coordinator turns them on.
+const OVERSIGHT_DEFAULTS = { chat: false };
+
+function oversightPages(input) {
+  const pages = {};
+  for (const key of OVERSIGHT_PAGES) {
+    pages[key] = typeof input[key] === 'boolean' ? input[key] : OVERSIGHT_DEFAULTS[key] !== false;
+  }
+  return pages;
+}
+
+router.get('/oversight', requireAcademic, schoolOnly, async (req, res) => {
+  try {
+    const school = await School.findOne({ _id: req.schoolId }).lean();
+    const stored = (school && school.directorOversight && school.directorOversight.academics) || {};
+    res.json({ pages: oversightPages(stored) });
+  } catch (err) {
+    console.error('[academics.js] oversight', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.put('/oversight', requireAcademicEdit, schoolOnly, async (req, res) => {
+  try {
+    const pages = oversightPages((req.body && req.body.pages) || {});
+    await School.updateOne(
+      { _id: req.schoolId },
+      { $set: { 'directorOversight.academics': pages } }
+    );
+    await logAudit({ schoolId: req.schoolId, actorType: 'admin', actorId: req.session.admin_id, action: 'oversight_access_update', targetType: 'school', targetId: String(req.schoolId), details: { workspace: 'academics' } });
+    res.json({ pages });
+  } catch (err) {
+    console.error('[academics.js] oversight', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
 
 router.get('/overview', requireAcademic, schoolOnly, async (req, res) => {
   try {
@@ -165,6 +246,7 @@ router.post('/exam-schedule', requireAcademicEdit, schoolOnly, async (req, res) 
   if (parsed.error) return res.status(400).json({ error: parsed.error });
   try {
     const row = await ExamSchedule.create({ ...parsed.value, schoolId: req.schoolId, createdBy: req.session.admin_id });
+    await notifyExamSchedule(req.schoolId, 'created', row.toObject());
     res.status(201).json({ entry: row.toObject() });
   } catch (err) {
     console.error('[academics.js] exam-schedule create', err);
@@ -180,6 +262,7 @@ router.put('/exam-schedule/:id', requireAcademicEdit, schoolOnly, async (req, re
       { _id: req.params.id, schoolId: req.schoolId }, parsed.value, { returnDocument: 'after' }
     );
     if (!row) return res.status(404).json({ error: 'Schedule entry not found.' });
+    await notifyExamSchedule(req.schoolId, 'updated', row.toObject());
     res.json({ entry: row.toObject() });
   } catch (err) {
     console.error('[academics.js] exam-schedule update', err);
@@ -189,8 +272,10 @@ router.put('/exam-schedule/:id', requireAcademicEdit, schoolOnly, async (req, re
 
 router.delete('/exam-schedule/:id', requireAcademicEdit, schoolOnly, async (req, res) => {
   try {
-    const r = await ExamSchedule.deleteOne({ _id: req.params.id, schoolId: req.schoolId });
-    if (!r.deletedCount) return res.status(404).json({ error: 'Schedule entry not found.' });
+    const found = await ExamSchedule.findOne({ _id: req.params.id, schoolId: req.schoolId }).lean();
+    if (!found) return res.status(404).json({ error: 'Schedule entry not found.' });
+    await ExamSchedule.deleteOne({ _id: req.params.id, schoolId: req.schoolId });
+    await notifyExamSchedule(req.schoolId, 'deleted', found);
     res.json({ ok: true });
   } catch (err) {
     console.error('[academics.js] exam-schedule delete', err);

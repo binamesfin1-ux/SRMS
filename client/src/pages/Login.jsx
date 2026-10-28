@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
+import BrandMark from '../components/BrandMark';
 import { staffLanding } from '../components/RootRedirect';
 import './login.css';
 
@@ -29,9 +30,13 @@ export default function UnifiedLogin() {
   useEffect(() => {
     if (session) {
       if (session.portal === 'admin') {
-        navigate(session.school_suspended ? '/admin/billing' : staffLanding(session));
+        navigate(staffLanding(session));
       }
-      else if (session.portal === 'student') navigate(session.is_suspended ? '/student/suspended' : '/student/dashboard');
+      else if (session.portal === 'student') {
+        if (session.resumeExamId) navigate(`/student/exam-session/${session.resumeExamId}`);
+        else if (session.is_suspended) navigate('/student/suspended');
+        else navigate(session.must_change_password ? '/student/change-password' : '/student/dashboard');
+      }
       else if (session.portal === 'parent') navigate(session.must_change_password ? '/parent/change-password' : '/parent/dashboard');
       else if (session.portal === 'superadmin') navigate(session.must_change_password ? '/superadmin/change-password' : '/superadmin/dashboard');
       return;
@@ -49,6 +54,10 @@ export default function UnifiedLogin() {
     if (!q) return schools;
     return schools.filter(s => s.name.toLowerCase().includes(q));
   }, [schools, schoolQuery]);
+
+  // Heads the card with the school's own logo once one is selected, so people
+  // can see they picked the right school before typing anything.
+  const selectedSchool = isPlatform ? null : schools.find(s => s._id === form.schoolId);
 
   const submit = async (e) => {
     e.preventDefault();
@@ -70,13 +79,12 @@ export default function UnifiedLogin() {
       if (res.data.token) localStorage.setItem('token', res.data.token);
 
       if (portal === 'admin') {
-        setSession({ portal: 'admin', ...res.data.admin, school_suspended: !!res.data.schoolSuspended });
+        setSession({ portal: 'admin', ...res.data.admin, school_suspended: false });
         // The server owns this: a registrar lands on admissions, a home-room
-        // teacher on their class, academics on their own dashboard, and a
-        // suspended school's director on billing.
-        navigate(res.data.schoolSuspended ? '/admin/billing' : (res.data.redirect || '/admin/dashboard'));
+        // teacher on their class, academics on their own dashboard.
+        navigate(res.data.redirect || '/admin/dashboard');
       } else if (portal === 'student') {
-        setSession({ portal: 'student', school_id: res.data.student.school_id, student_id: res.data.student.student_id, first_name: res.data.student.first_name, last_name: res.data.student.last_name, must_change_password: res.data.must_change_password, is_suspended: false, is_premium: !!res.data.student.is_premium, resumeExamId: res.data.resumeExamId });
+        setSession({ portal: 'student', school_id: res.data.student.school_id, student_id: res.data.student.student_id, first_name: res.data.student.first_name, last_name: res.data.student.last_name, must_change_password: res.data.must_change_password, is_suspended: false, school_logo: res.data.student.school_logo || '', resumeExamId: res.data.resumeExamId });
         if (res.data.resumeExamId) navigate(`/student/exam-session/${res.data.resumeExamId}`);
         else navigate(res.data.must_change_password ? '/student/change-password' : '/student/dashboard');
       } else if (portal === 'parent') {
@@ -88,7 +96,8 @@ export default function UnifiedLogin() {
           last_name: (res.data.parent.full_name || '').split(' ').slice(1).join(' '),
           full_name: res.data.parent.full_name,
           student_ids: res.data.parent.student_ids || [],
-          must_change_password: res.data.must_change_password
+          must_change_password: res.data.must_change_password,
+          school_logo: res.data.parent.school_logo || ''
         });
         navigate(res.data.redirect || (res.data.must_change_password ? '/parent/change-password' : '/parent/dashboard'));
       } else {
@@ -103,7 +112,7 @@ export default function UnifiedLogin() {
         return;
       }
       if (data.schoolSuspended) {
-        setError(data.reason || 'This school is suspended for an unpaid subscription. Please settle the outstanding balance.');
+        setError(data.reason || 'This school is currently suspended. Please contact your school administrator.');
         setLoading(false);
         return;
       }
@@ -139,7 +148,14 @@ export default function UnifiedLogin() {
     <div className="login-wrap">
       <div className="login-card glass">
         <div style={{ textAlign: 'center', marginBottom: 20 }}>
-          <h1 className="login-title">EduOS</h1>
+          {selectedSchool && selectedSchool.logo
+            ? <img src={selectedSchool.logo} alt={selectedSchool.name} className="login-school-logo" />
+            : (
+              <>
+                <BrandMark size={34} style={{ margin: '0 auto 10px' }} />
+                <h1 className="login-title">EduOS</h1>
+              </>
+            )}
           <p className="text-muted">One account per person. Sign in to continue.</p>
         </div>
 

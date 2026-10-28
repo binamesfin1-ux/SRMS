@@ -432,7 +432,8 @@ router.post('/staff/report/:studentId/:semester', requireAdmin, staffOnly, async
           trend = d > 0 ? `improved by ${d} points vs previous semester` : d < 0 ? `declined by ${Math.abs(d)} points vs previous semester` : 'stable vs previous semester';
           if (d < 0 && sem === 2) trend += '. The system detected a decline in performance.';
         }
-        const { generateFamilyReport } = require('../services/ai');
+        const { generateFamilyReport, getUserPreferredModel } = require('../services/ai');
+        const model = (await getUserPreferredModel(req.session)) || undefined;
         const html = await generateFamilyReport({
           studentName: `${student.firstName} ${student.lastName}`,
           semester: sem,
@@ -441,7 +442,8 @@ router.post('/staff/report/:studentId/:semester', requireAdmin, staffOnly, async
           average: data.overallAvg,
           passMark: data.passMark,
           attendanceRate: data.attendanceRate,
-          trend
+          trend,
+          model
         });
         if (!html) throw new Error('AI could not generate the report (BnexusAI offline).');
         report.status = 'ready';

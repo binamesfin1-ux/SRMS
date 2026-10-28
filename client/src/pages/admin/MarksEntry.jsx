@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import api from '../../api';
 import Icon from '../../components/Icon';
+import Modal from '../../components/ui/Modal';
 import '../pages.css';
 import './marksEntry.css';
 
@@ -15,6 +16,11 @@ export default function MarksEntry() {
   const [grade, setGrade] = useState('');
   const [section, setSection] = useState('');
   const [lastClass, setLastClass] = useState('');
+  const [importOpen, setImportOpen] = useState(false);
+  const [importFile, setImportFile] = useState(null);
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState('');
+  const [importResult, setImportResult] = useState(null);
 
   // The sheet is the same view for every subject, so selecting a different
   // subject must not send the teacher back to an empty class list. This used to
@@ -152,6 +158,35 @@ export default function MarksEntry() {
     }
   };
 
+  const openImport = () => {
+    setImportFile(null);
+    setImportError('');
+    setImportResult(null);
+    setImportOpen(true);
+  };
+
+  const handleImport = async (e) => {
+    e.preventDefault();
+    if (!importFile) { setImportError('Choose a CSV file first.'); return; }
+    setImporting(true);
+    setImportError('');
+    setImportResult(null);
+    const fd = new FormData();
+    fd.append('file', importFile);
+    fd.append('semester', semester);
+    fd.append('academicYear', academicYear);
+    try {
+      const res = await api.post('/admin/marks/import', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
+      setImportResult(res.data);
+      // Refresh the grid so any row just imported shows up immediately.
+      if (grade && section) loadSheet(grade, section, semester, academicYear);
+    } catch (err) {
+      setImportError(err.response?.data?.error || 'Import failed.');
+    } finally {
+      setImporting(false);
+    }
+  };
+
   if (isSubjectTeacher) {
     return (
       <div className="page fade-in">
@@ -179,7 +214,7 @@ export default function MarksEntry() {
             <>
               <select value={grade} onChange={e => setGrade(e.target.value)}>
                 <option value="">Grade</option>
-                {[...new Set(students.map(s => s.grade))].length === 0 && [7,8,9,10,11,12].map(g => <option key={g} value={g}>Grade {g}</option>)}
+                {new Set(students.map(s => s.grade)).size === 0 && [7,8,9,10,11,12].map(g => <option key={g} value={g}>Grade {g}</option>)}
                 {[...new Set(students.map(s => s.grade))].map(g => <option key={g} value={g}>Grade {g}</option>)}
               </select>
               <select value={section} onChange={e => setSection(e.target.value)}>
@@ -201,6 +236,11 @@ export default function MarksEntry() {
           <input style={{ width: 120 }} placeholder="Year" value={academicYear} onChange={e => setAcademicYear(e.target.value)} />
           {!isHomeroom && (
             <button className="btn btn-primary btn-sm" onClick={changeClass} disabled={loading}>Load</button>
+          )}
+          {!isDirector && (
+            <button className="btn btn-outline btn-sm flex items-center gap-2" onClick={openImport}>
+              <Icon name="upload" size={14} /> Import CSV
+            </button>
           )}
         </div>
       </div>
@@ -317,6 +357,69 @@ export default function MarksEntry() {
           )}
         </div>
       )}
+
+      <Modal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        title="Import Marks CSV"
+        footer={
+          <>
+            <button className="btn btn-ghost btn-sm" onClick={() => setImportOpen(false)}>Close</button>
+            <button className="btn btn-primary btn-sm" onClick={handleImport} disabled={importing}>
+              {importing ? 'Importing...' : 'Import CSV'}
+            </button>
+          </>
+        }
+      >
+        <form onSubmit={handleImport}>
+          <div className="flex flex-col gap-3">
+            <div>
+              <label className="lb">CSV File</label>
+              <input
+                type="file"
+                accept=".csv,.txt"
+                onChange={(e) => setImportFile(e.target.files[0])}
+                required
+              />
+            </div>
+            <p className="text-muted" style={{ fontSize: 13, margin: 0 }}>
+              Headers: Student ID, Subject, Score, Semester, Acad Year (the marks sheet from Export Data imports
+              unchanged). Blank Semester/Acad Year columns use the semester and year chosen on this page. Rows
+              whose score is calculated from exams are skipped so they stay attached to their exams, and rows
+              that fail are reported without stopping the rest of the file.
+            </p>
+            {importError && <div className="error-text">{importError}</div>}
+            {importResult && (
+              <div className="glass" style={{ padding: 12, fontSize: 14 }}>
+                <div>
+                  <span className="tag tag-green">Imported {importResult.imported}</span>{' '}
+                  {(importResult.updated || 0) > 0 && <span className="tag tag-green">Updated {importResult.updated}</span>}{' '}
+                  {(importResult.skipped || 0) > 0 && <span className="tag tag-amber">Skipped {importResult.skipped}</span>}{' '}
+                  <span className="tag tag-red">Failed {importResult.failed}</span>
+                </div>
+                {importResult.errors?.length > 0 && (
+                  <ul className="list" style={{ listStyle: 'none', padding: 0, margin: '8px 0 0', maxHeight: 140, overflow: 'auto' }}>
+                    {importResult.errors.map((er, i) => (
+                      <li key={i} className="error-text" style={{ fontSize: 13, padding: '3px 0' }}>
+                        Row {er.row}: {er.message}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {importResult.notes?.length > 0 && (
+                  <ul className="list" style={{ listStyle: 'none', padding: 0, margin: '8px 0 0', maxHeight: 140, overflow: 'auto' }}>
+                    {importResult.notes.map((n, i) => (
+                      <li key={i} className="text-muted" style={{ fontSize: 13, padding: '3px 0' }}>
+                        Row {n.row}: {n.message}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

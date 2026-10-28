@@ -43,7 +43,9 @@ export default function ExamResult() {
   const passed = score >= 50;
   const totalEarned = review?.reduce((s, r) => s + (r.pointsEarned || 0), 0) || 0;
   const totalPossible = review?.reduce((s, r) => s + (r.question?.points || 0), 0) || 0;
-  const violationCount = session?.violations?.length || session?.violationCount || 0;
+  // cheatFlags is a Number on the session, not an array; the old read of
+  // `session.violations`/`violationCount` never existed and always showed 0.
+  const violationCount = Number(session?.cheatFlags) || 0;
 
   return (
     <div className="page fade-in">

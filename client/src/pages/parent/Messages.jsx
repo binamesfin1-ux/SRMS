@@ -14,6 +14,9 @@ export default function ParentMessages() {
   const [error, setError] = useState('');
   const [highlightId, setHighlightId] = useState(null);
   const bottomRef = useRef(null);
+  // The socket effect opens once and would otherwise freeze `active` at its
+  // first-render value (null), so reads go through this ref instead.
+  const activeRef = useRef(null);
 
   useEffect(() => {
     api.get('/family/threads')
@@ -53,7 +56,11 @@ useEffect(() => {
       let d;
       try { d = JSON.parse(e.data); } catch { return; }
       if (d.type !== 'family_message' || !d.message) return;
-      setMessages(prev => (prev.some(m => m._id === d.message._id) ? prev : [...prev, d.message]));
+      // Only append when the frame belongs to the thread on screen. A message
+      // for another child must update the sidebar, not the open conversation.
+      if (activeRef.current && d.studentId === activeRef.current.studentId) {
+        setMessages(prev => (prev.some(m => m._id === d.message._id) ? prev : [...prev, d.message]));
+      }
       api.get('/family/threads').then(r => setThreads(r.data.threads || [])).catch(() => {});
     };
   };
@@ -70,6 +77,7 @@ useEffect(() => {
 
   const openThread = async (t) => {
     setActive(t);
+    activeRef.current = t;
     setError('');
     const res = await api.get(`/family/messages/${t.studentId}`).catch(() => null);
     setMessages(res ? res.data.messages || [] : []);

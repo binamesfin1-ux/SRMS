@@ -2,8 +2,8 @@ const express = require('express');
 const router = express.Router();
 const { PracticeQuizAssignment, PracticeQuizAttempt, Student } = require('../models');
 const { requireAdmin } = require('../middleware/auth');
-const { requirePremium } = require('../services/premium');
-const { generatePracticeQuiz, ollamaHealthCheck } = require('../services/ai');
+const { generatePracticeQuiz, ollamaHealthCheck, publicHealthMessage, getUserPreferredModel } = require('../services/ai');
+const { isStaleGeneration, STALE_MESSAGE } = require('../services/staleJobs');
 const { logAudit } = require('../services/audit');
 
 // Practice quizzes are authored by teachers and the academic coordinator. The
@@ -123,6 +123,12 @@ router.get('/:id', requireAdmin, readersOnly, async (req, res) => {
   try {
     const quiz = await PracticeQuizAssignment.findOne({ _id: req.params.id, schoolId: req.session.school_id });
     if (!quiz) return res.status(404).json({ error: 'Practice quiz not found.' });
+    // Clear a generation abandoned by a previous process (restart/crash) so the
+    // teacher is never permanently locked out by "already in progress".
+    if (quiz.aiGenerating && quiz.aiGenerating.generating && isStaleGeneration(quiz.aiGenerating.startedAt)) {
+      quiz.aiGenerating = { generating: false, error: STALE_MESSAGE };
+      await quiz.save();
+    }
     res.json({ quiz: quiz.toObject() });
   } catch {
     res.status(500).json({ error: 'Server error' });
@@ -178,17 +184,21 @@ router.delete('/:id', requireAdmin, authorsOnly, async (req, res) => {
 
 // AI-authored questions. Pro plan only, and generated in the background so a
 // long model call is not tied to the request — the client polls GET /:id.
-router.post('/:id/generate', requireAdmin, authorsOnly, requirePremium, async (req, res) => {
+router.post('/:id/generate', requireAdmin, authorsOnly, async (req, res) => {
   try {
     const quiz = await PracticeQuizAssignment.findOne({ _id: req.params.id, schoolId: req.session.school_id });
     if (!quiz) return res.status(404).json({ error: 'Practice quiz not found.' });
-    if (quiz.aiGenerating && quiz.aiGenerating.generating) {
+    if (quiz.aiGenerating && quiz.aiGenerating.generating && !isStaleGeneration(quiz.aiGenerating.startedAt)) {
       return res.status(409).json({ error: 'Question generation is already in progress.' });
     }
 
-    const health = await ollamaHealthCheck();
+    const preferredModel = (await getUserPreferredModel(req.session)) || undefined;
+    const model = typeof req.body?.model === 'string' && req.body.model.trim()
+      ? req.body.model.trim()
+      : preferredModel;
+    const health = await ollamaHealthCheck(model);
     if (!health.online || !health.hasModel) {
-      return res.status(503).json({ error: health.message || 'BnexusAI is not available right now. Please try again later.' });
+      return res.status(503).json({ error: publicHealthMessage(health) });
     }
 
     const count = Math.min(Math.max(parseInt(req.body?.count, 10) || 5, 3), 20);
@@ -203,7 +213,8 @@ router.post('/:id/generate', requireAdmin, authorsOnly, requirePremium, async (r
           topic: quiz.topic || quiz.subject,
           difficulty: quiz.difficulty,
           count,
-          gradeLevel: quiz.gradeLevel ? `Grade ${quiz.gradeLevel}` : ''
+          gradeLevel: quiz.gradeLevel ? `Grade ${quiz.gradeLevel}` : '',
+          model
         });
         if (!questions.length) {
           quiz.aiGenerating = { generating: false, error: 'BnexusAI could not produce a usable quiz for that topic.' };
@@ -220,7 +231,10 @@ router.post('/:id/generate', requireAdmin, authorsOnly, requirePremium, async (r
           details: { generated: questions.length }
         });
       } catch (e) {
-        quiz.aiGenerating = { generating: false, error: e.message || 'Generation failed' };
+        const message = /usable quiz/i.test(e?.message || '')
+          ? e.message
+          : 'BnexusAI could not finish the questions. Please try again.';
+        quiz.aiGenerating = { generating: false, error: message };
         await quiz.save().catch(() => {});
       }
     })();
@@ -235,8 +249,13 @@ router.get('/:id/attempts', requireAdmin, readersOnly, async (req, res) => {
     const quiz = await PracticeQuizAssignment.findOne({ _id: req.params.id, schoolId: req.session.school_id })
       .select('title gradeLevel section questions');
     if (!quiz) return res.status(404).json({ error: 'Practice quiz not found.' });
-    const attempts = await PracticeQuizAttempt.find({ assignmentId: req.params.id, schoolId: req.session.school_id })
-      .sort({ completedAt: -1 });
+    // Autosaved attempts are not results yet. Legacy rows have no status field,
+    // so anything other than `in_progress` counts as completed.
+    const attempts = await PracticeQuizAttempt.find({
+      assignmentId: req.params.id,
+      schoolId: req.session.school_id,
+      status: { $ne: 'in_progress' }
+    }).sort({ completedAt: -1 });
     const students = await Student
       .find({ schoolId: req.session.school_id, studentId: { $in: attempts.map(a => a.studentId) } })
       .select('studentId firstName lastName');

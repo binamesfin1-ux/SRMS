@@ -2,7 +2,10 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useRoleFlags } from '../../utils/portal';
 import api from '../../api';
+import { EnrollSection, EnrollFile, EnrollNav, EnrollProgress } from '../../components/enroll';
+import { progressOf } from '../../components/enrollProgress';
 import '../pages.css';
+import '../enroll.css';
 
 // Bytes, and the same ceilings the server enforces. Checked here as well so a
 // 40 MB phone photo is refused with a sentence instead of a failed upload.
@@ -17,31 +20,6 @@ const DIETS = ['regular', 'vegetarian', 'vegan', 'halal', 'no-beef', 'no-pork', 
 // Same options the public wizard offers, so a Payment row reads identically no
 // matter which door the student came through.
 const PAY_METHODS = ['Receipt', 'Telebirr', 'CBE Birr', 'Bank Transfer', 'Mobile Banking'];
-
-function mb(bytes) { return Math.round(bytes / (1024 * 1024) * 10) / 10; }
-
-// Renders its own .form-field so it can sit directly in the form grid. `wide`
-// spans two columns for the longer fields.
-function FileField({ label, name, accept, maxMb, file, onPick, hint, wide }) {
-  const tooBig = file && file.size > maxMb * 1024 * 1024;
-  return (
-    <div className={wide ? 'form-field half' : 'form-field'}>
-      <label className="text-muted" style={{ fontSize: 12 }}>{label}</label>
-      <input
-        type="file"
-        accept={accept}
-        onChange={e => onPick(name, e.target.files[0] || null)}
-      />
-      {tooBig
-        ? <span className="error-text" style={{ fontSize: 12 }}>{mb(file.size)} MB — too large, keep it under {maxMb} MB.</span>
-        : file
-          ? <span className="text-muted" style={{ fontSize: 12 }}>{file.name} · {mb(file.size)} MB</span>
-          : hint
-            ? <span className="text-muted" style={{ fontSize: 12 }}>{hint}</span>
-            : null}
-    </div>
-  );
-}
 
 export default function AdminStudentAdd() {
   const { isRegistrar, base } = useRoleFlags();
@@ -107,6 +85,31 @@ export default function AdminStudentAdd() {
   const pick = (name, file) => setFiles((prev) => ({ ...prev, [name]: file }));
 
   const showStream = Number(form.grade) > 10;
+  const payActive = pay.mode !== 'free';
+  const payRequired = pay.mode === 'required';
+
+  const required = {
+    'First name': !!form.firstName,
+    'Last name': !!form.lastName,
+    'Grade': !!form.grade,
+    'Section': !!form.section
+  };
+  if (showStream) required['Stream'] = !!form.stream;
+  if (payRequired) {
+    required['Receipt'] = !!files.receipt;
+    required['Reference'] = !!String(form.paymentReference || '').trim();
+  }
+  const progress = progressOf(required);
+
+  const navItems = [
+    { id: 'sec-student', label: 'Student', done: !!(form.firstName && form.lastName) },
+    { id: 'sec-enrollment', label: 'Enrollment', done: !!(form.grade && form.section && (!showStream || form.stream)) },
+    { id: 'sec-guardian', label: 'Guardian', done: !!(form.guardianName || form.guardianPhone || form.guardianEmail) },
+    { id: 'sec-health', label: 'Health & Records', done: !!(form.allergies || form.medicalConditions || form.previousSchoolName) }
+  ];
+  if (payActive) {
+    navItems.push({ id: 'sec-payment', label: 'Payment', done: payRequired ? !!(files.receipt && form.paymentReference) : true });
+  }
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -133,7 +136,7 @@ export default function AdminStudentAdd() {
     // Mirrors the server's rules so the registrar is told what is missing before a
     // round trip. The server still enforces both -- this is convenience, not the
     // gate.
-    if (pay.mode === 'required') {
+    if (payRequired) {
       if (!files.receipt) {
         setError('This school requires payment. Upload a receipt to continue.');
         return;
@@ -170,7 +173,7 @@ export default function AdminStudentAdd() {
       fd.append('guardianOccupation', form.guardianOccupation);
       fd.append('guardianFaydaId', form.guardianFaydaId);
       fd.append('parentPassword', form.parentPassword);
-      if (pay.mode !== 'free') {
+      if (payActive) {
         if (form.paymentMethod) fd.append('paymentMethod', form.paymentMethod);
         if (form.paymentReference) fd.append('paymentReference', form.paymentReference);
         // Blank falls back to the school's configured fee, which is what the
@@ -222,300 +225,339 @@ export default function AdminStudentAdd() {
 
   return (
     <div className="page fade-in">
-      <div className="page-head">
-        <h2 className="page-title" style={{ marginBottom: 0 }}>Enroll Student</h2>
-      </div>
-
-      <div className="text-muted mb-4" style={{ fontSize: 13, maxWidth: 760 }}>
-        Everything the online registration form asks for, on one page. A family that
-        walked in can be enrolled here without being sent home to fill in a web form.
-      </div>
-
-      <form onSubmit={handleSubmit}>
-        <div className="glass panel mb-4">
-          <div className="panel-title">Student</div>
-          <div className="form-grid">
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>First Name *</label>
-              <input name="firstName" value={form.firstName} onChange={handleChange} required />
+      <div className="enroll-wrap">
+        <header className="enroll-hero">
+          <div className="enroll-hero-top">
+            <div>
+              <span className="enroll-hero-kicker">Registrar · Admissions</span>
+              <h1 className="enroll-hero-title">Enroll a Student</h1>
+              <p className="enroll-hero-sub">
+                Everything the online registration form asks for, on one page. A family that
+                walked in can be enrolled here without being sent home to fill in a web form.
+              </p>
             </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Last Name *</label>
-              <input name="lastName" value={form.lastName} onChange={handleChange} required />
-            </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Sex</label>
-              <select name="sex" value={form.sex} onChange={handleChange}>
-                <option value="M">Male</option>
-                <option value="F">Female</option>
-              </select>
-            </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Age</label>
-              <input name="age" type="number" min="5" max="25" value={form.age} onChange={handleChange} />
-            </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Phone</label>
-              <input name="phone" value={form.phone} onChange={handleChange} />
-            </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Email</label>
-              <input name="email" type="email" value={form.email} onChange={handleChange} />
-            </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Fayda ID</label>
-              <input name="faydaId" value={form.faydaId} onChange={handleChange} />
-            </div>
-            <FileField
-              label={`Student Photo (max ${MAX_PHOTO_MB} MB)`}
-              name="studentPhoto"
-              accept="image/*"
-              maxMb={MAX_PHOTO_MB}
-              file={files.studentPhoto}
-              onPick={pick}
-            />
-            <FileField
-              label={`Fayda ID Scan (max ${MAX_DOC_MB} MB)`}
-              name="studentFayda"
-              accept="image/*,.pdf"
-              maxMb={MAX_DOC_MB}
-              file={files.studentFayda}
-              onPick={pick}
-            />
-            <FileField
-              label={`Previous Report Card (max ${MAX_DOC_MB} MB)`}
-              name="reportCard"
-              accept="image/*,.pdf"
-              maxMb={MAX_DOC_MB}
-              file={files.reportCard}
-              onPick={pick}
-            />
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => navigate(`${base}/students`)}>
+              ← Back to students
+            </button>
           </div>
-        </div>
+          <EnrollProgress
+            done={progress.done}
+            total={progress.total}
+            pct={progress.pct}
+            label="Required details completed"
+          />
+        </header>
 
-        <div className="glass panel mb-4">
-          <div className="panel-title">Grade, Section &amp; Stream</div>
-          <div className="form-grid">
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Grade *</label>
-              <select name="grade" value={form.grade} onChange={handleChange} required>
-                <option value="">Select</option>
-                {[7, 8, 9, 10, 11, 12].map(g => <option key={g} value={g}>Grade {g}</option>)}
-              </select>
-            </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Section *</label>
-              <input name="section" value={form.section} onChange={handleChange} required />
-            </div>
-            {showStream && (
-              <div className="form-field">
-                <label className="text-muted" style={{ fontSize: 12 }}>Stream *</label>
-                <select name="stream" value={form.stream} onChange={handleChange} required>
-                  <option value="">Select</option>
-                  <option value="Social Science">Social Science</option>
-                  <option value="Natural Science">Natural Science</option>
-                </select>
+        <div className="enroll-layout">
+          <EnrollNav items={navItems} />
+
+          <form onSubmit={handleSubmit} style={{ minWidth: 0 }}>
+            <EnrollSection
+              id="sec-student"
+              icon="user"
+              title="Student Details"
+              subtitle="Identity and contact information for the new student."
+            >
+              <div className="form-grid">
+                <div className="form-field">
+                  <label>First Name <span className="req">*</span></label>
+                  <input name="firstName" placeholder="First name" value={form.firstName} onChange={handleChange} required />
+                </div>
+                <div className="form-field">
+                  <label>Last Name <span className="req">*</span></label>
+                  <input name="lastName" placeholder="Last name" value={form.lastName} onChange={handleChange} required />
+                </div>
+                <div className="form-field">
+                  <label>Sex</label>
+                  <select name="sex" value={form.sex} onChange={handleChange}>
+                    <option value="M">Male</option>
+                    <option value="F">Female</option>
+                  </select>
+                </div>
+                <div className="form-field">
+                  <label>Age</label>
+                  <input name="age" type="number" min="5" max="25" placeholder="Age" value={form.age} onChange={handleChange} />
+                </div>
+                <div className="form-field">
+                  <label>Phone</label>
+                  <input name="phone" placeholder="Phone" value={form.phone} onChange={handleChange} />
+                </div>
+                <div className="form-field">
+                  <label>Email</label>
+                  <input name="email" type="email" placeholder="name@example.com" value={form.email} onChange={handleChange} />
+                </div>
+                <div className="form-field">
+                  <label>Fayda ID</label>
+                  <input name="faydaId" placeholder="National ID" value={form.faydaId} onChange={handleChange} />
+                </div>
+                <EnrollFile
+                  label={`Student Photo (max ${MAX_PHOTO_MB} MB)`}
+                  name="studentPhoto"
+                  accept="image/*"
+                  maxMb={MAX_PHOTO_MB}
+                  file={files.studentPhoto}
+                  onPick={pick}
+                />
+                <EnrollFile
+                  label={`Fayda ID Scan (max ${MAX_DOC_MB} MB)`}
+                  name="studentFayda"
+                  accept="image/*,.pdf"
+                  maxMb={MAX_DOC_MB}
+                  file={files.studentFayda}
+                  onPick={pick}
+                />
+                <EnrollFile
+                  label={`Previous Report Card (max ${MAX_DOC_MB} MB)`}
+                  name="reportCard"
+                  accept="image/*,.pdf"
+                  maxMb={MAX_DOC_MB}
+                  file={files.reportCard}
+                  onPick={pick}
+                />
+              </div>
+            </EnrollSection>
+
+            <EnrollSection
+              id="sec-enrollment"
+              icon="grad"
+              title="Grade & Enrollment"
+              subtitle="Placement and the student's login for the portal."
+            >
+              <div className="form-grid">
+                <div className="form-field">
+                  <label>Grade <span className="req">*</span></label>
+                  <select name="grade" value={form.grade} onChange={handleChange} required>
+                    <option value="">Select</option>
+                    {[7, 8, 9, 10, 11, 12].map(g => <option key={g} value={g}>Grade {g}</option>)}
+                  </select>
+                </div>
+                <div className="form-field">
+                  <label>Section <span className="req">*</span></label>
+                  <input name="section" placeholder="e.g. A" value={form.section} onChange={handleChange} required />
+                </div>
+                {showStream && (
+                  <div className="form-field">
+                    <label>Stream <span className="req">*</span></label>
+                    <select name="stream" value={form.stream} onChange={handleChange} required>
+                      <option value="">Select</option>
+                      <option value="Social Science">Social Science</option>
+                      <option value="Natural Science">Natural Science</option>
+                    </select>
+                  </div>
+                )}
+                <div className="form-field">
+                  <label>Academic Year</label>
+                  <input name="academicYear" placeholder="e.g. 2026" value={form.academicYear} onChange={handleChange} />
+                </div>
+                <div className="form-field">
+                  <label>Student ID</label>
+                  <input name="studentId" placeholder="Auto-generated if left blank" value={form.studentId} onChange={handleChange} />
+                </div>
+                <div className="form-field">
+                  <label>Student Password</label>
+                  <input name="password" type="password" minLength={6} autoComplete="new-password"
+                    placeholder="Blank = school default, changed at first sign-in" value={form.password} onChange={handleChange} />
+                </div>
+              </div>
+            </EnrollSection>
+
+            <EnrollSection
+              id="sec-guardian"
+              icon="users"
+              title="Parent / Guardian"
+              subtitle="A guardian name creates their family-portal account and links it to this student. Leave it blank if the family has no account yet."
+            >
+              <div className="form-grid">
+                <div className="form-field wide">
+                  <label>Guardian Full Name</label>
+                  <input name="guardianName" placeholder="Full name" value={form.guardianName} onChange={handleChange} />
+                </div>
+                <div className="form-field">
+                  <label>Guardian Phone</label>
+                  <input name="guardianPhone" placeholder="Phone" value={form.guardianPhone} onChange={handleChange} />
+                </div>
+                <div className="form-field">
+                  <label>Guardian Age</label>
+                  <input name="guardianAge" type="number" min="18" max="100" placeholder="Age" value={form.guardianAge} onChange={handleChange} />
+                </div>
+                <div className="form-field">
+                  <label>Guardian Email</label>
+                  <input name="guardianEmail" type="email" placeholder="name@example.com" value={form.guardianEmail} onChange={handleChange} />
+                </div>
+                <div className="form-field">
+                  <label>Occupation</label>
+                  <input name="guardianOccupation" placeholder="Occupation" value={form.guardianOccupation} onChange={handleChange} />
+                </div>
+                <div className="form-field">
+                  <label>Guardian Fayda ID</label>
+                  <input name="guardianFaydaId" placeholder="National ID" value={form.guardianFaydaId} onChange={handleChange} />
+                </div>
+                <div className="form-field">
+                  <label>Guardian Password</label>
+                  <input name="parentPassword" type="password" minLength={6} autoComplete="new-password"
+                    placeholder="Blank = generated, reset at first sign-in" value={form.parentPassword} onChange={handleChange} />
+                </div>
+                <EnrollFile
+                  label={`Guardian Photo (max ${MAX_PHOTO_MB} MB)`}
+                  name="parentPhoto"
+                  accept="image/*"
+                  maxMb={MAX_PHOTO_MB}
+                  file={files.parentPhoto}
+                  onPick={pick}
+                />
+                <EnrollFile
+                  label={`Guardian Fayda Scan (max ${MAX_DOC_MB} MB)`}
+                  name="parentFayda"
+                  accept="image/*,.pdf"
+                  maxMb={MAX_DOC_MB}
+                  file={files.parentFayda}
+                  onPick={pick}
+                />
+              </div>
+            </EnrollSection>
+
+            <EnrollSection
+              id="sec-health"
+              icon="heart"
+              title="Health & Previous School"
+              subtitle="Meal needs, medical notes and where the student came from."
+            >
+              <div className="form-grid">
+                <div className="form-field">
+                  <label>Diet</label>
+                  <select name="diet" value={form.diet} onChange={handleChange}>
+                    {DIETS.map(d => <option key={d} value={d}>{d}</option>)}
+                  </select>
+                </div>
+                <div className="form-field half">
+                  <label>Allergies (comma separated)</label>
+                  <input name="allergies" placeholder="e.g. peanuts, dust" value={form.allergies} onChange={handleChange} />
+                </div>
+                <div className="form-field half">
+                  <label>Diet Notes</label>
+                  <input name="dietNote" placeholder="Anything the kitchen should know" value={form.dietNote} onChange={handleChange} />
+                </div>
+                <div className="form-field half">
+                  <label>Medical Allergies</label>
+                  <input name="medicalAllergies" value={form.medicalAllergies} onChange={handleChange} />
+                </div>
+                <div className="form-field half">
+                  <label>Medications</label>
+                  <input name="medicalMedications" value={form.medicalMedications} onChange={handleChange} />
+                </div>
+                <div className="form-field half">
+                  <label>Medical Conditions</label>
+                  <input name="medicalConditions" value={form.medicalConditions} onChange={handleChange} />
+                </div>
+                <div className="form-field">
+                  <label>Blood Type</label>
+                  <input name="bloodType" placeholder="e.g. O+" value={form.bloodType} onChange={handleChange} />
+                </div>
+                <div className="form-field half">
+                  <label>Previous School</label>
+                  <input name="previousSchoolName" placeholder="School name" value={form.previousSchoolName} onChange={handleChange} />
+                </div>
+                <div className="form-field half">
+                  <label>Previous School Address</label>
+                  <input name="previousSchoolAddress" value={form.previousSchoolAddress} onChange={handleChange} />
+                </div>
+                <div className="form-field">
+                  <label>Attended From</label>
+                  <input name="previousSchoolFrom" type="date" value={form.previousSchoolFrom} onChange={handleChange} />
+                </div>
+                <div className="form-field">
+                  <label>Attended To</label>
+                  <input name="previousSchoolTo" type="date" value={form.previousSchoolTo} onChange={handleChange} />
+                </div>
+                <div className="form-field half">
+                  <label>Leaving Reason</label>
+                  <input name="leavingReason" value={form.leavingReason} onChange={handleChange} />
+                </div>
+              </div>
+            </EnrollSection>
+
+            {/* Hidden entirely when the school charges nothing, so the registrar is not
+                asked for payment that does not apply. */}
+            {payActive && (
+              <EnrollSection
+                id="sec-payment"
+                icon="wallet"
+                title="Payment"
+                subtitle={payRequired
+                  ? `This school requires ${pay.currency || 'ETB'} ${Number(pay.amount || 0).toLocaleString()} before enrolling a student.`
+                  : `This school charges ${pay.currency || 'ETB'} ${Number(pay.amount || 0).toLocaleString()}. Record the payment only if you collected it.`}
+                tag={payRequired
+                  ? <span className="tag tag-red">Required</span>
+                  : <span className="tag tag-amber">Optional</span>}
+              >
+                {pay.accountNumber && (
+                  <p className="text-muted" style={{ fontSize: 12, marginBottom: 14 }}>
+                    Pay to account: <strong style={{ color: 'var(--text-main)' }}>{pay.accountNumber}</strong>
+                  </p>
+                )}
+                <div className="form-grid">
+                  <div className="form-field">
+                    <label>Method</label>
+                    <select name="paymentMethod" value={form.paymentMethod} onChange={handleChange}>
+                      <option value="">Select...</option>
+                      {PAY_METHODS.map(m => <option key={m} value={m}>{m}</option>)}
+                    </select>
+                  </div>
+                  <div className="form-field">
+                    <label>Receipt Reference {payRequired && <span className="req">*</span>}</label>
+                    <input
+                      name="paymentReference"
+                      placeholder="Transaction / receipt no."
+                      value={form.paymentReference}
+                      onChange={handleChange}
+                    />
+                  </div>
+                  <div className="form-field">
+                    <label>Amount Collected ({pay.currency || 'ETB'})</label>
+                    <input
+                      name="paymentAmount"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder={String(pay.amount || 0)}
+                      value={form.paymentAmount}
+                      onChange={handleChange}
+                    />
+                  </div>
+                  <EnrollFile
+                    label={`Payment Receipt (max ${MAX_DOC_MB} MB)`}
+                    name="receipt"
+                    accept=".jpg,.jpeg,.png,.webp,.pdf"
+                    maxMb={MAX_DOC_MB}
+                    file={files.receipt}
+                    onPick={pick}
+                    wide
+                    hint={payRequired ? 'Required to enrol this student.' : 'Optional.'}
+                  />
+                </div>
+              </EnrollSection>
+            )}
+
+            {error && (
+              <div className="alert alert-error" role="alert">
+                {error}
               </div>
             )}
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Academic Year</label>
-              <input name="academicYear" placeholder="e.g. 2026" value={form.academicYear} onChange={handleChange} />
+
+            <div className="enroll-actions">
+              <span className="enroll-actions-note">
+                {progress.done === progress.total
+                  ? 'All required details are complete.'
+                  : `${progress.total - progress.done} required field${progress.total - progress.done === 1 ? '' : 's'} left.`}
+              </span>
+              <button type="button" className="btn btn-ghost" onClick={() => navigate(`${base}/students`)}>Cancel</button>
+              <button className="btn btn-primary btn-lg" disabled={loading}>
+                {loading ? 'Saving...' : 'Enroll Student'}
+              </button>
             </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Student ID (blank = issue one)</label>
-              <input name="studentId" placeholder="Auto-generated if left blank" value={form.studentId} onChange={handleChange} />
-            </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Student Password (optional)</label>
-              <input name="password" type="password" minLength={6} autoComplete="new-password"
-                placeholder="Blank = school default, changed at first sign-in" value={form.password} onChange={handleChange} />
-            </div>
-          </div>
+          </form>
         </div>
-
-        <div className="glass panel mb-4">
-          <div className="panel-title">Parent / Guardian</div>
-          <div className="text-muted mb-3" style={{ fontSize: 13 }}>
-            A guardian name creates their family-portal account and links it to this student.
-            Leave it blank if the family has no account yet.
-          </div>
-          <div className="form-grid">
-            <div className="form-field half">
-              <label className="text-muted" style={{ fontSize: 12 }}>Guardian Full Name</label>
-              <input name="guardianName" value={form.guardianName} onChange={handleChange} />
-            </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Guardian Phone</label>
-              <input name="guardianPhone" value={form.guardianPhone} onChange={handleChange} />
-            </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Guardian Age</label>
-              <input name="guardianAge" type="number" min="18" max="100" value={form.guardianAge} onChange={handleChange} />
-            </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Guardian Email</label>
-              <input name="guardianEmail" type="email" value={form.guardianEmail} onChange={handleChange} />
-            </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Occupation</label>
-              <input name="guardianOccupation" value={form.guardianOccupation} onChange={handleChange} />
-            </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Guardian Fayda ID</label>
-              <input name="guardianFaydaId" value={form.guardianFaydaId} onChange={handleChange} />
-            </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Guardian Password (optional)</label>
-              <input name="parentPassword" type="password" minLength={6} autoComplete="new-password"
-                placeholder="Blank = generated, reset at first sign-in" value={form.parentPassword} onChange={handleChange} />
-            </div>
-            <FileField
-              label={`Guardian Photo (max ${MAX_PHOTO_MB} MB)`}
-              name="parentPhoto"
-              accept="image/*"
-              maxMb={MAX_PHOTO_MB}
-              file={files.parentPhoto}
-              onPick={pick}
-            />
-            <FileField
-              label={`Guardian Fayda Scan (max ${MAX_DOC_MB} MB)`}
-              name="parentFayda"
-              accept="image/*,.pdf"
-              maxMb={MAX_DOC_MB}
-              file={files.parentFayda}
-              onPick={pick}
-            />
-          </div>
-        </div>
-
-        <div className="glass panel mb-4">
-          <div className="panel-title">Health &amp; Previous School</div>
-          <div className="form-grid">
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Diet</label>
-              <select name="diet" value={form.diet} onChange={handleChange}>
-                {DIETS.map(d => <option key={d} value={d}>{d}</option>)}
-              </select>
-            </div>
-            <div className="form-field half">
-              <label className="text-muted" style={{ fontSize: 12 }}>Allergies (comma separated)</label>
-              <input name="allergies" placeholder="e.g. peanuts, dust" value={form.allergies} onChange={handleChange} />
-            </div>
-            <div className="form-field half">
-              <label className="text-muted" style={{ fontSize: 12 }}>Diet Notes</label>
-              <input name="dietNote" value={form.dietNote} onChange={handleChange} />
-            </div>
-            <div className="form-field half">
-              <label className="text-muted" style={{ fontSize: 12 }}>Medical Allergies</label>
-              <input name="medicalAllergies" value={form.medicalAllergies} onChange={handleChange} />
-            </div>
-            <div className="form-field half">
-              <label className="text-muted" style={{ fontSize: 12 }}>Medications</label>
-              <input name="medicalMedications" value={form.medicalMedications} onChange={handleChange} />
-            </div>
-            <div className="form-field half">
-              <label className="text-muted" style={{ fontSize: 12 }}>Medical Conditions</label>
-              <input name="medicalConditions" value={form.medicalConditions} onChange={handleChange} />
-            </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Blood Type</label>
-              <input name="bloodType" value={form.bloodType} onChange={handleChange} />
-            </div>
-            <div className="form-field half">
-              <label className="text-muted" style={{ fontSize: 12 }}>Previous School</label>
-              <input name="previousSchoolName" value={form.previousSchoolName} onChange={handleChange} />
-            </div>
-            <div className="form-field half">
-              <label className="text-muted" style={{ fontSize: 12 }}>Previous School Address</label>
-              <input name="previousSchoolAddress" value={form.previousSchoolAddress} onChange={handleChange} />
-            </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Attended From</label>
-              <input name="previousSchoolFrom" type="date" value={form.previousSchoolFrom} onChange={handleChange} />
-            </div>
-            <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Attended To</label>
-              <input name="previousSchoolTo" type="date" value={form.previousSchoolTo} onChange={handleChange} />
-            </div>
-            <div className="form-field half">
-              <label className="text-muted" style={{ fontSize: 12 }}>Leaving Reason</label>
-              <input name="leavingReason" value={form.leavingReason} onChange={handleChange} />
-            </div>
-          </div>
-        </div>
-
-        {/* Hidden entirely when the school charges nothing, so the registrar is not
-            asked for payment that does not apply. */}
-        {pay.mode !== 'free' && (
-          <div className="glass panel mb-4">
-            <div className="panel-title">
-              Payment
-              {pay.mode === 'required'
-                ? <span className="tag tag-red" style={{ marginLeft: 10 }}>Required</span>
-                : <span className="tag tag-amber" style={{ marginLeft: 10 }}>Optional</span>}
-            </div>
-            <div className="text-muted" style={{ fontSize: 12, marginBottom: 14 }}>
-              {pay.mode === 'required'
-                ? `This school requires ${pay.currency || 'ETB'} ${Number(pay.amount || 0).toLocaleString()} before enrolling a student.`
-                : `This school charges ${pay.currency || 'ETB'} ${Number(pay.amount || 0).toLocaleString()}. Record the payment only if you collected it.`}
-              {pay.accountNumber ? ` Account: ${pay.accountNumber}.` : ''}
-            </div>
-            <div className="form-grid">
-              <div className="form-field">
-                <label className="text-muted" style={{ fontSize: 12 }}>Method</label>
-                <select name="paymentMethod" value={form.paymentMethod} onChange={handleChange}>
-                  <option value="">Select...</option>
-                  {PAY_METHODS.map(m => <option key={m} value={m}>{m}</option>)}
-                </select>
-              </div>
-              <div className="form-field">
-                <label className="text-muted" style={{ fontSize: 12 }}>
-                  Receipt Reference{pay.mode === 'required' ? ' *' : ''}
-                </label>
-                <input
-                  name="paymentReference"
-                  placeholder="Transaction / receipt no."
-                  value={form.paymentReference}
-                  onChange={handleChange}
-                />
-              </div>
-              <div className="form-field">
-                <label className="text-muted" style={{ fontSize: 12 }}>
-                  Amount Collected ({pay.currency || 'ETB'})
-                </label>
-                <input
-                  name="paymentAmount"
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  placeholder={String(pay.amount || 0)}
-                  value={form.paymentAmount}
-                  onChange={handleChange}
-                />
-              </div>
-              <FileField
-                label={`Payment Receipt (max ${MAX_DOC_MB} MB)`}
-                name="receipt"
-                accept=".jpg,.jpeg,.png,.webp,.pdf"
-                maxMb={MAX_DOC_MB}
-                file={files.receipt}
-                onPick={pick}
-                wide
-                hint={pay.mode === 'required' ? 'Required to enrol this student.' : 'Optional.'}
-              />
-            </div>
-          </div>
-        )}
-
-        {error && <div className="glass panel mb-4" style={{ borderColor: 'var(--danger)' }}>
-          <div className="error-text">{error}</div>
-        </div>}
-
-        <div className="form-actions">
-          <button className="btn btn-primary" disabled={loading}>{loading ? 'Saving...' : 'Enroll Student'}</button>
-          <button type="button" className="btn btn-ghost" onClick={() => navigate(`${base}/students`)}>Cancel</button>
-        </div>
-      </form>
+      </div>
     </div>
   );
 }

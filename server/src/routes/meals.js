@@ -3,12 +3,21 @@ const crypto = require('crypto');
 const QRCode = require('qrcode');
 const router = express.Router();
 
-const { Student, MealRecord, MealMenu, School } = require('../models');
-const { requireAdmin, requirePermission } = require('../middleware/auth');
+const { Student, StudentCard, MealRecord, MealMenu, MealSetting, School } = require('../models');
+const { requireAdmin, requireStudent, requirePermission } = require('../middleware/auth');
 const { PERMISSIONS } = require('../auth/permissions');
 const { logAudit } = require('../services/audit');
+const { verifyCardCode } = require('../utils/cardCode');
 
 const MEALS = ['breakfast', 'lunch', 'dinner'];
+const MEAL_LABEL_MAP = { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner' };
+
+// A scan for a meal already recorded within this window is treated as the same
+// visit: the student is allowed through but is not counted again, and the
+// station shows success instead of "already served". Long enough that the
+// camera re-reading a card held in front of it never sounds a false alarm,
+// short enough that a real second helping still gets refused.
+const REPEAT_WINDOW_MS = 2 * 60 * 1000;
 
 const DAYS = [
   { n: 1, label: 'Monday' }, { n: 2, label: 'Tuesday' },
@@ -23,21 +32,61 @@ function dayOfWeek(d = new Date()) {
   return d.getDay() === 0 ? 7 : d.getDay();
 }
 
-// Serving window per meal, used to mark which meal the station is in right now.
-const MEAL_WINDOWS = [
-  { mealType: 'breakfast', from: 4, to: 11 },
-  { mealType: 'lunch', from: 11, to: 16 },
-  { mealType: 'dinner', from: 16, to: 24 }
-];
-
-function currentMealType(d = new Date()) {
-  const h = d.getHours();
-  const hit = MEAL_WINDOWS.find((w) => h >= w.from && h < w.to);
-  return hit ? hit.mealType : null;
-}
+// Default serving windows, used until a school saves its own on the Meal
+// Station. Times are "HH:MM" 24-hour; an empty window means "no bound".
+const DEFAULT_WINDOWS = {
+  breakfast: { from: '04:00', to: '11:00' },
+  lunch: { from: '11:00', to: '16:00' },
+  dinner: { from: '16:00', to: '23:59' }
+};
 
 function isValidTimeStr(s) {
   return s === '' || /^([01]\d|2[0-3]):[0-5]\d$/.test(s);
+}
+
+// Merge the school's saved windows over the defaults so a partial save (say,
+// only lunch edited) still leaves the other meals sensible.
+function normalizeWindows(saved) {
+  const out = {};
+  for (const m of MEALS) {
+    const base = DEFAULT_WINDOWS[m];
+    const s = (saved && saved[m]) || {};
+    out[m] = {
+      from: isValidTimeStr(s.from) ? s.from : base.from,
+      to: isValidTimeStr(s.to) ? s.to : base.to
+    };
+  }
+  return out;
+}
+
+async function getMealWindows(schoolId) {
+  try {
+    const doc = await MealSetting.findOne({ schoolId }).lean();
+    return normalizeWindows(doc ? doc.windows : null);
+  } catch {
+    return normalizeWindows(null);
+  }
+}
+
+function toMinutes(hhmm) {
+  const [h, m] = String(hhmm).split(':').map(Number);
+  return h * 60 + m;
+}
+
+// Which meal is being served now, from the school's own windows. A window whose
+// end is at or before its start (e.g. 22:00–01:00) is treated as crossing
+// midnight so a late dinner still registers.
+function currentMealType(windows, d = new Date()) {
+  const mins = d.getHours() * 60 + d.getMinutes();
+  for (const m of MEALS) {
+    const w = windows[m];
+    if (!w || !w.from || !w.to) continue;
+    const from = toMinutes(w.from);
+    const to = toMinutes(w.to);
+    const hit = to > from ? (mins >= from && mins < to) : (mins >= from || mins < to);
+    if (hit) return m;
+  }
+  return null;
 }
 
 // Ambiguous glyphs (0/O, 1/I) are left out: these codes get read aloud when a
@@ -98,9 +147,29 @@ function hasDietFlag(s) {
 // Resolves a scanned code to a student inside the caller's school. The school
 // filter is what stops a card from one school working at another.
 async function resolveStudent(schoolId, rawCode) {
-  const code = String(rawCode || '').trim().toUpperCase();
-  if (!code) return { error: 'No code supplied.', status: 400 };
+  const raw = String(rawCode || '').trim();
+  if (!raw) return { error: 'No code supplied.', status: 400 };
 
+  // A printed ID card holds the signed token (v1.…), which is case-sensitive,
+  // so it must be verified before any uppercasing. The signature proves the
+  // card was issued by this school, then the student is looked up by the id
+  // inside the token — and the card row is checked so revoked/expired cards
+  // stop working at the serving line too.
+  if (raw.startsWith('v1.')) {
+    const check = verifyCardCode(raw, schoolId);
+    if (check.ok) {
+      const card = await StudentCard.findOne({ schoolId, cardCode: raw }).lean();
+      const knownCard = !card
+        ? true
+        : card.status === 'active' && !(card.expiresAt && card.expiresAt < new Date());
+      if (knownCard) {
+        const student = await Student.findOne({ schoolId, studentId: check.studentId }).lean();
+        if (student) return { student, viaCard: true };
+      }
+    }
+  }
+
+  const code = raw.toUpperCase();
   const byCard = await Student.findOne({ schoolId, cardCode: code }).lean();
   if (byCard) return { student: byCard };
 
@@ -175,8 +244,31 @@ router.post('/scan', requireAdmin, requirePermission(PERMISSIONS.MEALS_SERVE), a
       if (err.code !== 11000) throw err;
       duplicated = true;
 
+      const existing = await MealRecord.findOne({ schoolId, studentId: student.studentId, date, mealType }).lean();
+      const withinRepeatWindow = existing && existing.servedAt
+        && (Date.now() - new Date(existing.servedAt).getTime()) < REPEAT_WINDOW_MS;
+
+      // A card read twice in quick succession is one meal, not two: let the
+      // student through without crying "already served" and without counting
+      // them again. Only a genuine second helping (a later scan) is a 409.
+      if (override !== true && withinRepeatWindow) {
+        const servedCount = await MealRecord.countDocuments({ schoolId, date, mealType });
+        const studentCount = await Student.countDocuments({ schoolId });
+        return res.json({
+          ok: true,
+          repeat: true,
+          overridden: false,
+          mealType,
+          date,
+          servedAt: existing.servedAt,
+          student: publicStudent(student),
+          viaStudentId: !!found.viaStudentId,
+          meals: await mealsToday(schoolId, student.studentId, date),
+          counts: { served: servedCount, students: studentCount }
+        });
+      }
+
       if (override !== true) {
-        const existing = await MealRecord.findOne({ schoolId, studentId: student.studentId, date, mealType }).lean();
         return res.status(409).json({
           error: 'Already served',
           alreadyServed: true,
@@ -193,7 +285,7 @@ router.post('/scan', requireAdmin, requirePermission(PERMISSIONS.MEALS_SERVE), a
       record = await MealRecord.findOneAndUpdate(
         { schoolId, studentId: student.studentId, date, mealType },
         { $inc: { overrideCount: 1 }, $set: { overriddenBy: servedBy } },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean();
     }
 
@@ -246,13 +338,15 @@ router.get('/today', requireAdmin, requirePermission(PERMISSIONS.MEALS_VIEW), as
 
     // What is planned for the meal the station is in right now.
     const dow = dayOfWeek(new Date(`${date}T12:00:00`));
-    const nowMeal = currentMealType();
-    const menu = await MealMenu.findOne({ schoolId, dayOfWeek: dow, mealType: nowMeal }).lean();
+    const windows = await getMealWindows(schoolId);
+    const nowMeal = currentMealType(windows);
+    const menu = nowMeal ? await MealMenu.findOne({ schoolId, dayOfWeek: dow, mealType: nowMeal }).lean() : null;
 
     res.json({
       date,
       mealType,
       dayOfWeek: dow,
+      windows,
       currentMeal: nowMeal,
       menu: menu ? { items: menu.items, servingsTarget: menu.servingsTarget, servedFrom: menu.servedFrom, servedUntil: menu.servedUntil, note: menu.note } : null,
       totals: perMeal,
@@ -350,13 +444,15 @@ router.get('/menu', requireAdmin, requirePermission(PERMISSIONS.MEALS_MENU), asy
     const byKey = new Map(menus.map((m) => [`${m.dayOfWeek}:${m.mealType}`, m]));
 
     const onRoll = await Student.countDocuments({ schoolId });
+    const windows = await getMealWindows(schoolId);
 
     res.json({
       days: DAYS,
       meals: MEALS,
       defaultTarget: onRoll,
       currentDay: dayOfWeek(),
-      currentMeal: currentMealType(),
+      windows,
+      currentMeal: currentMealType(windows),
       slots: DAYS.flatMap((d) => MEALS.map((m) => {
         const found = byKey.get(`${d.n}:${m}`);
         return {
@@ -424,7 +520,7 @@ router.put('/menu', requireAdmin, requirePermission(PERMISSIONS.MEALS_MENU), asy
         $setOnInsert: { schoolId, dayOfWeek: day, mealType },
         $currentDate: { updatedAt: true }
       },
-      { new: true, upsert: true }
+      { returnDocument: 'after', upsert: true }
     ).lean();
 
     res.json({ ok: true, cleared: false, slot: doc });
@@ -502,6 +598,111 @@ router.get('/roster', requireAdmin, requirePermission(PERMISSIONS.MEALS_VIEW), a
       rows
     });
   } catch  {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// ---------- Serving windows (configurable meal times) ----------
+
+// The cafeteria manager sets when each meal is served. Empty strings fall back
+// to the campus defaults, so a school only has to edit the meals it actually
+// shifts.
+router.get('/settings', requireAdmin, requirePermission(PERMISSIONS.MEALS_MENU), async (req, res) => {
+  try {
+    const schoolId = req.session.school_id;
+    const windows = await getMealWindows(schoolId);
+    res.json({ windows, defaults: DEFAULT_WINDOWS, currentMeal: currentMealType(windows) });
+  } catch {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.put('/settings', requireAdmin, requirePermission(PERMISSIONS.MEALS_MENU), async (req, res) => {
+  try {
+    const schoolId = req.session.school_id;
+    const incoming = req.body && req.body.windows ? req.body.windows : {};
+    const clean = {};
+    for (const m of MEALS) {
+      const w = incoming[m] || {};
+      const from = String(w.from || '').trim();
+      const to = String(w.to || '').trim();
+      if (!isValidTimeStr(from) || !isValidTimeStr(to)) {
+        return res.status(400).json({ error: `Times for ${m} must be HH:MM 24-hour form.` });
+      }
+      clean[m] = { from, to };
+    }
+
+    const updatedBy = req.session.full_name || req.session.username || '';
+    await MealSetting.findOneAndUpdate(
+      { schoolId },
+      { $set: { windows: clean, updatedBy, updatedAt: new Date() }, $setOnInsert: { schoolId } },
+      { upsert: true, returnDocument: 'after' }
+    );
+
+    await logAudit({
+      schoolId, actorType: 'admin', actorId: req.session.admin_id,
+      action: 'meal_windows_updated', targetType: 'school', targetId: String(schoolId),
+      details: clean
+    });
+
+    const windows = await getMealWindows(schoolId);
+    res.json({ ok: true, windows, currentMeal: currentMealType(windows) });
+  } catch {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// ---------- Student's own meals (dashboard view) ----------
+
+// What a student needs to know: which meal is being served now, what is on the
+// menu today, the serving windows, what they have already been served today,
+// and the rest of the week so they can plan ahead.
+router.get('/mine', requireStudent, async (req, res) => {
+  try {
+    const schoolId = req.session.school_id;
+    const studentId = req.session.student_id;
+    const date = localDateStr();
+    const dow = dayOfWeek(new Date(`${date}T12:00:00`));
+
+    const windows = await getMealWindows(schoolId);
+    const menus = await MealMenu.find({ schoolId }).lean();
+    const byKey = new Map(menus.map((m) => [`${m.dayOfWeek}:${m.mealType}`, m]));
+
+    const today = MEALS.map((m) => {
+      const slot = byKey.get(`${dow}:${m}`);
+      return {
+        mealType: m,
+        items: slot ? slot.items : [],
+        servedFrom: slot ? slot.servedFrom : windows[m].from,
+        servedUntil: slot ? slot.servedUntil : windows[m].to,
+        window: windows[m],
+        planned: !!(slot && (slot.items.length || slot.servedFrom || slot.servedUntil))
+      };
+    });
+
+    const week = DAYS.flatMap((d) => MEALS.map((m) => {
+      const slot = byKey.get(`${d.n}:${m}`);
+      return {
+        dayOfWeek: d.n,
+        mealType: m,
+        items: slot ? slot.items : [],
+        window: windows[m],
+        planned: !!(slot && slot.items.length)
+      };
+    }));
+
+    res.json({
+      date,
+      dayOfWeek: dow,
+      currentMeal: currentMealType(windows),
+      windows,
+      meals: MEAL_LABEL_MAP,
+      today,
+      week,
+      served: await mealsToday(schoolId, studentId, date),
+      student: publicStudent(req.student)
+    });
+  } catch {
     res.status(500).json({ error: 'Server error' });
   }
 });

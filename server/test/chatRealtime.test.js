@@ -7,7 +7,6 @@ let ctx;
 let studentToken;
 let teacherToken;
 let studentCookie;
-let teacherCookie;
 const openSockets = [];
 
 before(async () => {
@@ -17,7 +16,6 @@ before(async () => {
   studentToken = student.data.token;
   teacherToken = teacher.data.token;
   studentCookie = student.cookie;
-  teacherCookie = teacher.cookie;
 });
 
 after(async () => {

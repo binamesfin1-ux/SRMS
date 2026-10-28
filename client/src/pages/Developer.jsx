@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import BrandMark from '../components/BrandMark';
 import './landing.css';
 
 const skills = [
@@ -26,7 +27,7 @@ export default function Developer() {
     <div className="landing">
       <nav className="landing-nav">
         <div className="container nav-inner">
-          <span className="brand-grad">EduOS</span>
+          <span className="nav-brand"><BrandMark size={22} /><span className="brand-grad">EduOS</span></span>
           <div className="nav-cta">
             <Link to="/welcome" className="btn btn-outline">← Back</Link>
           </div>

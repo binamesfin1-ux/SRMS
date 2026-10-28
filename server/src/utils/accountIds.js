@@ -9,7 +9,13 @@ const { School, Student, Parent, SchoolPaymentSettings } = require('../models');
 // Derive a short school ID prefix from its name against a configured override.
 async function schoolPrefix(schoolId) {
   const settings = await SchoolPaymentSettings.findOne({ schoolId });
-  if (settings && settings.accountPrefix) return settings.accountPrefix.toUpperCase();
+  if (settings && settings.accountPrefix) {
+    // Strip characters Mongo treats as path separators ('.' / '$'): the counter
+    // is stored as `idSeq.<prefix>-<year>`, so a dotted prefix becomes a nested
+    // path that always reads back undefined and hands out duplicate IDs.
+    const clean = settings.accountPrefix.toUpperCase().replace(/[^A-Z0-9-]/g, '');
+    if (clean) return clean;
+  }
   const school = await School.findById(schoolId);
   const name = (school && school.name || 'SCH').replace(/\b(Secondary|School|Academy|College|High)\b/gi, ' ').trim();
   const parts = name.split(/\s+/).filter(Boolean);

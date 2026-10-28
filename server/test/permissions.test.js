@@ -153,6 +153,12 @@ test('cards belong to the registrar alone among the staff workspaces', () => {
 test('the director and teachers cannot run the meal station', () => {
   assert.equal(can('admin', PERMISSIONS.MEALS_SERVE), false,
     'meal duties moved to the cafeteria manager');
+  // Cafeteria is a closed specialist workspace: the director has no read path
+  // either. If a read-only oversight screen is ever added, change this test and
+  // the DIRECTOR_PERMISSIONS comment together.
+  assert.equal(can('admin', PERMISSIONS.MEALS_VIEW), false,
+    'the director has no cafeteria oversight path by design');
+  assert.equal(can('admin', PERMISSIONS.MEALS_MENU), false);
   assert.equal(can('homeroom_teacher', PERMISSIONS.MEALS_SERVE), false);
   assert.equal(can('subject_teacher', PERMISSIONS.MEALS_SERVE), false);
   assert.equal(can('academics', PERMISSIONS.MEALS_SERVE), false);
@@ -228,7 +234,7 @@ test('a registrar cannot set or grade homework', async () => {
 });
 
 test('a teacher cannot grade another teacher\'s assignment', async () => {
-  const author = await makeTeacher('author_t');
+  await makeTeacher('author_t');
   const authorLogin = await signIn('author_t', 'teacher123');
   const created = await request('POST', '/api/features/assignments', {
     cookie: authorLogin.cookie,
@@ -259,7 +265,7 @@ test('a teacher cannot grade another teacher\'s assignment', async () => {
 });
 
 test('a teacher can grade their own assignment, within the mark range', async () => {
-  const author = await makeTeacher('grader_t');
+  await makeTeacher('grader_t');
   const authorLogin = await signIn('grader_t', 'teacher123');
   const created = await request('POST', '/api/features/assignments', {
     cookie: authorLogin.cookie,
@@ -300,7 +306,7 @@ test('a teacher can grade their own assignment, within the mark range', async ()
 });
 
 test('grading a submission that does not exist is a 404', async () => {
-  const author = await makeTeacher('ghost_t');
+  await makeTeacher('ghost_t');
   const authorLogin = await signIn('ghost_t', 'teacher123');
   const res = await request('POST', '/api/features/assignments/submissions/64b7f0000000000000000000/grade', {
     cookie: authorLogin.cookie, body: { score: 10 }
@@ -387,7 +393,7 @@ test('a teacher cannot mark attendance for a class they do not teach', async () 
 
 test('the director still reads the register but cannot write to it', async () => {
   const director = await login('director', { schoolId: schoolId() });
-  const read = await request('GET', '/api/features/attendance/class?grade=11&section=A', {
+  const read = await request('GET', '/api/features/attendance/class?date=2026-03-04&grade=11&section=A', {
     cookie: director.cookie
   });
   assert.equal(read.status, 200, JSON.stringify(read.data));

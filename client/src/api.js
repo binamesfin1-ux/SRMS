@@ -1,9 +1,43 @@
 import axios from 'axios';
 
+// Where the API gateway lives — configure it once in an env file, never in code.
+//
+//   client/.env            VITE_API_URL=                        (same-origin: the
+//                          Vite dev server proxies /api, /uploads and /ws to the
+//                          backend, so localhost and any tunnel URL both work)
+//   client/.env.production VITE_API_URL=                        (same-origin:
+//                          the built app and the API are served by the same
+//                          server, e.g. behind an ngrok or Cloudflare tunnel)
+//
+// An empty value means same-origin: requests go to /api on the page's own host.
+// Set it to an absolute origin (http://host:port) only when the API genuinely
+// lives somewhere else.
+const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+
 const api = axios.create({
-  baseURL: 'http://localhost:8080/api',
+  baseURL: `${API_ORIGIN}/api`,
   withCredentials: true,
   headers: { 'Content-Type': 'application/json' }
+});
+
+// Which specialist workspace the browser is standing in, if any.
+//
+// The director may open the academics and registrar workspaces read-only, and
+// each of those roles chooses which pages they can see (oversight). The layouts
+// hide the nav item, but hiding is not enforcement — tagging the request lets the
+// server refuse the underlying API too. Everything outside /academics and
+// /registrar (including the director's own /admin tree) is untagged and
+// unaffected.
+function workspaceScope() {
+  const seg = typeof window !== 'undefined' ? (window.location.pathname.split('/')[1] || '') : '';
+  return seg === 'academics' || seg === 'registrar' ? seg : '';
+}
+
+api.interceptors.request.use((config) => {
+  const scope = workspaceScope();
+  if (scope) config.headers['X-Workspace'] = scope;
+  else if (config.headers) delete config.headers['X-Workspace'];
+  return config;
 });
 
 api.interceptors.response.use(
@@ -24,7 +58,17 @@ api.interceptors.response.use(
   }
 );
 
-export const WS_URL = 'ws://localhost:8080';
+// WebSocket gateway follows the same rule: an explicit API origin means that
+// server's ws:// address; a same-origin setup uses the page's own host (wss over
+// https) on the /ws path, which the Vite dev proxy (and the single-port
+// production server) forwards to the realtime hub. Each caller appends
+// `?token=...&portal=...`.
+export const WS_URL = (() => {
+  if (API_ORIGIN) return API_ORIGIN.replace(/^http/, 'ws');
+  if (typeof window === 'undefined') return 'ws://localhost:8080/ws';
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/ws`;
+})();
 
 // Uploaded files are stored as root-relative paths ("/uploads/...") and are
 // served by the API server, not the Vite dev server. Resolving such a path

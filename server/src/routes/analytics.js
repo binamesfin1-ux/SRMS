@@ -31,11 +31,38 @@ async function subjectPlan(schoolId, grade, stream) {
   return Subject.find(filter);
 }
 
+// Marks are written both with an explicit academicYear and, for imports and
+// older entries, with a blank/absent one. Matching the year alone would drop the
+// blank rows and make a subject look unmarked when the report card shows a
+// score, so the blank/absent rows are accepted alongside the requested year.
+function marksForYear(schoolId, studentId, yearQ) {
+  return {
+    schoolId,
+    studentId,
+    $or: [
+      { academicYear: yearQ },
+      { academicYear: { $exists: false } },
+      { academicYear: '' },
+      { academicYear: null }
+    ]
+  };
+}
+
+// The marks that back one student's subject breakdown. The student report card
+// reads every mark on the student's record, so when the caller does not pin a
+// year — the student and family analytics pages — read them all here too. A mark
+// saved without an academicYear, or under a different one, would otherwise show
+// on the report card but disappear from analytics, and the two screens would
+// disagree about the same subject.
+function marksForStudent(schoolId, studentId, year) {
+  if (year) return marksForYear(schoolId, studentId, year);
+  return { schoolId, studentId };
+}
+
 async function computeStudentSubjectRows(schoolId, student, year, semester) {
   const passMark = await getPassRule(schoolId, student.grade);
   const subjects = await subjectPlan(schoolId, student.grade, student.stream);
-  const yearQ = year || student.academicYear || CURRENT_YEAR();
-  const marks = await Mark.find({ schoolId, studentId: student.studentId, academicYear: yearQ });
+  const marks = await Mark.find(marksForStudent(schoolId, student.studentId, year));
   const rows = subjects.map(subj => {
     const s1 = marks.find(m => String(m.subjectId) === String(subj._id) && m.semester === 1);
     const s2 = marks.find(m => String(m.subjectId) === String(subj._id) && m.semester === 2);
@@ -89,7 +116,9 @@ router.get('/subjects', requireStudentOrParent, async (req, res) => {
     if (student.grade > 10 && student.stream) gradeFilter.stream = student.stream;
     const gradeStudents = await Student.find(gradeFilter).select('studentId');
     const ids = gradeStudents.map(s => s.studentId);
-    const allMarks = await Mark.find({ schoolId: req.session.school_id, studentId: { $in: ids }, academicYear: year || student.academicYear || CURRENT_YEAR() });
+    const allMarks = ids.length
+      ? await Mark.find(marksForStudent(req.session.school_id, { $in: ids }, year))
+      : [];
     const peerCount = gradeStudents.length;
 
     const enriched = rows.map(r => {
@@ -347,7 +376,7 @@ router.get('/school', requireAdmin, academicDataOnly, async (req, res) => {
     const riskDist = {};
     bundle.risk.forEach(r => { riskDist[r.level] = r.count; });
 
-    const events = await SchoolEvent.find({ schoolId }).sort({ date: -1 }).limit(5).select('title date category');
+    const events = await SchoolEvent.find({ schoolId, status: 'published' }).sort({ date: -1 }).limit(5).select('title date endDate category');
     const examsRun = await ExamSession.countDocuments({ schoolId });
 
     // The pre-existing response keys, now fed from the shared engine.
@@ -447,7 +476,7 @@ router.get('/school/legacy', requireAdmin, academicDataOnly, async (req, res) =>
       .map(x => ({ studentId: x.student.studentId, fullName: `${x.student.firstName} ${x.student.lastName}`, grade: x.student.grade, section: x.student.section, stream: x.student.stream, average: x.avg != null ? Math.round(x.avg * 100) / 100 : null, passMark: x.pass }))
       .sort((a, b) => b.grade - a.grade);
 
-    const events = await SchoolEvent.find({ schoolId }).sort({ date: -1 }).limit(5).select('title date category');
+    const events = await SchoolEvent.find({ schoolId, status: 'published' }).sort({ date: -1 }).limit(5).select('title date endDate category');
     const examsRun = await ExamSession.countDocuments({ schoolId });
 
     res.json({

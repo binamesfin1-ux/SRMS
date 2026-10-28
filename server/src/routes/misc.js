@@ -1,8 +1,21 @@
 const express = require('express');
 const router = express.Router();
-const { translateText, ollamaHealthCheck, generateStudyPlan } = require('../services/ai');
+const { translateText, ollamaHealthCheck, publicHealthMessage, generateStudyPlan, getUserPreferredModel } = require('../services/ai');
 const { StudyPlan } = require('../models');
 const { requireStudent } = require('../middleware/auth');
+const { isStaleGeneration, STALE_MESSAGE } = require('../services/staleJobs');
+
+// A plan still "generating" past the model timeout is a dead background job
+// (process restart / crash). Mark it failed so the client stops polling.
+async function failStaleStudyPlans(plans) {
+  const stale = plans.filter(p => p.status === 'generating' && isStaleGeneration(p.createdAt));
+  if (!stale.length) return;
+  await StudyPlan.updateMany(
+    { _id: { $in: stale.map(p => p._id) }, status: 'generating' },
+    { status: 'failed', error: STALE_MESSAGE }
+  );
+  stale.forEach(p => { p.status = 'failed'; p.error = STALE_MESSAGE; });
+}
 
 // Study planner: kicks off background generation and saves to the DB so the plan
 // survives refresh/navigation. The client polls GET /study-planner/plans.
@@ -11,6 +24,7 @@ router.post('/study-planner/generate', requireStudent, async (req, res) => {
   const { school_id, student_id } = req.session;
   try {
     if (!subjects || subjects.length === 0) return res.status(400).json({ error: 'No subjects.' });
+    const model = (await getUserPreferredModel(req.session)) || undefined;
     const plan = await StudyPlan.create({
       schoolId: school_id,
       studentId: student_id,
@@ -23,7 +37,7 @@ router.post('/study-planner/generate', requireStudent, async (req, res) => {
     // fire-and-forget background generation; never blocks the request
     (async () => {
       try {
-        const html = await generateStudyPlan({ subjects, days: Number(days) || 14, difficulty: difficulty || 'medium' });
+        const html = await generateStudyPlan({ subjects, days: Number(days) || 14, difficulty: difficulty || 'medium', model });
         if (!html) throw new Error('Failed to generate study plan.');
         await StudyPlan.updateOne({ _id: plan._id }, { status: 'ready', html });
       } catch (e) {
@@ -41,7 +55,8 @@ router.post('/study-planner/generate', requireStudent, async (req, res) => {
 router.get('/study-planner/plans', requireStudent, async (req, res) => {
   const { school_id, student_id } = req.session;
   try {
-    const plans = await StudyPlan.find({ schoolId: school_id, studentId: student_id }).sort({ createdAt: -1 });
+    const plans = await StudyPlan.find({ schoolId: school_id, studentId: student_id })      .sort({ createdAt: -1 });
+    await failStaleStudyPlans(plans);
     res.json({ plans });
   } catch  {
     res.status(500).json({ error: 'Server error' });
@@ -54,6 +69,14 @@ router.get('/study-planner/:id', requireStudent, async (req, res) => {
   try {
     const plan = await StudyPlan.findOne({ _id: req.params.id, schoolId: school_id, studentId: student_id });
     if (!plan) return res.status(404).json({ error: 'Not found' });
+    if (plan.status === 'generating' && isStaleGeneration(plan.createdAt)) {
+      await StudyPlan.updateOne(
+        { _id: plan._id, schoolId: school_id, studentId: student_id, status: 'generating' },
+        { status: 'failed', error: STALE_MESSAGE }
+      );
+      plan.status = 'failed';
+      plan.error = STALE_MESSAGE;
+    }
     res.json({ plan });
   } catch  {
     res.status(500).json({ error: 'Server error' });
@@ -93,7 +116,8 @@ router.post('/study-planner', requireStudent, async (req, res) => {
   const { subjects, days, difficulty } = req.body;
   try {
     if (!subjects || subjects.length === 0) return res.status(400).json({ error: 'No subjects.' });
-    const table = await generateStudyPlan({ subjects, days: days || 14, difficulty: difficulty || 'medium' });
+    const model = (await getUserPreferredModel(req.session)) || undefined;
+    const table = await generateStudyPlan({ subjects, days: days || 14, difficulty: difficulty || 'medium', model });
     if (!table) {
       return res.status(500).json({ error: 'Failed to generate study plan. BnexusAI may be unavailable.' });
     }
@@ -108,7 +132,8 @@ router.post('/translate', requireStudent, async (req, res) => {
   try {
     if (!text) return res.status(400).json({ error: 'Text required.' });
     const lang = targetLang || 'am';
-    const translated = await translateText(text, lang);
+    const model = (await getUserPreferredModel(req.session)) || undefined;
+    const translated = await translateText(text, lang, model);
     if (!translated) {
       return res.json({ translated: `🌐 [Translated to ${lang}]: ${text}` });
     }
@@ -120,7 +145,7 @@ router.post('/translate', requireStudent, async (req, res) => {
 
 router.get('/ollama-status', async (req, res) => {
   const health = await ollamaHealthCheck();
-  res.json({ online: health.online, model: health.model, message: health.message });
+  res.json({ online: health.online, hasModel: health.hasModel, model: health.model, message: publicHealthMessage(health) });
 });
 
 router.post('/ai/moderation', requireStudent, async (req, res) => {

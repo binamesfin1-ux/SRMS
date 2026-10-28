@@ -7,7 +7,7 @@ import '../pages.css';
 export default function StudentChangePassword() {
   const { session, setSession } = useAuth();
   const navigate = useNavigate();
-  const forced = session?.must_change_password !== false;
+  const forced = session?.must_change_password === true;
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirm, setConfirm] = useState('');

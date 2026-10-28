@@ -117,6 +117,36 @@ test('graded informational exam leaves the mark untouched', async () => {
   assert.equal(mark, null, 'an informational exam must not create a mark');
 });
 
+// A question whose key is unset (or matches no option) must never award a point.
+// The key resolves to index -1, and a student answer of "-1" used to equal it.
+test('an unkeyed MCQ does not award points for a -1 answer', async () => {
+  const { Exam, ExamSession, ExamQuestion, ExamAnswer } = require('../src/models');
+  const subject = await makeSubject('Unkeyed');
+
+  const exam = await Exam.create({
+    schoolId: ctx.seeded.schoolId, title: 'Unkeyed Exam', gradeLevel: 11,
+    durationMinutes: 10, subjectId: subject._id, maxMarks: 10, semester: 1,
+    includeInFinalMark: false, academicYear: '2026', createdBy: ctx.seeded.teacherId
+  });
+  const question = await ExamQuestion.create({
+    examId: exam._id, questionText: 'No key set?', questionType: 'mcq',
+    options: ['A', 'B'], correctAnswer: '', points: 5
+  });
+  const session = await ExamSession.create({
+    examId: exam._id, studentId: ctx.seeded.studentId, schoolId: ctx.seeded.schoolId,
+    endTime: new Date(Date.now() + 600000), status: 'in_progress',
+    tempAnswers: { [String(question._id)]: '-1' }
+  });
+
+  const { gradeExam } = require('../src/services/examGrading');
+  const result = await gradeExam(session, exam);
+
+  assert.equal(result.score, 0, 'an unkeyed question cannot be scored correct');
+  const answer = await ExamAnswer.findOne({ sessionId: session._id, questionId: question._id });
+  assert.equal(answer.isCorrect, false);
+  assert.equal(answer.pointsEarned, 0);
+});
+
 // The core promise: manual entry stays available and wins over the exam result.
 test('manual entry is always available and overrides the auto-calculated mark', async () => {
   const { Mark, Exam, ExamSession, ExamQuestion } = require('../src/models');

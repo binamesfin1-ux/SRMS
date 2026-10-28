@@ -54,6 +54,17 @@ function rateLimit({ windowMs = WINDOW_MS, max = MAX_ATTEMPTS, message, scope } 
       });
     }
 
+    // Hand a successful request back: only failures count against the budget.
+    // Clearing the whole bucket on success (the previous resetLoginLimiter)
+    // let an attacker with ONE valid credential reset their IP's counter after
+    // every 12 guesses, so guessing was effectively unlimited. Refunding just
+    // this attempt carries no such lever -- a guesser only ever generates 4xx,
+    // so their failures keep accumulating while a legitimate user who mistyped
+    // a few times then succeeds is never left one typo away from a lockout.
+    res.on('finish', () => {
+      if (res.statusCode < 400 && bucket.count > 0) bucket.count -= 1;
+    });
+
     next();
   };
 }
@@ -80,18 +91,6 @@ const passwordChangeLimiter = rateLimit({
   message: 'Too many password attempts. Please wait a few minutes and try again.'
 });
 
-// Clears the shared login budget after a successful sign-in, so a legitimate
-// user who mistyped a few times is not left one typo away from a 429.
-function resetLoginLimiter(req) {
-  buckets.delete(`auth.login|${clientKey(req)}`);
-}
-
-module.exports = rateLimit;
-module.exports.loginLimiter = loginLimiter;
-module.exports.resetLimiter = resetLimiter;
-module.exports.passwordChangeLimiter = passwordChangeLimiter;
-module.exports.resetLoginLimiter = resetLoginLimiter;
-
 // Test-only. The login budget is shared across every credential-checking route
 // by design, which means a test file exercising several of them would trip the
 // production 429s. Clearing the buckets keeps the tests independent of the
@@ -99,4 +98,9 @@ module.exports.resetLoginLimiter = resetLoginLimiter;
 function __resetAllLimiters() {
   buckets.clear();
 }
+
+module.exports = rateLimit;
+module.exports.loginLimiter = loginLimiter;
+module.exports.resetLimiter = resetLimiter;
+module.exports.passwordChangeLimiter = passwordChangeLimiter;
 module.exports.__resetAllLimiters = __resetAllLimiters;

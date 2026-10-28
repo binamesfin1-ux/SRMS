@@ -1,40 +1,58 @@
-import { useState } from 'react';
-import { NavLink, Outlet, Navigate } from 'react-router-dom';
+import { useState, useEffect } from 'react';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { WorkspaceScopeProvider } from '../../context/WorkspaceScope';
+import { OVERSIGHT_DEFAULTS, oversightAllows, oversightEndpoint, workspaceSegment } from '../../utils/oversight';
 import api from '../../api';
-import Icon from '../Icon';
-import ThemeToggle from '../ThemeToggle';
-import NotificationBell from '../NotificationBell';
-import LogoutButton from '../LogoutButton';
-import useMobileNavHidden from '../../hooks/useMobileNavHidden';
-import '../admin/admin.css';
+import AppShell from '../shell/AppShell';
+import { buildGroups } from '../shell/buildGroups';
 import '../portal.css';
+import '../../pages/pages.css';
 
 // The admissions office. A separate workspace from Academics on purpose: the
 // registrar admits students and corrects enrollment records, but never touches
 // the curriculum or enters marks.
-const registrarLinks = [
+// Exported so the registrar's "Director access" panel (Overview page) can list
+// exactly these entries.
+export const registrarLinks = [
   { to: 'dashboard', label: 'Overview', icon: 'dashboard' },
   { to: 'admissions', label: 'Admissions Queue', icon: 'clipboardList' },
   { to: 'students', label: 'Students', icon: 'users' },
+  { to: 'transfers', label: 'Transfers', icon: 'refresh' },
   { to: 'id-cards', label: 'ID Cards', icon: 'idCard' },
-{ to: 'payment-settings', label: 'Payment Settings', icon: 'creditCard' },
+  { to: 'payment-settings', label: 'Payment Settings', icon: 'creditCard' },
   { to: 'chat', label: 'Messages', icon: 'chat' },
   { to: 'family-portal', label: 'Family Portal', icon: 'chat' },
-  { to: 'learning-resources', label: 'Learning Resources', icon: 'layers' },
-  { to: 'polls', label: 'Polls', icon: 'star' },
+  { to: 'polls', label: 'Polls', icon: 'poll' },
   { to: 'absence', label: 'Leave & Absence', icon: 'checkCircle' },
-  { to: 'my-ratings', label: 'My Ratings', icon: 'star' },
+  { to: 'profile', label: 'Me', icon: 'user', avatar: true },
   { to: 'bnexus', label: 'BnexusAI', icon: 'bot' }
 ];
 
+const SECTIONS = {
+  Overview: ['dashboard', 'admissions'],
+  Records: ['students', 'transfers', 'id-cards'],
+  Finance: ['payment-settings'],
+  Communication: ['chat', 'family-portal', 'polls', 'bnexus'],
+  'Office desk': ['absence'],
+  Account: ['profile']
+};
+
 export default function RegistrarLayout() {
-const { session, setSession } = useAuth();
-  const [collapsed, setCollapsed] = useState(false);
-  const scrollHidden = useMobileNavHidden();
-  const vis = session?.workspace_visibility || {};
-  const [workspaceVisible, setWorkspaceVisible] = useState(vis.registrar !== false);
+  const { session } = useAuth();
+  const location = useLocation();
+  // Which pages the registrar has opened to the director. Starts at the server
+  // defaults so nothing unshared flashes past the director while the real
+  // answer loads; the director's role is checked inside the effect because the
+  // early returns below must stay below every hook.
+  const [oversight, setOversight] = useState(OVERSIGHT_DEFAULTS.registrar);
+
+  useEffect(() => {
+    if (session?.portal !== 'admin' || session?.role !== 'admin') return;
+    api.get(oversightEndpoint('registrar'))
+      .then((res) => { if (res.data?.pages) setOversight(res.data.pages); })
+      .catch(() => {});
+  }, [session?.portal, session?.role]);
 
   if (!session || session.portal !== 'admin') return <Navigate to="/" replace />;
   // The director may audit admissions but is read-only here.
@@ -43,61 +61,50 @@ const { session, setSession } = useAuth();
     return <Navigate to="/" replace />;
   }
 
-  const toggleWorkspace = async () => {
-    const next = !workspaceVisible;
-    setWorkspaceVisible(next);
-    try {
-      const res = await api.put('/admin/workspace-visibility', { registrar: next });
-      if (res.data?.visibility) {
-        setSession((s) => (s ? { ...s, workspace_visibility: res.data.visibility } : s));
-      }
-    } catch {
-      setWorkspaceVisible(!next);
-    }
-  };
+  // The director's navigation and the page itself follow the registrar's
+  // oversight map. ID Cards is a separate hard stop: the server never grants the
+  // director card permissions, so opening that entry would only show a
+  // restricted screen.
+  const directorAllowed = (segment) => segment !== 'id-cards' && oversightAllows('registrar', segment, oversight);
+  const visible = registrarLinks.filter((l) => !isDirector || directorAllowed(l.to));
+  const groups = buildGroups(visible, SECTIONS, '/registrar');
+  const segment = workspaceSegment(location.pathname);
 
   return (
-    <div className="portal-root portal-registrar" style={{ display: 'flex', minHeight: '100vh' }}>
-      <aside className={`admin-sidebar${collapsed ? ' collapsed' : ''}${scrollHidden ? ' scroll-hidden' : ''}`}>
-        <button className="admin-collapse-toggle" onClick={() => setCollapsed(c => !c)} title={collapsed ? 'Expand' : 'Collapse'}>
-          <Icon name={collapsed ? 'menu' : 'x'} size={18} />
-        </button>
-        <div className="admin-brand">
-          <Icon name="zap" size={22} style={{ color: 'var(--portal-accent)' }} />
-          {!collapsed && <span>Registrar</span>}
+    <AppShell
+      workspace="Registrar's office"
+      groups={groups}
+      logo={session.school_logo}
+      className="portal-root portal-registrar"
+      notification={{
+        endpoint: '/notifications/admin',
+        markEndpoint: '/notifications/admin/mark_read',
+        to: '/registrar/notifications',
+        linkBase: '/registrar'
+      }}
+    >
+      {isDirector && (
+        <div className="portal-readonly-banner">
+          <strong>Read-only oversight.</strong> The registrar chooses which pages of this workspace you
+          can open, and only the registrar can approve, reject or enroll.
         </div>
-<nav className="admin-nav">
-          {registrarLinks.filter((l) => !(isDirector && (l.to === 'id-cards' || l.to === 'chat'))).map((l) => (
-            <NavLink key={l.to} to={l.to}
-              className={({ isActive }) => 'admin-nav-link' + (isActive ? ' active' : '')}
-              title={l.label}>
-              <Icon name={l.icon} size={19} />
-              {!collapsed && <span>{l.label}</span>}
-            </NavLink>
-          ))}
-        </nav>
-<div className="admin-bell-row">
-          <ThemeToggle className="admin-theme-toggle" />
-          <NotificationBell isAdmin to="/registrar/notifications" className="btn btn-ghost btn-sm admin-bell" />
-          <LogoutButton className="btn btn-ghost btn-sm admin-signout-mobile" iconOnly />
-        </div>
-        <LogoutButton className="btn btn-danger btn-sm admin-signout" />
-      </aside>
-      <main className={`admin-main${collapsed ? ' collapsed' : ''}`}>
-{isDirector && (
-          <div className="portal-readonly-banner">
-            <strong>Read-only oversight.</strong> You can review the admissions queue and payment rules, but
-            only the registrar can approve, reject or enroll.
-            <label className="workspace-visibility-toggle">
-              <input type="checkbox" checked={workspaceVisible} onChange={toggleWorkspace} />
-              <span>{workspaceVisible ? 'Show' : 'Hide'} the Registrar Workspace in my sidebar</span>
-            </label>
+      )}
+      {isDirector && !directorAllowed(segment) ? (
+        <div className="page fade-in">
+          <div className="glass panel" style={{ textAlign: 'center', padding: '40px 24px' }}>
+            <div className="panel-title">Not shared with the director</div>
+            <p className="text-muted" style={{ maxWidth: 460, margin: '8px auto 0', fontSize: 13 }}>
+              The registrar's office decides which pages the director can open in this workspace, and
+              this one is turned off. Ask the registrar to enable it from the Overview page under
+              Director access.
+            </p>
           </div>
-        )}
+        </div>
+      ) : (
         <WorkspaceScopeProvider value="registrar">
           <Outlet />
         </WorkspaceScopeProvider>
-      </main>
-    </div>
+      )}
+    </AppShell>
   );
 }

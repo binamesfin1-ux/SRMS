@@ -53,7 +53,7 @@ async function synchronizedIndexes() {
 
 async function seed() {
   const { School, Admin, Student } = require('../src/models');
-  const school = await School.create({ name: 'Test High School', isPremium: true, premium: { active: true } });
+  const school = await School.create({ name: 'Test High School' });
   const schoolId = String(school._id);
 
   const director = await Admin.create({
@@ -143,4 +143,4 @@ async function closeServer() {
   await mongoose.disconnect();
 }
 
-module.exports = { startServer, closeServer, request, login, app, TEST_DB };
+module.exports = { startServer, closeServer, request, login, app, TEST_DB, baseUrl: () => baseUrl };

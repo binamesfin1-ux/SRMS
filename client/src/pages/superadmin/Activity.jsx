@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import api from '../../api';
-import SuperAdminLayout from '../../components/superadmin/SuperAdminLayout';
 import Icon from '../../components/Icon';
 import './Activity.css';
+import './superadminPages.css';
 
 const RANGES = [
   { value: '', label: 'All time' },
@@ -92,13 +92,13 @@ export default function Activity() {
   }, [entries]);
 
   return (
-    <SuperAdminLayout>
+    <>
       <div className="sa-head">
         <div>
           <h1>Activity</h1>
           <p>
             Every change made across the platform: school and account creation,
-            subscription changes, payment decisions and suspensions.
+            updates and suspensions.
           </p>
         </div>
         <button type="button" className="btn btn-outline btn-sm" onClick={load} disabled={loading}>
@@ -174,6 +174,6 @@ export default function Activity() {
           })}
         </ol>
       )}
-    </SuperAdminLayout>
+    </>
   );
 }

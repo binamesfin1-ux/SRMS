@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import api from '../../api';
+import ReportCardDocument from '../../components/report/ReportCardDocument';
 import '../pages.css';
 
 export default function ParentReports() {
@@ -10,12 +11,17 @@ export default function ParentReports() {
   const [sem, setSem] = useState(1);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
+  // Official, published report cards (item 15) — the school's record, as
+  // opposed to the AI narrative below.
+  const [cards, setCards] = useState([]);
+  const [openCard, setOpenCard] = useState(null);
 
   useEffect(() => {
     api.get('/family/children').then(res => {
       setChildren((res.data.children || []).map(c => c.student));
     }).catch(() => {});
     api.get('/family/reports').then(res => setReports(res.data.reports || [])).catch(() => {});
+    api.get('/family/report-cards').then(res => setCards(res.data.cards || [])).catch(() => {});
   }, []);
 
   const refresh = useCallback(async (id) => {
@@ -53,7 +59,36 @@ export default function ParentReports() {
 
   return (
     <div className="page fade-in">
-      <h2 className="page-title">AI Progress Reports</h2>
+      <h2 className="page-title">Reports</h2>
+
+      <div className="glass panel" style={{ marginBottom: 16 }}>
+        <div className="panel-title">Official report cards</div>
+        {cards.length === 0 ? (
+          <div className="text-muted" style={{ fontSize: 13 }}>
+            Your school has not published a report card for your children yet. Published cards appear
+            here with the exact grades, rank and attendance the school released.
+          </div>
+        ) : (
+          <>
+            <div className="filters" style={{ marginBottom: 10, flexWrap: 'wrap' }}>
+              {cards.map(c => (
+                <button
+                  key={c._id}
+                  className={`btn btn-sm ${openCard?._id === c._id ? 'btn-primary' : 'btn-ghost'}`}
+                  onClick={() => setOpenCard(c)}
+                >
+                  {c.studentName} · {c.academicYear || `Grade ${c.grade}`}
+                </button>
+              ))}
+            </div>
+            {openCard && (
+              <>
+                <ReportCardDocument report={openCard.presentation} rawCard={openCard} />
+              </>
+            )}
+          </>
+        )}
+      </div>
 
       <div className="glass panel" style={{ marginBottom: 16, display: 'flex', alignItems: 'flex-end', gap: 12, flexWrap: 'wrap' }}>
         <div>

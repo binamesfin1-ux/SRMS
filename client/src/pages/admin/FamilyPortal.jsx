@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import api, { WS_URL } from '../../api';
 import { VoiceRecorder, VoicePlayer } from '../../components/VoiceMessage';
+import { sanitizeHtml } from '../../utils/sanitizeHtml';
 import '../pages.css';
 
 const REPORT_TAG = { ready: 'tag-green', generating: 'tag-amber', failed: 'tag-red' };
@@ -327,7 +328,7 @@ export default function FamilyPortal() {
           return (
             <div className="glass panel mt-4" style={{ borderColor: 'var(--primary)' }}>
               <div className="panel-title" style={{ fontSize: 14 }}>Report — {r.studentName || r.studentId} · Sem {r.semester} · {r.academicYear || '—'}</div>
-              <div className="report-body" dangerouslySetInnerHTML={{ __html: r.html || '<div>No content.</div>' }} />
+              <div className="report-body" dangerouslySetInnerHTML={{ __html: sanitizeHtml(r.html || '<div>No content.</div>') }} />
             </div>
           );
         })()}

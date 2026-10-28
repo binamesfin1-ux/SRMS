@@ -15,9 +15,20 @@ export function portalBase(session) {
   return '/admin';
 }
 
+// Base path of a specialist workspace, or null when `scope` isn't one.
+function workspaceBase(scope) {
+  if (scope === 'academics') return '/academics';
+  if (scope === 'registrar') return '/registrar';
+  return null;
+}
+
 export function usePortalBase() {
   const { session } = useAuth();
-  return portalBase(session);
+  const scope = useWorkspaceScope();
+  // Whoever stands in a specialist workspace navigates inside it — including a
+  // director reviewing it — so notification and back links never drop them
+  // into the director's tree mid-review.
+  return workspaceBase(scope) || portalBase(session);
 }
 
 export function useRoleFlags() {
@@ -35,7 +46,6 @@ export function useRoleFlags() {
   // the workspace. Everywhere else this is null and nothing changes.
   const workspaceScoped = isDirector && (scope === 'academics' || scope === 'registrar');
   const viewAs = workspaceScoped ? scope : null;
-  const scopedBase = viewAs === 'academics' ? '/academics' : viewAs === 'registrar' ? '/registrar' : null;
 
   // The server sends the caller's resolved permission list on login and on
   // GET /api/auth/me. When it is there we defer to it, so the two write-domain
@@ -49,6 +59,7 @@ export function useRoleFlags() {
   // legitimate director the first time a cached session restored.
   const perms = sessionPermissions(session);
   const resolve = (permission, legacy) => (perms ? perms.includes(permission) : legacy);
+  const isTeacher = role === 'homeroom_teacher' || role === 'subject_teacher';
 
   return {
     role,
@@ -60,7 +71,13 @@ export function useRoleFlags() {
     // The role whose view the director is mirroring there, or null.
     viewAs,
     // Teachers: read the pages they are shown, edit only their own marks.
-    isTeacher: role === 'homeroom_teacher' || role === 'subject_teacher',
+    isTeacher,
+    // Who may create and author exams, mirroring the server's `examAuthorOnly`:
+    // a teacher with at least one subject assigned, or a flagged higher exam
+    // creator (the district/regional exam account). Callers pass the number of
+    // subjects assigned to the account. Directors and academics are read-only.
+    canAuthorExams: (subjectCount) => session?.higher_exam_creator === true
+      || (isTeacher && Number(subjectCount) > 0),
     // The director may look into both specialist workspaces but cannot change
     // them, so the two write flags are false for them even though they can read.
     canEditCurriculum: resolve(P.CURRICULUM_EDIT, isAcademic),
@@ -79,9 +96,9 @@ export function useRoleFlags() {
     /** True only if the session holds every one of the given permissions. */
     canAll: (list) => (perms ? list.every((p) => perms.includes(p)) : true),
 
-    // A scoped director's links point into the workspace they are visiting,
-    // not back into /admin, so page-to-page navigation never drops them into
-    // the director's own tree mid-review.
-    base: scopedBase || portalBase(session)
+    // Links point into the workspace the user is standing in (see usePortalBase),
+    // so a scoped director's page-to-page navigation stays in the workspace
+    // under review instead of dropping back into /admin.
+    base: workspaceBase(scope) || portalBase(session)
   };
 }

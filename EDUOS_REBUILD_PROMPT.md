@@ -1563,7 +1563,7 @@ Do not rebuild the application unnecessarily.
 
 # something i need
 
-1. directors see what academics,and registrars only allowed them to see when they get into their(academics and registrars) workspace.
+1. directors only see what academics,and registrars only allowed them to see when they get into their(academics and registrars) workspace.
 2. let directors configure the school logo under settings.
 3. Student can't enroll them selves now. it says this registration belongs to another school. fix it
 4. on editing subjects,display all informations filled during subject creation, and allow editing of all fields.
@@ -1576,10 +1576,10 @@ Do not rebuild the application unnecessarily.
  academics request is sent to director.
 
 8. every users must have profile nav to see or edit their name and profile photos. own role editing for worker is not allowed. Every change made is reported to body that thing belongs to.
-9.The system work flow should be like this:
+9. The system work flow should be like this:
 Platform owner registers the school and creates the first director account. The director then create  One academics and registrars. Registrars registers Students and parents. Academics Registers Teachers and Subjects. Teachers manage their classes, subjects, and students. Parents can view their children's information. Students can view their own information. All users can request changes or leave requests according to the defined workflow.
 
-9. during student transfering,let the registrar select the destination school from a list of schools registered in the platform. The system should validate that the selected school exists and is active. also let the registrar enter the reason for transfer and any additional notes. The transfer request should be sent to the director of the current school for approval. Once approved, the system should update the student's records and notify both the current and destination schools. all transfer history should be maintained for auditing purposes and all student data must be transfered to the new school without loss of information.
+10. during student transfering,let the registrar select the destination school from a list of schools registered in the platform. The system should validate that the selected school exists and is active. also let the registrar enter the reason for transfer and any additional notes. The transfer request should be sent to the director of the current school for approval. Once approved, the system should update the student's records and notify both the current and destination schools. all transfer history should be maintained for auditing purposes and all student data must be transfered to the new school without loss of information.
 10. learning resource page must be available to only academics,students and teachers only. Students can view and dowload learning resources. also they can uplaod their own learning resources for review by academics and teachers. Academics and teachers can upload, edit, and delete learning resources. All uploaded resources must be categorized by subject and grade level. The system should support file types such as PDF, DOCX, PPTX, and images. A search and filter functionality should be implemented to allow users to easily find resources based on subject, grade level, or keywords.
 11. The system should have a notification system that alerts users when new learning resources are uploaded or when their uploaded resources have been reviewed. Notifications should be sent via email and in-app notifications. Users should be able to manage their notification preferences in their profile settings.
 12. Let the director craete staff categoies and let the academics assign teachers to those categories. The system should allow the director to define different staff categories such as administrative, teaching(Social science,natural science,language,sports), support, etc. Each category can have specific permissions and access levels. Academics can then assign teachers to these categories based on their roles and responsibilities. The system should ensure that only authorized users can create and manage staff categories, and all changes should be logged for auditing purposes.
@@ -1595,3 +1595,38 @@ let me give you more details:for example: as our school final exam is prepared b
 # lattest errors:
 exam and dashboard pages are not working for students.
 self test quiz page has also an error. 'Take it'button doesn't work.
+
+
+
+# something i need to be done on directors page:
+1. merge 'class list',just 'students' nav is enough with some extar features taken from class list. Merge them in best way and name it as 'students' with behavior,sending warnings.
+2. assignments and practice quizzes...remove it from directors,registrars(if exist).
+4. move rating config under settings and my ratings to/under profile.
+premium activation must require payments with telling what they get by activating it. It must have a payment gateway with all the necessary details.
+5. report card printing must be available to directors and academics only. Students and parents can view it but can't print it. But they can request printing from the director or academics. The request must be sent to the director for approval and once approved, the system should allow the student or parent to print the report card. All requests and approvals should be logged for auditing purposes.
+6. Profile image must be seen every where in the system where the user is logged in. It must be seen on the top right corner of the page, next to the user's name. Clicking on the profile image should open a dropdown menu with options to view profile, edit profile, change password, and logout. The profile image should also be visible in notifications and messages where applicable.
+7.Check about the stream and section of the students. It must be displayed in the student profile and also in the student list. The stream and section should be editable by the registrar and academics, but not by students or parents. All changes to stream and section should be logged for auditing purposes....
+8. I need beautiful profile page that looks very proffessional and clean. It must have the following features: Make it look like a proffecional profile page with a clean and modern design. Include the following features:
+- Profile picture with the ability to upload and change the picture.
+- Personal information section with fields for name, email, phone number, address, and date of birth. Allow users to edit their personal information and save changes.
+- Academic information section with fields for grade, section, stream, and academic year. Allow users to view their academic information but not edit it.
+- Contact information section with fields for emergency contact name, relationship, and phone number. Allow users to edit their emergency contact information and save changes.
+- Change password section with fields for current password, new password, and confirm new password. Allow users to change their password and save changes.
+Gui should be responsive and work well on desktop and mobile devices. Use a clean and modern design with appropriate colors, fonts, and spacing. Use icons and visual cues to enhance the user experience. Ensure that the profile page is accessible to all users, including those with disabilities. Use appropriate HTML tags, ARIA attributes, and keyboard navigation to make the page accessible. Test the profile page with screen readers and other assistive technologies to ensure that it is usable by all users.
+9. Now each page of the has a little info,just one nav one function. very specific. But i need one page has dozens of features and functions.
+10. Let the 'teachers' nav be 'schoolWoekers' and let it include all school workers including teachers,registrars,academics and directors. Under that page there must be a search functionality to search for any school worker by name, role, or department. Each worker's profile should be accessible from the list, and clicking on a worker should open their detailed profile page with all relevant information and actions available based on the user's permissions. and also let the page has categories of school workers such as administrative staff, teaching staff, support staff, and management staff. Each category should have its own section on the page with a list of workers in that category. The page should also allow authorized users to add new school workers, edit existing worker profiles, and remove workers from the system. All actions should be logged for auditing purposes.
+
+
+Honestly the ai tools is cool stuff. But there are some things needs improvements. fo eg.the ai have generated the plan for teacher,but the 
+
+
+
+
+# next move
+1.The exam progress graph on the student dashboard is not what i needed. Just it has to be real line graph that is based on the real data from student examresult. Also change the design. fix it
+2. the analytics page is not fetching real time result. For example on report card my result of physics is 100,but on that page it is not. fix it.
+3. prepare schedule page for teachers based Daily class schedule. You know the subjects and teachers are linked. so based on that thing take class schedule of students and use the data to prepare schedule for students. 
+4. there is something i have cought during test. There is setting button for hroom or teachers on the clickable profile menu where logout is also avilable. you know teachers are not permitted to access it. even in readonly access.
+5. Hroom enters their only students list,marks,etc. They can't see,edit other classes mark. even the same grade level with d/t section. If it is already done,let it stay.
+6. Let the action options at everywhere,whre there is more than 1 action is available got 3 dots and let those action stay under it. when clicked let them float over everything. Look closely. not increase z-index blindely.
+7. apply thesame design that applied to students profile for every users type's profile.

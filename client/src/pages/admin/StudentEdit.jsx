@@ -3,6 +3,8 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useRoleFlags } from '../../utils/portal';
 import { P } from '../../auth/permissions';
 import api from '../../api';
+import Icon from '../../components/Icon';
+import RowMenu from '../../components/ui/RowMenu';
 import '../pages.css';
 
 const EMPTY_ADDRESS = { country: '', region: '', city: '', subCity: '', woreda: '', kebele: '', houseNumber: '', street: '', postal: '' };
@@ -33,7 +35,7 @@ function toDateInput(value) {
 
 export default function AdminStudentEdit() {
   const { id } = useParams();
-  const { isRegistrar, base, can } = useRoleFlags();
+  const { isRegistrar, isAcademic, base, can } = useRoleFlags();
   const navigate = useNavigate();
   const [form, setForm] = useState({
     studentId: '', firstName: '', lastName: '', sex: 'M', age: '',
@@ -77,9 +79,9 @@ export default function AdminStudentEdit() {
           allergies,
           diet: student.diet || 'regular',
           dietNote: student.dietNote || '',
-          medicalInfo: { ...EMPTY_MEDICAL, ...(student.medicalInfo || {}) },
-          previousSchool: { ...EMPTY_PREVIOUS, ...(student.previousSchool || {}) },
-          address: { ...EMPTY_ADDRESS, ...(student.address || {}) },
+          medicalInfo: { ...EMPTY_MEDICAL, ...student.medicalInfo },
+          previousSchool: { ...EMPTY_PREVIOUS, ...student.previousSchool },
+          address: { ...EMPTY_ADDRESS, ...student.address },
           emergencyContacts: Array.isArray(student.emergencyContacts) ? student.emergencyContacts.map((c) => ({ ...c })) : [],
           admissionDate: toDateInput(student.admissionDate),
           admittedGrade: student.admittedGrade || '',
@@ -100,16 +102,18 @@ export default function AdminStudentEdit() {
   }, [id]);
 
   // Correcting an enrolled student record is admissions work: the registrar owns
-  // names, IDs and enrollment details. The director may read the record but the
-  // server refuses their changes.
-  if (!isRegistrar) {
+  // names, IDs and enrollment details. The academic coordinator may only move a
+  // student between classes (grade/section/stream); the director may read the
+  // record but the server refuses their changes.
+  const canPlacement = isRegistrar || isAcademic;
+  if (!canPlacement) {
     return (
       <div className="page fade-in">
         <div className="empty" style={{ paddingTop: 80 }}>
           <div style={{ fontSize: 48, marginBottom: 16 }}>🔒</div>
           <div style={{ fontSize: 18, fontWeight: 600, marginBottom: 8 }}>Admissions Only</div>
           <div className="text-muted">
-            Only the registrar can correct a student record. Ask the admissions office for changes.
+            Only the registrar and the academic coordinator can change a student record. Ask the admissions office for changes.
           </div>
         </div>
       </div>
@@ -120,6 +124,15 @@ export default function AdminStudentEdit() {
     const { name, value } = e.target;
     setForm((prev) => ({ ...prev, [name]: value }));
   };
+
+  // The academic coordinator's form is placement-only: grade, section, stream.
+  // Everything else renders read-only for them so the server's field guard is
+  // also visible in the UI (item 7).
+  const academicOnly = isAcademic && !isRegistrar;
+  const fieldProps = { disabled: academicOnly, readOnly: academicOnly };
+  const academicNote = academicOnly
+    ? 'Academic coordinator mode: only grade, section and stream can be changed; the rest is read-only.'
+    : null;
 
   const handleNested = (group, field) => (e) => {
     const value = e.target.value;
@@ -161,6 +174,20 @@ export default function AdminStudentEdit() {
     setError('');
     setSaving(true);
     try {
+      // Academic coordinators must only ever move the student between classes
+      // (item 7). Strip everything but the placement fields so a stale form
+      // value can never leak into the record the registrar owns.
+      if (academicOnly) {
+        const payload = {
+          grade: form.grade ? Number(form.grade) : '',
+          section: form.section,
+          stream: form.stream || ''
+        };
+        if (Number(payload.grade) <= 10) delete payload.stream;
+        await api.put(`/admin/students/${id}`, payload);
+        navigate(`${base}/students`);
+        return;
+      }
       const payload = {
         ...form,
         age: form.age ? Number(form.age) : '',
@@ -224,44 +251,51 @@ export default function AdminStudentEdit() {
         <h2 className="page-title" style={{ marginBottom: 0 }}>Edit Student</h2>
       </div>
 
+      {academicNote && (
+        <div className="glass" style={{ padding: '10px 14px', marginBottom: 12, border: '1px solid var(--primary)', color: 'var(--primary)', fontSize: 13 }}>
+          <Icon name="users" size={14} style={{ marginRight: 6, verticalAlign: -2 }} />
+          {academicNote}
+        </div>
+      )}
+
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <div className="glass panel">
           <div className="panel-title">Enrollment</div>
           <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 14 }}>
             <div>
               <label className="lb">Student ID</label>
-              <input name="studentId" value={form.studentId} onChange={handleChange} required />
+              <input name="studentId" value={form.studentId} onChange={handleChange} required {...fieldProps} />
             </div>
             <div>
               <label className="lb">Email</label>
-              <input name="email" type="email" value={form.email} onChange={handleChange} />
+              <input name="email" type="email" value={form.email} onChange={handleChange} {...fieldProps} />
             </div>
           </div>
           <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 14 }}>
             <div>
               <label className="lb">First Name</label>
-              <input name="firstName" value={form.firstName} onChange={handleChange} required />
+              <input name="firstName" value={form.firstName} onChange={handleChange} required {...fieldProps} />
             </div>
             <div>
               <label className="lb">Last Name</label>
-              <input name="lastName" value={form.lastName} onChange={handleChange} required />
+              <input name="lastName" value={form.lastName} onChange={handleChange} required {...fieldProps} />
             </div>
           </div>
           <div className="grid" style={{ gridTemplateColumns: '1fr 1fr 1fr', gap: 14 }}>
             <div>
               <label className="lb">Sex</label>
-              <select name="sex" value={form.sex} onChange={handleChange}>
+              <select name="sex" value={form.sex} onChange={handleChange} {...fieldProps}>
                 <option value="M">Male</option>
                 <option value="F">Female</option>
               </select>
             </div>
             <div>
               <label className="lb">Age</label>
-              <input name="age" type="number" min="5" max="25" value={form.age} onChange={handleChange} required />
+              <input name="age" type="number" min="5" max="25" value={form.age} onChange={handleChange} required {...fieldProps} />
             </div>
             <div>
               <label className="lb">Phone</label>
-              <input name="phone" value={form.phone} onChange={handleChange} />
+              <input name="phone" value={form.phone} onChange={handleChange} {...fieldProps} />
             </div>
           </div>
           <div className="grid" style={{ gridTemplateColumns: showStream ? '1fr 1fr 1fr 1fr' : '1fr 1fr 1fr', gap: 14 }}>
@@ -278,7 +312,7 @@ export default function AdminStudentEdit() {
             </div>
             <div>
               <label className="lb">Academic Year</label>
-              <input name="academicYear" value={form.academicYear} onChange={handleChange} required />
+              <input name="academicYear" value={form.academicYear} onChange={handleChange} required {...fieldProps} />
             </div>
             {showStream && (
               <div>
@@ -294,15 +328,15 @@ export default function AdminStudentEdit() {
           <div className="grid" style={{ gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 14 }}>
             <div>
               <label className="lb">Fayda ID</label>
-              <input name="faydaId" value={form.faydaId} onChange={handleChange} />
+              <input name="faydaId" value={form.faydaId} onChange={handleChange} {...fieldProps} />
             </div>
             <div>
               <label className="lb">Allergies</label>
-              <input name="allergies" placeholder="Comma separated" value={form.allergies} onChange={handleChange} />
+              <input name="allergies" placeholder="Comma separated" value={form.allergies} onChange={handleChange} {...fieldProps} />
             </div>
             <div>
               <label className="lb">Diet</label>
-              <select name="diet" value={form.diet} onChange={handleChange}>
+              <select name="diet" value={form.diet} onChange={handleChange} {...fieldProps}>
                 <option value="regular">Regular</option>
                 <option value="vegetarian">Vegetarian</option>
                 <option value="halal">Halal</option>
@@ -311,11 +345,12 @@ export default function AdminStudentEdit() {
             </div>
             <div>
               <label className="lb">Diet Note</label>
-              <input name="dietNote" value={form.dietNote} onChange={handleChange} />
+              <input name="dietNote" value={form.dietNote} onChange={handleChange} {...fieldProps} />
             </div>
           </div>
         </div>
 
+        {!academicOnly && (
         <div className="glass panel">
           <div className="panel-title">Admission</div>
           <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 14 }}>
@@ -333,7 +368,9 @@ export default function AdminStudentEdit() {
             <textarea name="admissionNotes" rows={2} value={form.admissionNotes} onChange={handleChange} />
           </div>
         </div>
+        )}
 
+        {!academicOnly && (
         <div className="glass panel">
           <div className="panel-title">Home Address</div>
           <div className="grid" style={{ gridTemplateColumns: '1fr 1fr 1fr', gap: 14 }}>
@@ -375,7 +412,9 @@ export default function AdminStudentEdit() {
             </div>
           </div>
         </div>
+        )}
 
+        {!academicOnly && (
         <div className="glass panel">
           <div className="panel-title">Emergency Contacts</div>
           {form.emergencyContacts.length === 0 && (
@@ -421,7 +460,9 @@ export default function AdminStudentEdit() {
           ))}
           <button type="button" className="btn btn-outline btn-sm" onClick={addContact}>Add Contact</button>
         </div>
+        )}
 
+        {!academicOnly && (
         <div className="glass panel">
           <div className="panel-title">Health &amp; Previous School</div>
           <div className="grid" style={{ gridTemplateColumns: '1fr 1fr 1fr', gap: 14 }}>
@@ -461,6 +502,7 @@ export default function AdminStudentEdit() {
             <input value={form.previousSchool.leavingReason} onChange={handleNested('previousSchool', 'leavingReason')} />
           </div>
         </div>
+        )}
 
         <div className="glass panel">
           <div className="panel-title">Documents</div>
@@ -476,12 +518,13 @@ export default function AdminStudentEdit() {
                   <div className="text-muted" style={{ fontSize: 12 }}>{kb(d.sizeBytes)} · {new Date(d.uploadedAt).toLocaleDateString()} · by {d.uploadedBy || '-'}</div>
                   {d.description ? <div className="text-muted" style={{ fontSize: 12 }}>{d.description}</div> : null}
                 </div>
-                <div className="flex gap-2">
-                  <a className="btn btn-outline btn-sm" href={d.filePath} target="_blank" rel="noreferrer">View</a>
-                  {canManageDocs && (
-                    <button className="btn btn-danger btn-sm" onClick={() => handleDocDelete(d._id, d.fileName)}>Delete</button>
-                  )}
-                </div>
+                <RowMenu
+                  title="Document actions"
+                  items={[
+                    { label: 'View', key: 'view', onClick: () => window.open(d.filePath, '_blank', 'noreferrer') },
+                    canManageDocs && { label: 'Delete', key: 'delete', danger: true, onClick: () => handleDocDelete(d._id, d.fileName) }
+                  ]}
+                />
               </li>
             ))}
           </ul>
@@ -528,7 +571,7 @@ export default function AdminStudentEdit() {
 
         {error && <div className="error-text">{error}</div>}
         <div className="flex gap-2">
-          <button className="btn btn-primary" disabled={saving}>{saving ? 'Saving...' : 'Save Changes'}</button>
+          <button className="btn btn-primary" disabled={saving}>{saving ? 'Saving...' : academicOnly ? 'Save Placement' : 'Save Changes'}</button>
           <button type="button" className="btn btn-ghost" onClick={() => navigate(`${base}/students`)}>Cancel</button>
         </div>
       </form>

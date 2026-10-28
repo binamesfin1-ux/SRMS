@@ -12,9 +12,18 @@ function studentAudiences(student) {
 
 async function adminAudiences(session) {
   const codes = ['all_teachers', 'admin'];
-  const role = session.role;
+  // requireAdmin records the database role on `liveRole`; the token's copy can
+  // be stale after a promotion or reassignment.
+  const role = session.liveRole || session.role;
   if (role === 'admin' || role === 'director') codes.push('school_admin');
-  if (role === 'homeroom_teacher' || role === 'subject_teacher' || role === 'admin') codes.push(`${role}_teachers`);
+  // Announcements target plural kind codes (homeroom_teachers, subject_teachers)
+  // while an account's role is singular. Interpolating the role produced
+  // homeroom_teacher_teachers / subject_teacher_teachers, which no announcement
+  // ever carries, so teachers never saw messages aimed at their kind.
+  if (role === 'homeroom_teacher') codes.push('homeroom_teachers');
+  if (role === 'subject_teacher') codes.push('subject_teachers');
+  // Admins and directors oversee every staff group, so they see both kinds too.
+  if (role === 'admin' || role === 'director') codes.push('homeroom_teachers', 'subject_teachers');
   if (session.homeroom_grade != null) codes.push(`grade_${session.homeroom_grade}`);
   // Include assignment-based roles in case session lacks them.
   try {
@@ -113,7 +122,7 @@ router.post('/mark_read', requireStudent, async (req, res) => {
       await Notification.updateOne({ _id: notificationId, schoolId: school_id }, { $addToSet: { readBy: student_id } });
     }
     if (warningId) {
-      await StudentWarning.updateOne({ _id: warningId, studentId: student_id }, { isRead: true });
+      await StudentWarning.updateOne({ _id: warningId, schoolId: school_id, studentId: student_id }, { isRead: true });
     }
     if (!notificationId && !warningId) {
       const student = await require('mongoose').model('Student').findOne({ schoolId: school_id, studentId: student_id }).lean();
@@ -130,7 +139,14 @@ router.post('/mark_read', requireStudent, async (req, res) => {
   }
 });
 
-// ---------------- Parents: family message threads with unread counts ----------------
+// ---------------- Parents ----------------
+
+// In-app alerts written via notifyUser/notifyMany are stored as parent-targeted
+// Notification rows (recipientType 'parent', recipientId = the parent username;
+// rows written before that mapping are 'all' + recipientId). The family-message
+// threads below are a separate inbox: a parent sees both. Without the merge, an
+// event or an exam-schedule change was sent as email, stored as a Notification,
+// and then never surfaced in the family portal at all.
 router.get('/parent', requireParent, async (req, res) => {
   const school_id = req.session.school_id;
   const parentKey = `parent:${req.session.username}`;
@@ -153,7 +169,39 @@ router.get('/parent', requireParent, async (req, res) => {
         studentId: s.studentId, createdAt: last ? last.createdAt : s.createdAt
       });
     }
-    res.json({ notifications, unreadWarnings: [], unreadCount, total: notifications.length });
+
+    const notifs = await Notification.find({
+      schoolId: school_id,
+      // 'all' covers rows stored before parents had their own recipientType.
+      recipientType: { $in: ['parent', 'all'] },
+      recipientId: req.session.username
+    }).sort({ createdAt: -1 }).limit(50).lean();
+    const appNotifs = notifs.map(n => {
+      const isRead = n.readBy && n.readBy.includes(parentKey);
+      delete n.readBy;
+      delete n.audiences;
+      delete n.recipientType;
+      return { ...n, isRead };
+    });
+    unreadCount += appNotifs.filter(n => !n.isRead).length;
+
+    res.json({ notifications: [...appNotifs, ...notifications], unreadWarnings: [], unreadCount, total: notifications.length + appNotifs.length });
+  } catch  {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// ---------------- Mark read (parents) ----------------
+router.post('/parent/mark_read', requireParent, async (req, res) => {
+  const school_id = req.session.school_id;
+  const parentKey = `parent:${req.session.username}`;
+  try {
+    const { notificationId } = req.body || {};
+    const match = notificationId
+      ? { _id: notificationId, schoolId: school_id, recipientId: req.session.username }
+      : { schoolId: school_id, recipientId: req.session.username, recipientType: { $in: ['parent', 'all'] } };
+    await Notification.updateMany(match, { $addToSet: { readBy: parentKey } });
+    res.json({ ok: true });
   } catch  {
     res.status(500).json({ error: 'Server error' });
   }

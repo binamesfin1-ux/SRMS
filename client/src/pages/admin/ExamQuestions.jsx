@@ -1,14 +1,15 @@
 import { useState, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import api from '../../api';
-import { useAuth } from '../../context/AuthContext';
+import { useRoleFlags } from '../../utils/portal';
+import RowMenu from '../../components/ui/RowMenu';
+import ModelSelector from '../../components/ModelSelector';
 import QuestionBank from './QuestionBank';
 import '../pages.css';
 
 export default function ExamQuestions() {
   const { examId } = useParams();
-  const { session } = useAuth();
-  const isDirector = session?.role === 'admin' || session?.role === 'director';
+  const { canAuthorExams } = useRoleFlags();
   const [exam, setExam] = useState(null);
   const [questions, setQuestions] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -18,16 +19,22 @@ export default function ExamQuestions() {
   const [formError, setFormError] = useState('');
   const [formLoading, setFormLoading] = useState(false);
   const [aiForm, setAiForm] = useState({ subject: '', grade: '', difficulty: 'medium', count: 5 });
+  const [aiModel, setAiModel] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiMsg, setAiMsg] = useState('');
   const [aiGen, setAiGen] = useState(null);
-  const [subjects, setSubjects] = useState([]);
-  const [showBank, setShowBank] = useState(false);
+  const [mySubjects, setMySubjects] = useState([]);
+  const [aiSubjectId, setAiSubjectId] = useState('');
   const [bankSelection, setBankSelection] = useState([]);
   const [bankMsg, setBankMsg] = useState('');
   // Tabs keep the authoring tools from pushing the actual question list off the
   // screen on a small display.
   const [tab, setTab] = useState('questions');
+
+  // Who may author here, mirroring the server: a teacher with a subject
+  // assigned, or a flagged higher exam creator. The director and the academic
+  // coordinator read the paper but never write it.
+  const canManage = canAuthorExams(mySubjects.length);
 
   const fetchData = () => {
     api.get(`/admin/exams/${examId}/questions`).then(res => {
@@ -38,10 +45,26 @@ export default function ExamQuestions() {
 
   useEffect(() => { fetchData(); }, [examId]);
 
-  // Subject list powers the bank filter and the AI form's context.
+  // Only the subjects assigned to this account power the bank filter and the AI
+  // form's context -- the whole catalogue for the director, academics and a
+  // higher exam creator.
   useEffect(() => {
-    api.get('/admin/subjects').then(res => setSubjects(res.data.subjects || [])).catch(() => {});
+    api.get('/admin/my-subjects').then(res => setMySubjects(res.data.subjects || [])).catch(() => {});
   }, []);
+
+  // Once both the exam and the teacher's subject list are loaded, pre-select the
+  // subject this exam belongs to (it is always one of the teacher's classes).
+  useEffect(() => {
+    if (!exam || !mySubjects.length) return;
+    const match = mySubjects.find(s => String(s._id) === String(exam.subjectId));
+    if (match) {
+      setAiSubjectId(String(match._id));
+      setAiForm(f => ({ ...f, subject: match.name, grade: match.gradeLevel }));
+    }
+  }, [exam, mySubjects]);
+
+  const aiSubjectMap = {};
+  (mySubjects || []).forEach(s => { aiSubjectMap[s._id] = s; });
 
   const toggleBankQuestion = (id) => {
     if (id === null) { setBankSelection([]); return; }
@@ -157,7 +180,8 @@ export default function ExamQuestions() {
         subject: aiForm.subject,
         grade: Number(aiForm.grade),
         difficulty: aiForm.difficulty,
-        count: Number(aiForm.count)
+        count: Number(aiForm.count),
+        model: aiModel
       });
       // Async: generation runs in the background and is polled by the status effect.
       setAiMsg('BnexusAI started generating question(s). You can leave this page — it will keep running and save automatically.');
@@ -178,7 +202,7 @@ export default function ExamQuestions() {
     <div className="page">
       <div className="page-head">
         <h1 className="page-title">{exam ? exam.title : 'Exam'} — Questions</h1>
-        {!isDirector && (
+        {canManage && (
           <div className="flex gap-2">
             <button className="btn btn-primary" onClick={openCreate}>+ Add Question</button>
           </div>
@@ -186,7 +210,9 @@ export default function ExamQuestions() {
       </div>
 
       <div className="flex gap-2 mb-4">
-        {[['questions', `Questions (${questions.length})`], ['bank', 'Question Bank'], ['ai', 'AI Generate']].map(([key, label]) => (
+        {[['questions', `Questions (${questions.length})`], ['bank', 'Question Bank'], ['ai', 'AI Generate']]
+          .filter(([key]) => key === 'questions' || canManage)
+          .map(([key, label]) => (
           <button
             key={key}
             className={`btn btn-sm ${tab === key ? 'btn-primary' : 'btn-ghost'}`}
@@ -197,16 +223,18 @@ export default function ExamQuestions() {
         ))}
       </div>
 
-      {isDirector ? (
+      {!canManage ? (
         <div className="glass panel mb-4" style={{ borderColor: 'var(--accent)' }}>
-          <div className="text-muted" style={{ fontSize: 13 }}>You're viewing these questions read-only. Only teachers can add or edit questions.</div>
+          <div className="text-muted" style={{ fontSize: 13 }}>
+            You're viewing these questions read-only. Exams are authored by teachers who have subjects assigned to them.
+          </div>
         </div>
       ) : null}
 
-      {tab === 'bank' && !isDirector && (
+      {tab === 'bank' && canManage && (
         <div className="glass panel mb-4">
           <QuestionBank
-            subjects={subjects}
+            subjects={mySubjects}
             defaultSubjectId={exam?.subjectId || ''}
             defaultGradeLevel={exam?.gradeLevel || ''}
             selectedIds={bankSelection}
@@ -216,17 +244,33 @@ export default function ExamQuestions() {
         </div>
       )}
 
-      {tab === 'ai' && !isDirector && (
+      {tab === 'ai' && canManage && (
       <div className="glass panel mb-4">
         <h3 className="panel-title">AI Generate Questions</h3>
         <form onSubmit={generateAI} style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-          <div style={{ flex: 1, minWidth: 140 }}>
-            <label className="text-muted" style={{ fontSize: 12 }}>Subject</label>
-            <input required value={aiForm.subject} onChange={e => setAiForm({ ...aiForm, subject: e.target.value })} />
-          </div>
-          <div style={{ flex: 0.5, minWidth: 80 }}>
-            <label className="text-muted" style={{ fontSize: 12 }}>Grade</label>
-            <input type="number" required min={1} max={12} value={aiForm.grade} onChange={e => setAiForm({ ...aiForm, grade: e.target.value })} />
+          <div style={{ flex: 1, minWidth: 200 }}>
+            <label className="text-muted" style={{ fontSize: 12 }}>Subject (your classes)</label>
+            <select
+              required
+              value={aiSubjectId}
+              onChange={e => {
+                const s = aiSubjectMap[e.target.value];
+                setAiSubjectId(e.target.value);
+                setAiForm(f => ({ ...f, subject: s ? s.name : '', grade: s ? Number(s.gradeLevel) : '' }));
+              }}
+            >
+              <option value="">— Choose a subject —</option>
+              {mySubjects.map(s => (
+                <option key={s._id} value={s._id}>
+                  {s.name} — Grade {s.gradeLevel}{s.stream ? ` (${s.stream})` : ''}
+                </option>
+              ))}
+            </select>
+            {mySubjects.length === 0 && (
+              <div className="text-muted" style={{ fontSize: 12, marginTop: 6 }}>
+                No subjects are assigned to you yet — ask the academic coordinator to assign you a class.
+              </div>
+            )}
           </div>
           <div style={{ flex: 0.5, minWidth: 100 }}>
             <label className="text-muted" style={{ fontSize: 12 }}>Difficulty</label>
@@ -240,7 +284,8 @@ export default function ExamQuestions() {
             <label className="text-muted" style={{ fontSize: 12 }}>Count</label>
             <input type="number" required min={1} max={20} value={aiForm.count} onChange={e => setAiForm({ ...aiForm, count: e.target.value })} />
           </div>
-          <button className="btn btn-amber" type="submit" disabled={aiLoading}>{aiLoading ? 'Generating...' : 'AI Generate'}</button>
+          <ModelSelector onChange={setAiModel} label="Model" />
+          <button className="btn btn-amber" type="submit" disabled={aiLoading || mySubjects.length === 0}>{aiLoading ? 'Generating...' : 'AI Generate'}</button>
         </form>
         {aiMsg && <div className="mt-2" style={{ color: aiMsg.includes('unavailable') || aiMsg.includes('failed') ? 'var(--danger)' : 'var(--accent)', fontSize: 14 }}>{aiMsg}</div>}
         {(aiGen && aiGen.generating) && (
@@ -252,7 +297,7 @@ export default function ExamQuestions() {
       </div>
       )}
 
-      {showForm && !isDirector && tab === 'questions' && (
+      {showForm && canManage && tab === 'questions' && (
         <div className="glass panel mb-4">
           <h3 className="panel-title">{editingId ? 'Edit Question' : 'New Question'}</h3>
           <form onSubmit={submitQuestion} style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 700 }}>
@@ -331,16 +376,13 @@ export default function ExamQuestions() {
                     {q.bankQuestionId && <span className="tag tag-green" title="Copied from the question bank">From bank</span>}
                     {q.difficultyBand && <span className="tag tag-amber">Seen as {q.difficultyBand}</span>}
                   </div>
-                  {!isDirector && (
-                    <div className="flex gap-2">
-                      {!q.bankQuestionId && (
-                        <button className="btn btn-sm btn-outline" onClick={() => saveToBank(q._id)} title="Save this question for reuse in future exams">
-                          Save to Bank
-                        </button>
-                      )}
-                      <button className="btn btn-sm btn-outline" onClick={() => openEdit(q)}>Edit</button>
-                      <button className="btn btn-sm btn-danger" onClick={() => deleteQuestion(q._id)}>Delete</button>
-                    </div>
+                  {canManage && (
+                    <RowMenu items={[
+                      !q.bankQuestionId && { label: 'Save to Bank', onClick: () => saveToBank(q._id) },
+                      { label: 'Edit', onClick: () => openEdit(q) },
+                      { divider: true },
+                      { label: 'Delete', danger: true, onClick: () => deleteQuestion(q._id) }
+                    ]} />
                   )}
                 </div>
                 <p style={{ fontSize: 14, marginBottom: 8 }}><strong>Q{idx + 1}.</strong> {q.questionText}</p>

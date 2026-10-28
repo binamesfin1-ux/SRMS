@@ -1,59 +1,272 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import api from '../../api';
-import { CriteriaSummary } from '../../components/Rating';
-import { useAuth } from '../../context/AuthContext';
-import '../pages.css';
+import Icon from '../../components/Icon';
+import StarRating from '../../components/ratings/StarRating';
+import { EmptyState, ErrorState } from '../../components/ui/States';
+import { formatDate } from '../student/ratingsUtils';
+import '../student/ratings.css';
 
-export default function MyRatings() {
-  useAuth();
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
+function SummaryBreakdown({ data }) {
+  const count = Number(data?.ratingCount || 0);
+  const overall = Number(data?.overall || 0);
+  const criteria = data?.criteria || [];
+  const reviews = data?.reviews || [];
 
-  useEffect(() => {
-    api.get('/ratings/my-summary')
-      .then(res => setData(res.data))
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, []);
-
-  if (loading) return <div className="page fade-in"><div className="spinner" /></div>;
-  if (!data) return <div className="glass panel empty">Could not load your ratings.</div>;
+  if (!count) {
+    return (
+      <EmptyState
+        icon="star"
+        title="No feedback yet"
+        hint="Student ratings will appear here as anonymous aggregate results. Individual students are never identified."
+      />
+    );
+  }
 
   return (
-    <div className="page fade-in">
-      <h2 className="page-title" style={{ marginBottom: 12 }}>My Ratings</h2>
-      <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 14 }}>
-        Your ratings are private to you and the school admin. Students cannot see your averages or reviews.
-      </p>
-
-      <div className="glass panel mb-4">
-        <div className="panel-title">My Teacher Rating</div>
-        <div style={{ fontSize: 13, color: 'var(--text-soft)', marginBottom: 8 }}>{data.teacher?.name}</div>
-        <CriteriaSummary
-          criteria={data.teacherRating?.criteria || []}
-          overall={data.teacherRating?.overall || 0}
-          count={data.teacherRating?.ratingCount || 0}
-          showAggregate={true} showReviews={true} reviews={data.teacherRating?.reviews || []} />
+    <div className="fr-staff-breakdown">
+      <div className="fr-staff-overall">
+        <div>
+          <span className="fr-staff-overall-label">Overall average</span>
+          <strong>{overall.toFixed(1)}</strong>
+          <span className="fr-staff-overall-count">{count} anonymous {count === 1 ? 'rating' : 'ratings'}</span>
+        </div>
+        <StarRating value={overall} readOnly size="lg" />
       </div>
 
-      <div className="glass panel">
-        <div className="panel-title">My Exams' Ratings</div>
-        {(!data.exams || data.exams.length === 0) ? (
-          <div style={{ textAlign: 'center', padding: 20, color: 'var(--text-muted)' }}>No exams created by you yet.</div>
+      {criteria.length > 0 && (
+        <div className="fr-staff-criteria">
+          {criteria.map((criterion) => (
+            <div className="fr-staff-criterion" key={criterion.name}>
+              <span>{criterion.name}</span>
+              <StarRating value={criterion.avg} readOnly size="sm" />
+              <strong>{Number(criterion.avg || 0).toFixed(1)}</strong>
+              <span className="fr-staff-criterion-count">({criterion.count || 0})</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="fr-staff-reviews">
+        <div className="fr-staff-reviews-head">
+          <span>Anonymous written feedback</span>
+          <span>{reviews.length > 6 ? `6 of ${reviews.length} shown` : `${reviews.length} shown`}</span>
+        </div>
+        {reviews.length === 0 ? (
+          <p className="fr-staff-no-review">No written comments were submitted.</p>
+        ) : reviews.slice(0, 6).map((review, index) => (
+          <div className="fr-staff-review" key={`${review.createdAt || 'review'}-${index}`}>
+            <div className="fr-staff-review-meta">
+              <span><Icon name="lock" size={12} /> Anonymous</span>
+              <span>{formatDate(review.createdAt)}</span>
+            </div>
+            <div className="fr-staff-review-scores">
+              {(review.criteria || []).map((criterion) => (
+                <span key={criterion.name}>{criterion.name}: {criterion.score}★</span>
+              ))}
+            </div>
+            {review.review && <p>“{review.review}”</p>}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function StaffSkeleton() {
+  return (
+    <div className="fr-staff-skeleton" aria-hidden="true">
+      <span /><span /><span />
+    </div>
+  );
+}
+
+// Staff-facing rating summary. The same visual language as the student centre,
+// but it only ever renders aggregate results and anonymous reviews.
+export default function MyRatings({ embedded = false }) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const load = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await api.get('/ratings/my-summary');
+      setData(res.data);
+    } catch (err) {
+      setError(err.response?.data?.error || 'We could not load your rating summary.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { load(); }, []);
+
+  const teacherRating = data?.teacherRating;
+  const exams = data?.exams || [];
+  const reviews = [
+    ...(teacherRating?.reviews || []),
+    ...exams.flatMap((exam) => exam.reviews || [])
+  ];
+  const ratedExams = exams.filter((exam) => Number(exam.ratingCount || 0) > 0).length;
+  const hasTeacher = Number(teacherRating?.ratingCount || 0) > 0;
+  const heading = embedded ? 'My rating summary' : 'Feedback Insights';
+
+  if (loading) {
+    if (embedded) {
+      return (
+        <div className="fr-staff-card fr-staff-card--embedded">
+          <StaffSkeleton />
+        </div>
+      );
+    }
+    return (
+      <div className="page fade-in fr-page">
+        <section className="fr-hero fr-hero--staff">
+          <div className="fr-hero-copy">
+            <p className="fr-eyebrow"><Icon name="star" size={14} /> Staff feedback</p>
+            <h1>{heading}</h1>
+            <p className="fr-hero-sub">Loading your anonymous aggregate results…</p>
+          </div>
+        </section>
+        <div className="fr-staff-card"><StaffSkeleton /></div>
+      </div>
+    );
+  }
+
+  if (error && !data) {
+    if (embedded) {
+      return (
+        <div className="fr-staff-card">
+          <ErrorState
+            title="Could not load your ratings"
+            message={error}
+            onRetry={load}
+          />
+        </div>
+      );
+    }
+    return (
+      <div className="page fade-in fr-page">
+        <section className="fr-hero fr-hero--staff">
+          <div className="fr-hero-copy">
+            <p className="fr-eyebrow"><Icon name="star" size={14} /> Staff feedback</p>
+            <h1>{heading}</h1>
+          </div>
+        </section>
+        <ErrorState
+          title="Could not load your ratings"
+          message={error}
+          onRetry={load}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className={embedded ? 'fr-staff-embedded' : 'page fade-in fr-page'}>
+      {!embedded && (
+        <section className="fr-hero fr-hero--staff" aria-labelledby="staff-feedback-title">
+          <div className="fr-hero-copy">
+            <p className="fr-eyebrow"><Icon name="star" size={14} /> Staff feedback</p>
+            <h1 id="staff-feedback-title">{heading}</h1>
+            <p className="fr-hero-sub">
+              {data?.teacher?.name ? `${data.teacher.name} — ` : ''}
+              Your private aggregate of student feedback. Individual students are never identified.
+            </p>
+            <div className="fr-hero-pills">
+              <span><Icon name="lock" size={13} /> Anonymous comments</span>
+              <span><Icon name="shield" size={13} /> Aggregate results only</span>
+              <span><Icon name="users" size={13} /> Students never see your averages</span>
+            </div>
+          </div>
+          <div className="fr-hero-visual" aria-hidden="true">
+            <span className="fr-hero-ring fr-hero-ring--one" />
+            <span className="fr-hero-ring fr-hero-ring--two" />
+            <span className="fr-hero-star"><Icon name="star" size={38} /></span>
+            <span className="fr-hero-quote"><Icon name="comment" size={20} /></span>
+          </div>
+        </section>
+      )}
+
+      {embedded && (
+        <div className="fr-staff-embedded-head">
+          <div>
+            <h3>{heading}</h3>
+            <p>Aggregate student feedback only. Student identities are never shown.</p>
+          </div>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={load} disabled={loading}>
+            <Icon name="refresh" size={14} /> Refresh
+          </button>
+        </div>
+      )}
+
+      {error && <div className="fr-alert fr-alert--error" role="alert"><Icon name="alertCircle" size={16} /><span>{error}</span></div>}
+
+      <section className="fr-stats" aria-label="Rating summary">
+        <div className="fr-stat">
+          <span className="fr-stat-icon"><Icon name="star" size={18} /></span>
+          <div><strong>{hasTeacher ? Number(teacherRating.overall || 0).toFixed(1) : '—'}</strong><span>Your teacher average</span></div>
+        </div>
+        <div className="fr-stat">
+          <span className="fr-stat-icon fr-stat-icon--green"><Icon name="comment" size={18} /></span>
+          <div><strong>{reviews.length}</strong><span>Anonymous comments</span></div>
+        </div>
+        <div className="fr-stat">
+          <span className="fr-stat-icon fr-stat-icon--violet"><Icon name="fileText" size={18} /></span>
+          <div><strong>{ratedExams}</strong><span>Exams with feedback</span></div>
+        </div>
+        <div className="fr-stat">
+          <span className="fr-stat-icon fr-stat-icon--amber"><Icon name="shield" size={18} /></span>
+          <div><strong>Private</strong><span>No student identities</span></div>
+        </div>
+      </section>
+
+      <section className={`fr-staff-card${embedded ? ' fr-staff-card--embedded' : ''}`}>
+        <div className="fr-panel-head">
+          <div>
+            <h2>My teacher feedback</h2>
+            <p>{data?.teacher?.name || 'Staff account'}{data?.teacher?.role ? ` • ${String(data.teacher.role).replace(/_/g, ' ')}` : ''}</p>
+          </div>
+          <span className="fr-panel-count">{Number(teacherRating?.ratingCount || 0)} ratings</span>
+        </div>
+        <SummaryBreakdown data={teacherRating} />
+      </section>
+
+      <section className={`fr-staff-card${embedded ? ' fr-staff-card--embedded' : ''}`}>
+        <div className="fr-panel-head">
+          <div>
+            <h2>My exams</h2>
+            <p>Feedback for examinations you created. Marks and answer keys are never part of this view.</p>
+          </div>
+          <span className="fr-panel-count">{exams.length} exams</span>
+        </div>
+        {exams.length === 0 ? (
+          <EmptyState
+            icon="fileText"
+            title="No exams created yet"
+            hint="When you create an exam, its anonymous student feedback will appear here."
+          />
         ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(360px,1fr))', gap: 14 }}>
-            {data.exams.map(ex => (
-              <div key={ex.targetId} className="glass" style={{ padding: 12, borderRadius: 10 }}>
-                <div style={{ fontWeight: 600, marginBottom: 4 }}>{ex.name}
-                  {ex.gradeLevel && <span style={{ fontSize: 11, color: 'var(--text-muted)' }}> • Grade {ex.gradeLevel}{ex.subject ? ' • ' + ex.subject : ''}</span>}
+          <div className="fr-staff-exams">
+            {exams.map((exam) => (
+              <article className="fr-staff-exam" key={exam.targetId}>
+                <div className="fr-staff-exam-head">
+                  <div>
+                    <h3>{exam.name}</h3>
+                    <p>
+                      {exam.gradeLevel ? `Grade ${exam.gradeLevel}` : 'Examination'}
+                      {exam.subject ? ` • ${exam.subject}` : ''}
+                    </p>
+                  </div>
+                  <span className="fr-panel-count">{Number(exam.ratingCount || 0)} ratings</span>
                 </div>
-                <CriteriaSummary criteria={ex.criteria || []} overall={ex.overall || 0} count={ex.ratingCount || 0}
-                  showAggregate={true} showReviews={true} reviews={ex.reviews || []} />
-              </div>
+                <SummaryBreakdown data={exam} />
+              </article>
             ))}
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }

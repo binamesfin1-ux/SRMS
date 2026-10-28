@@ -8,7 +8,9 @@ const {
   updateBehaviorScore, issueProgressiveWarning
 } = require('./services/behavior');
 const { generateSecureToken } = require('./utils/tokens');
+const { archiveExamToBankSafe } = require('./services/examArchive');
 const { can, PERMISSIONS } = require('./auth/permissions');
+const { canonicalEventType, normalizeProctorEvent } = require('./services/proctor');
 const crypto = require('crypto');
 
 const clients = {};
@@ -157,8 +159,19 @@ async function findIdentity(schoolId, userType, userId) {
   }
 }
 
+// A reply quote is presentation only: keep the id (to jump to the original) and
+// a short who/what excerpt, and drop everything else a client might send.
+function sanitizeReplyTo(replyTo) {
+  if (!replyTo || typeof replyTo !== 'object') return null;
+  const ground = (v, n) => String(v == null ? '' : v).slice(0, n);
+  const msgId = ground(replyTo.msgId, 40);
+  if (!/^[a-f0-9]{24}$/i.test(msgId)) return null;
+  return { msgId, senderName: ground(replyTo.senderName, 80), preview: ground(replyTo.preview, 140) };
+}
+
 async function handleChatMessage(schoolId, userType, userId, data, ws) {
   const { roomId, content, mediaUrl, fileName, messageType, durationSeconds } = data;
+  const replyTo = sanitizeReplyTo(data.replyTo);
 
   // Every early exit used to be a bare `return`, so a message the server declined
   // produced no frame at all. The client had already cleared its input box and was
@@ -210,7 +223,8 @@ async function handleChatMessage(schoolId, userType, userId, data, ws) {
     mediaUrl: mediaUrl || '',
     fileName: fileName || '',
     messageType: type,
-    durationSeconds: type === 'voice' ? Math.max(0, Math.min(600, parseInt(durationSeconds || 0, 10) || 0)) : 0
+    durationSeconds: type === 'voice' ? Math.max(0, Math.min(600, parseInt(durationSeconds || 0, 10) || 0)) : 0,
+    ...(replyTo ? { replyTo } : {})
   });
 
   const msgObj = {
@@ -223,6 +237,7 @@ async function handleChatMessage(schoolId, userType, userId, data, ws) {
     fileName: message.fileName,
     messageType: message.messageType,
     durationSeconds: message.durationSeconds,
+    replyTo: message.replyTo && message.replyTo.msgId ? message.replyTo : undefined,
     isFlagged: false,
     senderName: identity.name,
     senderAvatar: identity.avatar,
@@ -303,21 +318,31 @@ async function moderationPipeline(schoolId, message, identity) {
 function handleExamEvent(schoolId, userType, userId, data) {
   if (userType !== 'student') return;
   const { sessionId, event } = data;
-  const validEvents = ['blur', 'copy_paste', 'tab_switch', 'idle', 'app_switch'];
-  if (!validEvents.includes(event)) return;
+  // The accepted vocabulary is owned by services/proctor.js so the page, the
+  // extension and the invigilator flag all write the same names. Legacy names
+  // (`blur`, `app_switch`, `copy_paste`) are canonicalised rather than dropped.
+  if (!canonicalEventType(event)) return;
   if (!sessionId) return;
 
   // The studentId filter is load-bearing, not defensive tidiness. This handler
-  // increments a proctoring counter and, at ten, force-submits the exam -- and it
-  // used to look the session up by id alone, so any student socket could name a
-  // classmate's session and drive their counter to an automatic fail. Two
-  // students could also collide on one session and double-count each other's
-  // events. Ownership is therefore part of matching the document, not a check
-  // performed afterwards.
+  // increments a proctoring counter, and it used to look the session up by id
+  // alone, so any student socket could name a classmate's session and inflate
+  // their record. Two students could also collide on one session and double-count
+  // each other's events. Ownership is therefore part of matching the document,
+  // not a check performed afterwards. Proctoring is report-only, so a student is
+  // never auto-submitted by a count -- but a tampered record is still wrong.
   ExamSession.findOne({ _id: sessionId, studentId: userId }).then(async (session) => {
     if (!session || session.status !== 'in_progress') return;
     session.cheatFlags = (session.cheatFlags || 0) + 1;
-    session.cheatEvents.push({ type: event, at: new Date(), total: session.cheatFlags });
+    const ev = normalizeProctorEvent(
+      { ...data, type: event },
+      { source: 'page', total: session.cheatFlags }
+    );
+    if (!ev) {
+      session.cheatFlags -= 1;
+      return;
+    }
+    session.cheatEvents.push(ev);
     await session.save();
 
     // Include the student's live score so the examiner sees it instantly alongside the alert.
@@ -334,20 +359,14 @@ function handleExamEvent(schoolId, userType, userId, data) {
       sessionId,
       studentId: userId,
       event,
+      durationMs: ev.durationMs,
+      url: ev.url,
+      title: ev.title,
+      keyCombo: ev.keyCombo,
       flags: session.cheatFlags,
       score,
-      at: new Date()
+      at: ev.at
     });
-
-    if (session.cheatFlags >= 10) {
-      // auto-submit
-      const exam = await Exam.findById(session.examId);
-      const { gradeExam } = require('./services/examGrading');
-      gradeExam(session, exam).then(async () => {
-        sendTo(schoolId, 'student', userId, { type: 'exam_force_submit', reason: 'Too many violations' });
-        notifyAdmins(schoolId, { type: 'exam_live_update', examId: String(session.examId), sessionId, studentId: userId, reason: 'auto_submitted' });
-      });
-    }
   }).catch(() => {});
 }
 
@@ -356,7 +375,10 @@ function handleAdminExamControl(schoolId, userType, userId, data, ws) {
   // Running an exam is the academic coordinator's or the director's call. Being
   // a staff account is not enough: the registrar has no teaching duty, and a
   // registrar socket should not be able to end a live exam.
-  if (!ws || !can(ws.role, PERMISSIONS.EXAMS_MANAGE)) return;
+  if (!ws || !ws.role) return;
+  if (ws.higherExamCreator === true) {
+    // allowed
+  } else if (!can(ws.role, PERMISSIONS.EXAMS_MANAGE)) return;
   const { examId, action, extraMinutes } = data;
   if (!examId) return;
   if (!['start', 'stop', 'extend'].includes(action)) return;
@@ -375,21 +397,31 @@ function handleAdminExamControl(schoolId, userType, userId, data, ws) {
       // rather than broadcasting a start for an exam nobody in this school can see.
       if (!exam) return;
       broadcastToSchool(schoolId, { type: 'exam_started', examId });
-    });
+    }).catch(err => console.error('[ws] exam start failed:', err.message));
   } else if (action === 'stop') {
     Exam.findOneAndUpdate(examFilter, { status: 'closed' }).then(async (exam) => {
       if (!exam) return;
-      await ExamSession.updateMany({ ...sessionFilter, status: 'in_progress' }, { status: 'submitted', endTime: new Date() });
+      // Grade every in-progress session, exactly like the timer path does. A bare
+      // status flip left sessions with no score and no ExamAnswer rows, so the
+      // students got nothing and item analytics counted phantom submissions.
+      const activeSessions = await ExamSession.find({ ...sessionFilter, status: 'in_progress' });
+      const { gradeExam } = require('./services/examGrading');
+      for (const s of activeSessions) {
+        await gradeExam(s, exam, false);
+      }
       broadcastToSchool(schoolId, { type: 'exam_ended', examId, reason: 'Admin stopped the exam' });
       if (examTimers[examId]) { clearInterval(examTimers[examId]); delete examTimers[examId]; }
-    });
+      // File the paper into the question bank now it is over. Re-read by id
+      // because findOneAndUpdate returned the pre-close document.
+      await archiveExamToBankSafe(examId);
+    }).catch(err => console.error('[ws] exam stop failed:', err.message));
   } else if (action === 'extend') {
     // Clamped: the value arrives from a socket and $inc would otherwise accept
     // an arbitrary number and push a session's end time years into the future.
     const minutes = Math.max(1, Math.min(120, Number(extraMinutes) || 5));
     ExamSession.updateMany({ ...sessionFilter, status: 'in_progress' }, { $inc: { endTime: minutes * 60000 } }).then(() => {
       broadcastToSchool(schoolId, { type: 'exam_extended', examId, extraMinutes: minutes });
-    });
+    }).catch(err => console.error('[ws] exam extend failed:', err.message));
   }
 }
 
@@ -423,11 +455,26 @@ function relayCall(schoolId, to, msg) {
 function handleCallSignal(schoolId, userType, userId, data, ws) {
   const { callId, to } = data;
   if (!callId || !to) return;
-  const fromName = userType === 'admin' ? (ws.who || userId) : userId;
+
+  // Validate the relay target. The type must be one of the three real portals
+  // and the identifier non-empty; anything else is dropped. relayCall still
+  // scopes delivery to this school and only reaches a socket that actually
+  // authenticated as that user, so a forged target reaches nobody.
+  const targetType = to.directUserType ? String(to.directUserType) : String(to.userType || '');
+  const targetId = to.directUserId ? String(to.directUserId) : String(to.userId || '');
+  if (!['admin', 'parent', 'student'].includes(targetType) || !targetId) return;
+  // No self-signalling loops.
+  if (targetId === String(userId)) return;
+
+  // The caller's name is the account's real name, never the client's claim:
+  // callerName used to be relayed straight from the frame, so anyone could ring
+  // a classmate or a staff member while displaying a teacher's name.
+  const callerName = ws.displayName || userId;
+
   if (data.type === 'call_offer') {
     relayCall(schoolId, to, {
       type: 'call_offer', callId, caller: userId, callerType: userType,
-      callerName: data.callerName || fromName, offer: data.offer
+      callerName, offer: data.offer
     });
   } else if (data.type === 'call_answer') {
     relayCall(schoolId, to, { type: 'call_answer', callId, answer: data.answer, from: userId });
@@ -459,6 +506,7 @@ function startExamTimer(schoolId, examId, endTime) {
           await gradeExam(s, exam, true);
         }
         await Exam.updateOne({ _id: examId }, { status: 'closed' });
+        await archiveExamToBankSafe(examId);
         broadcastToSchool(schoolId, { type: 'exam_ended', examId, reason: 'Time expired' });
       }
     } catch (err) {
@@ -474,7 +522,6 @@ function WebSocketServer(server) {
   wss.on('connection', (ws, req) => {
     const url = new URL(req.url, `http://${req.headers.host}`);
     const token = url.searchParams.get('token') || url.searchParams.get('session_id');
-    const portal = url.searchParams.get('portal');
 
     // Resolves to this socket's identity, or null if it is not allowed to connect.
     //
@@ -498,17 +545,60 @@ function WebSocketServer(server) {
         }
 
         const schoolId = payload.school_id;
-        let userType = payload.portal === 'admin' ? 'admin'
-          : payload.portal === 'parent' ? 'parent' : 'student';
-        if (portal === 'admin') userType = 'admin';
+        // Identity is derived only from the verified token. `portal` in the query
+        // string is never trusted: a student could otherwise connect with
+        // ?portal=admin and be registered in the admin namespace, receiving
+        // admin-only frames (moderation reports and their secure-link tokens).
+        const userType = payload.portal;
+        if (userType !== 'admin' && userType !== 'parent' && userType !== 'student') {
+          ws.send(JSON.stringify({ type: 'error', message: 'Unauthorized' }));
+          ws.close();
+          return null;
+        }
         const userId = userType === 'admin' ? payload.admin_id
           : userType === 'parent' ? payload.username : payload.student_id;
 
+        // Role is resolved from the live account, not the token claim, so the
+        // privileged message handlers below (start/stop exam, broadcast) cannot be
+        // driven by a demoted, deleted or switched-off staff member's old token.
+        // Message handlers are an API surface: they sit outside the Express
+        // middleware chain, so the checks do not happen by themselves.
+        let liveRole = '';
+        let higherExamCreator = false;
+        // Display name for the call signaling handlers below. Resolved from the
+        // account, never from a client-supplied frame, so a caller cannot ring
+        // someone while showing another user's name.
+        let displayName = '';
+
         if (userType === 'admin') {
+          const admin = await Admin.findOne({ _id: userId, schoolId })
+            .select('role isActive higherExamCreator fullName').lean();
+          if (!admin || admin.isActive === false) {
+            ws.send(JSON.stringify({ type: 'error', message: 'Unauthorized' }));
+            ws.close();
+            return null;
+          }
+          liveRole = admin.role || '';
+          higherExamCreator = admin.higherExamCreator === true;
+          displayName = admin.fullName || payload.full_name || '';
           await Admin.updateOne({ _id: userId }, { isOnline: true, lastSeen: new Date() });
         } else if (userType === 'parent') {
+          const parent = await require('./models').Parent.findOne({ schoolId, username: userId }).select('fullName').lean();
+          if (!parent) {
+            ws.send(JSON.stringify({ type: 'error', message: 'Unauthorized' }));
+            ws.close();
+            return null;
+          }
+          displayName = parent.fullName || '';
           await require('./models').Parent.updateOne({ schoolId, username: userId }, { isOnline: true, lastSeen: new Date() });
         } else {
+          const student = await Student.findOne({ schoolId, studentId: userId }).select('firstName lastName').lean();
+          if (!student) {
+            ws.send(JSON.stringify({ type: 'error', message: 'Unauthorized' }));
+            ws.close();
+            return null;
+          }
+          displayName = `${student.firstName} ${student.lastName}`.trim();
           await Student.updateOne({ schoolId, studentId: userId }, { isOnline: true, lastSeen: new Date() });
         }
 
@@ -516,14 +606,9 @@ function WebSocketServer(server) {
         ws.userType = userType;
         ws.userId = userId;
         ws.schoolId = schoolId;
-        // Role is taken from the verified token and kept on the socket so the
-        // privileged message handlers below can authorise themselves. They used
-        // to check only "is this a staff socket?", which meant any staff account
-        // -- the registrar included -- could stop an exam or broadcast to every
-        // student. Message handlers must be treated as an API surface: they sit
-        // outside the Express middleware chain, so the checks do not happen by
-        // themselves.
-        ws.role = payload.role || '';
+        ws.role = liveRole;
+        ws.higherExamCreator = higherExamCreator;
+        ws.displayName = displayName;
 
         ws.send(JSON.stringify({ type: 'connected', message: 'Connected to EduOS realtime hub' }));
 

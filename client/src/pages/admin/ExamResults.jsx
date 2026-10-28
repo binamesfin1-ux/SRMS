@@ -1,10 +1,12 @@
 import { useState, useEffect, Fragment } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import api from '../../api';
+import { useRoleFlags } from '../../utils/portal';
 import '../pages.css';
 
 export default function ExamResults() {
   const { examId } = useParams();
+  const { base } = useRoleFlags();
   const [exam, setExam] = useState(null);
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -76,7 +78,7 @@ export default function ExamResults() {
     <div className="page">
       <div className="page-head">
         <h1 className="page-title">{exam ? exam.title : 'Exam'} — Results</h1>
-        <Link to={`/admin/exam-analytics/${examId}`} className="btn btn-sm btn-outline">
+        <Link to={`${base}/exam-analytics/${examId}`} className="btn btn-sm btn-outline">
           Question Analytics
         </Link>
       </div>

@@ -78,6 +78,43 @@ test('a student sees only their own grade and teachers are kept out', async () =
   assert.equal(teacherList.status, 403);
 });
 
+test('the student schedule carries real academic context and a last-updated stamp', async () => {
+  const { AcademicYear, Term, Semester } = require('../src/models');
+  const acad = await signIn('academics');
+  const now = new Date();
+  const year = await AcademicYear.create({
+    schoolId: seeded.schoolId, name: '2026/2027',
+    startDate: new Date(now.getTime() - 86400000), endDate: new Date(now.getTime() + 86400000 * 200), isCurrent: true
+  });
+  const term = await Term.create({
+    schoolId: seeded.schoolId, academicYearId: year._id, name: 'Term 1',
+    startDate: new Date(now.getTime() - 86400000), endDate: new Date(now.getTime() + 86400000 * 100), order: 1
+  });
+  await Semester.create({
+    schoolId: seeded.schoolId, termId: term._id, name: 'Semester 1',
+    startDate: new Date(now.getTime() - 86400000), endDate: new Date(now.getTime() + 86400000 * 50), order: 1
+  });
+
+  const create = await request('POST', '/api/academics/exam-schedule', {
+    cookie: acad.cookie, body: { ...ENTRY, title: 'Context paper', gradeLevel: 11 }
+  });
+  assert.equal(create.status, 201, create.data?.error);
+
+  const student = await signIn('student');
+  const res = await request('GET', '/api/student/exam-schedule', { cookie: student.cookie });
+  assert.equal(res.status, 200);
+  assert.equal(res.data.meta.student.studentId, 'STU1001');
+  assert.equal(res.data.meta.student.grade, 11);
+  assert.equal(res.data.meta.student.section, 'A');
+  assert.equal(res.data.meta.academicYear.name, '2026/2027');
+  assert.equal(res.data.meta.semester.name, 'Semester 1');
+  assert.ok(res.data.meta.lastUpdated, 'lastUpdated should be stamped');
+  assert.ok(res.data.schedule.some(e => e.title === 'Context paper'));
+
+  const anon = await request('GET', '/api/student/exam-schedule');
+  assert.equal(anon.status, 401, 'the schedule is never readable without a session');
+});
+
 test('a schedule entry needs a title, a valid date and a grade', async () => {
   const acad = await signIn('academics');
   const noTitle = await request('POST', '/api/academics/exam-schedule', { cookie: acad.cookie, body: { ...ENTRY, title: '' } });

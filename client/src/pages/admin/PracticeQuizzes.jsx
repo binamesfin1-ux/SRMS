@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import api from '../../api';
 import { useAuth } from '../../context/AuthContext';
+import ModelSelector from '../../components/ModelSelector';
+import RowMenu from '../../components/ui/RowMenu';
 import '../pages.css';
 
 const emptyQuestion = () => ({ questionText: '', options: ['', '', '', ''], correctIndex: 0, explanation: '' });
@@ -22,6 +24,7 @@ export default function PracticeQuizzes() {
   const [form, setForm] = useState(emptyForm());
   const [busy, setBusy] = useState(false);
   const [genCount, setGenCount] = useState(5);
+  const [genModel, setGenModel] = useState('');
   const [attemptsFor, setAttemptsFor] = useState(null);
   const [attempts, setAttempts] = useState([]);
   const pollRef = useRef(null);
@@ -157,7 +160,7 @@ export default function PracticeQuizzes() {
     setError('');
     setBusy(true);
     try {
-      await api.post(`/admin/practice-quizzes/${editingId}/generate`, { count: Number(genCount) });
+      await api.post(`/admin/practice-quizzes/${editingId}/generate`, { count: Number(genCount), model: genModel });
       startPolling(editingId);
     } catch (err) {
       setBusy(false);
@@ -284,6 +287,7 @@ export default function PracticeQuizzes() {
                     style={{ width: 70 }}
                     title="How many AI questions"
                   />
+                  <ModelSelector onChange={setGenModel} label="Model" />
                   <button type="button" className="btn btn-primary btn-sm" onClick={generateAI} disabled={busy}>
                     {busy ? 'Generating…' : 'Generate with AI (Pro)'}
                   </button>
@@ -323,19 +327,15 @@ export default function PracticeQuizzes() {
                     <td>{q.section || 'All'}</td>
                     <td>{q.questionCount}</td>
                     <td><span className={`tag ${STATUS_TAG[q.status] || 'tag-blue'}`}>{q.status}</span></td>
-                    <td>
-                      <div className="flex gap-2" style={{ flexWrap: 'wrap' }}>
-                        <button className="btn btn-outline btn-sm" onClick={() => openAttempts(q)}>Attempts</button>
-                        {canAuthor && <button className="btn btn-outline btn-sm" onClick={() => startEdit(q)}>Edit</button>}
-                        {canAuthor && q.status !== 'published' && (
-                          <button className="btn btn-success btn-sm" onClick={() => setStatus(q, 'published')}>Publish</button>
-                        )}
-                        {canAuthor && q.status === 'published' && (
-                          <button className="btn btn-ghost btn-sm" onClick={() => setStatus(q, 'closed')}>Close</button>
-                        )}
-                        {canAuthor && <button className="btn btn-danger btn-sm" onClick={() => remove(q)}>Delete</button>}
-                      </div>
-                    </td>
+                      <td>
+                        <RowMenu items={[
+                          { label: 'Attempts', onClick: () => openAttempts(q) },
+                          ...(canAuthor ? [{ label: 'Edit', onClick: () => startEdit(q) }] : []),
+                          ...(canAuthor && q.status !== 'published' ? [{ label: 'Publish', onClick: () => setStatus(q, 'published') }] : []),
+                          ...(canAuthor && q.status === 'published' ? [{ label: 'Close', onClick: () => setStatus(q, 'closed') }] : []),
+                          ...(canAuthor ? [{ label: 'Delete', danger: true, onClick: () => remove(q) }] : []),
+                        ]} />
+                      </td>
                   </tr>
                 ))}
               </tbody>
@@ -345,8 +345,8 @@ export default function PracticeQuizzes() {
       )}
 
       {attemptsFor && (
-        <div className="modal-overlay" onClick={() => setAttemptsFor(null)}>
-          <div className="modal glass" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 620 }}>
+        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', zIndex: 1000, padding: '32px 16px', overflowY: 'auto' }} onClick={() => setAttemptsFor(null)}>
+          <div className="modal glass" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 620, width: '100%', margin: 'auto' }}>
             <h3 style={{ marginBottom: 12 }}>{attemptsFor.title} — Attempts</h3>
             {attempts.length === 0 ? (
               <p className="text-muted">No attempts yet.</p>

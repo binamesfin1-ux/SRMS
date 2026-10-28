@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import api from '../../api';
 import Icon from '../../components/Icon';
 import Modal from '../../components/ui/Modal';
+import RowMenu from '../../components/ui/RowMenu';
 import { P } from '../../auth/permissions';
 import { useRoleFlags } from '../../utils/portal';
+import { sanitizeHtml } from '../../utils/sanitizeHtml';
 import './IdCards.css';
 
 const GRADES = Array.from({ length: 13 }, (_, i) => i + 1).filter((g) => g <= 12);
@@ -48,7 +50,7 @@ function sheetHtml(cards, schoolName) {
   const photo = (r) => (r.photo
     ? `<img src="${esc(r.photo)}" alt="" />`
     : `<div class="ph">${esc((r.firstName || '?')[0])}${esc((r.lastName || '')[0])}</div>`);
-  const code = (r) => (r.card ? esc(r.card.cardCode) : '');
+  const code = (r) => esc(r.studentId || '');
 
   const rows = cards.map((r) => `
     <div class="card">
@@ -236,15 +238,12 @@ export default function IdCards() {
         <div>
           <h1>ID Cards</h1>
           <p className="text-muted">
-            Issue, renew, replace and revoke wallet cards. The QR encodes a signed
-            code with no personal data; a lost card can be reissued without touching
-            the meal station.
+            Issue, renew, replace and revoke wallet cards. The QR holds the
+            student's ID number, so a single scan at the meal station or gate
+            resolves the student.
           </p>
         </div>
         <div className="flex gap-2">
-          <a className="btn btn-outline btn-sm" href="/cafeteria/meal-station">
-            <Icon name="utensils" /> Meal Station
-          </a>
           <button className="btn btn-primary btn-sm" onClick={doPrint} disabled={!chosen.length}>
             <Icon name="printer" /> Print {chosen.length} card{chosen.length === 1 ? '' : 's'}
           </button>
@@ -342,8 +341,8 @@ export default function IdCards() {
                   {card ? (
                     <>
                       {/* Server-rendered SVG, injected as markup. */}
-                      <div className="ic-qr" dangerouslySetInnerHTML={{ __html: r.qr }} />
-                      <code>{card.cardCode}</code>
+                      <div className="ic-qr" dangerouslySetInnerHTML={{ __html: sanitizeHtml(r.qr) }} />
+                      <code>{r.studentId}</code>
                     </>
                   ) : (
                     <span className="text-muted" style={{ fontSize: 11, padding: '6px 0' }}>
@@ -352,36 +351,17 @@ export default function IdCards() {
                   )}
                 </div>
                 <div className="ic-actions" onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}>
-                  {!card && canIssue && (
-                    <button type="button" className="btn btn-primary btn-sm" onClick={() => openDialog('issue', r)}>
-                      <Icon name="plus" /> Issue
-                    </button>
-                  )}
-                  {card && (status === 'active' || status === 'expired') && canRenew && (
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => openDialog('renew', r)}>
-                      Renew
-                    </button>
-                  )}
-                  {card && (status === 'active' || status === 'expired') && canRenew && (
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => openDialog('replace', r)}>
-                      Replace
-                    </button>
-                  )}
-                  {card && status === 'active' && canRevoke && (
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => openDialog('revoke', r)}>
-                      Revoke
-                    </button>
-                  )}
-                  {card && status === 'revoked' && canIssue && (
-                    <button type="button" className="btn btn-primary btn-sm" onClick={() => openDialog('issue', r)}>
-                      <Icon name="plus" /> Issue
-                    </button>
-                  )}
-                  {canView && (
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => openDialog('history', r)}>
-                      <Icon name="history" /> History
-                    </button>
-                  )}
+                  <RowMenu
+                    title="Card actions"
+                    items={[
+                      !card && canIssue && { label: 'Issue card', key: 'issue', onClick: () => openDialog('issue', r) },
+                      card && (status === 'active' || status === 'expired') && canRenew && { label: 'Renew', key: 'renew', onClick: () => openDialog('renew', r) },
+                      card && (status === 'active' || status === 'expired') && canRenew && { label: 'Replace', key: 'replace', onClick: () => openDialog('replace', r) },
+                      card && status === 'active' && canRevoke && { label: 'Revoke', key: 'revoke', danger: true, onClick: () => openDialog('revoke', r) },
+                      card && status === 'revoked' && canIssue && { label: 'Issue card', key: 'issue2', onClick: () => openDialog('issue', r) },
+                      canView && { label: 'History', key: 'history', onClick: () => openDialog('history', r) }
+                    ]}
+                  />
                 </div>
               </label>
             );

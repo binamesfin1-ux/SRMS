@@ -1,4 +1,5 @@
 const { Exam, ExamQuestion, ExamSession, ExamAnswer } = require('../models');
+const { archiveExamToBankSafe } = require('./examArchive');
 
 // ---------- Exam scheduling ----------
 // An exam can be scheduled to open and close on its own. Rather than depending
@@ -26,6 +27,7 @@ async function applySchedule(exam, now = new Date()) {
     exam.startedAt = exam.startedAt || now;
     if (endDue) exam.endedAt = exam.endedAt || now;
     await exam.save();
+    if (endDue) await archiveExamToBankSafe(exam._id);
     return { changed: true, opened: !endDue, closed: endDue };
   }
 
@@ -36,6 +38,7 @@ async function applySchedule(exam, now = new Date()) {
     exam.status = 'closed';
     exam.endedAt = exam.endedAt || now;
     await exam.save();
+    await archiveExamToBankSafe(exam._id);
     return { changed: true, closed: true };
   }
 
@@ -159,7 +162,7 @@ async function computeItemAnalytics(examId, { minSubmissions = MIN_SUBMISSIONS_F
     let distractorAnalysis = null;
     if (q.questionType === 'mcq' && (q.options || []).length > 0) {
       const correctIdx = resolveCorrectIndex(q);
-      const counts = new Array(q.options.length).fill(0);
+      const counts = Array.from({ length: q.options.length }, () => 0);
       for (const a of qAnswers) {
         const idx = parseInt(String(a.studentAnswer), 10);
         if (Number.isInteger(idx) && idx >= 0 && idx < counts.length) counts[idx] += 1;

@@ -48,7 +48,7 @@ export default function AcademicsCoverage() {
             Which subjects exist and who is teaching them.
           </div>
         </div>
-        <Link to="subjects" className="btn btn-primary">
+        <Link to="/academics/subjects" className="btn btn-primary">
           {canEditCurriculum ? 'Manage Subjects' : 'View Subjects'}
         </Link>
       </div>
@@ -75,7 +75,7 @@ export default function AcademicsCoverage() {
         <div className="glass panel empty">
           No subjects yet.{' '}
           {canEditCurriculum
-            ? <Link to="subjects" style={{ textDecoration: 'underline' }}>Add the first one</Link>
+            ? <Link to="/academics/subjects" style={{ textDecoration: 'underline' }}>Add the first one</Link>
             : <span className="text-muted">Ask the academic coordinator to create one.</span>}
         </div>
       ) : (

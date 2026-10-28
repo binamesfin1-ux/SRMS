@@ -12,6 +12,7 @@ export default function ExamHistory({ embedded = false }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState({});
+  const [yearFilter, setYearFilter] = useState('all');
 
   const fetchData = useCallback(() => {
     setLoading(true);
@@ -37,13 +38,40 @@ export default function ExamHistory({ embedded = false }) {
 
   const toggle = (year) => setExpanded(prev => ({ ...prev, [year]: !prev[year] }));
 
+  // Academic-year filter: "all" keeps the accordion list, a picked year focuses
+  // a single year that is always expanded.
+  const visibleYears = yearFilter === 'all'
+    ? years
+    : years.filter(y => y.academicYear === yearFilter);
+  const filteredTotals = visibleYears.reduce((acc, y) => ({
+    exams: acc.exams + y.examCount,
+    released: acc.released + (y.releasedCount || 0)
+  }), { exams: 0, released: 0 });
+  const shownExams = yearFilter === 'all' ? meta.totalExams : filteredTotals.exams;
+  const shownReleased = yearFilter === 'all' ? meta.releasedCount : filteredTotals.released;
+
   if (loading) return <div className={embedded ? '' : 'page'}><div className="spinner" /></div>;
 
   const content = (
     <>
-      <div className="page-head">
+      <div className="page-head" style={{ flexWrap: 'wrap', gap: 10 }}>
         <h1 className="page-title" style={embedded ? { fontSize: 18 } : undefined}>My Exam History</h1>
-        <button className="btn btn-sm btn-outline" onClick={fetchData}>Refresh</button>
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10 }}>
+          {years.length > 0 && (
+            <select
+              value={yearFilter}
+              onChange={(e) => setYearFilter(e.target.value)}
+              aria-label="Filter by academic year"
+              style={{ maxWidth: 220 }}
+            >
+              <option value="all">All academic years</option>
+              {years.map((y) => (
+                <option key={y.academicYear} value={y.academicYear}>{y.academicYear}</option>
+              ))}
+            </select>
+          )}
+          <button className="btn btn-sm btn-outline" onClick={fetchData}>Refresh</button>
+        </div>
       </div>
 
       <div className="text-muted" style={{ fontSize: 13, marginBottom: 18 }}>
@@ -56,15 +84,15 @@ export default function ExamHistory({ embedded = false }) {
       {!error && years.length > 0 && (
         <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 14, marginBottom: 20 }}>
           <div className="glass stat-card">
-            <div className="stat-value">{meta.totalExams}</div>
+            <div className="stat-value">{shownExams}</div>
             <div className="stat-label">Exams taken</div>
           </div>
           <div className="glass stat-card">
-            <div className="stat-value">{meta.releasedCount}</div>
+            <div className="stat-value">{shownReleased}</div>
             <div className="stat-label">Results released</div>
           </div>
           <div className="glass stat-card">
-            <div className="stat-value">{years.length}</div>
+            <div className="stat-value">{yearFilter === 'all' ? years.length : 1}</div>
             <div className="stat-label">Academic years</div>
           </div>
           {meta.passMark !== null && (
@@ -87,8 +115,8 @@ export default function ExamHistory({ embedded = false }) {
       )}
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {years.map((year) => {
-          const open = !!expanded[year.academicYear];
+        {visibleYears.map((year) => {
+          const open = yearFilter === 'all' ? !!expanded[year.academicYear] : true;
           return (
             <div key={year.academicYear} className="glass panel" style={{ margin: 0 }}>
               <div

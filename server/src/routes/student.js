@@ -3,10 +3,31 @@ const bcrypt = require('bcryptjs');
 const router = express.Router();
 const {
   Student, Subject, Mark, PassRule, Exam, ExamSession, ExamQuestion,
-  StudentWarning, ExamAnswer, AcademicYear, ExamSchedule
+  StudentWarning, ExamAnswer, AcademicYear, Term, Semester, ExamSchedule, SchoolEvent, Attendance, School
 } = require('../models');
 const { requireStudent } = require('../middleware/auth');
 const { applySchedule, applyScheduleBulk } = require('../services/examSchedule');
+const eventService = require('../services/events');
+const { cardFromDashboard, buildPresentation } = require('../services/reportPresentation');
+
+// A student editing their own record is reported to the academic office and
+// the director — the body the record belongs to — and lands in the audit trail.
+async function reportStudentProfileChange(schoolId, studentId, summary) {
+  try {
+    const { logAudit } = require('../services/audit');
+    const { notifyAdminRoles } = require('../ws');
+    await logAudit({
+      schoolId, actorType: 'student', actorId: studentId,
+      action: 'profile_update', targetType: 'profile', targetId: studentId,
+      details: { summary }
+    });
+    await notifyAdminRoles(schoolId, ['academics', 'admin'],
+      { type: 'system', message: summary },
+      { title: 'Profile updated', content: summary, link: '' });
+  } catch (err) {
+    console.error('[student.js] profile report failed:', err.message);
+  }
+}
 
 // Wrong password guesses a single student may make before the calculator is
 // closed off for that session. The exam's password is shared by the whole
@@ -40,17 +61,71 @@ function defaultPassMark(grade) {
 }
 
 // The exam-day timetable for the student's own grade. Read-only: the academic
-// coordinator maintains it in the Academics workspace.
+// coordinator maintains it in the Academics workspace and this is the one place
+// a student reads it. The grade is taken from the signed-in record, never from
+// the query string, so a student cannot widen the scope to another class.
 router.get('/exam-schedule', requireStudent, async (req, res) => {
+  const { school_id, student_id } = req.session;
   try {
-    const student = await Student.findOne({ schoolId: req.session.school_id, studentId: req.session.student_id })
-      .select('grade');
+    const student = await Student.findOne({ schoolId: school_id, studentId: student_id })
+      .select('firstName lastName studentId grade section stream');
     if (!student) return res.status(404).json({ error: 'Student not found.' });
-    const schedule = await ExamSchedule.find({ schoolId: req.session.school_id, gradeLevel: student.grade })
+    const schedule = await ExamSchedule.find({ schoolId: school_id, gradeLevel: student.grade })
       .sort({ date: 1, startTime: 1 })
       .lean();
-    res.json({ schedule });
-  } catch {
+
+    // Academic context, resolved the same way the attendance page does: the
+    // year explicitly flagged current wins, otherwise the one covering today.
+    // Without this the timetable would have to guess which semester it is in.
+    const now = new Date();
+    let academicYear = await AcademicYear.findOne({ schoolId: school_id, isCurrent: true }).lean();
+    if (!academicYear) {
+      academicYear = await AcademicYear.findOne({
+        schoolId: school_id, startDate: { $lte: now }, endDate: { $gte: now }
+      }).lean() || await AcademicYear.findOne({ schoolId: school_id }).sort({ startDate: -1 }).lean();
+    }
+    let semester = null;
+    if (academicYear) {
+      const term = await Term.findOne({
+        schoolId: school_id, academicYearId: academicYear._id,
+        startDate: { $lte: now }, endDate: { $gte: now }
+      }).sort({ order: 1 }).lean();
+      if (term) {
+        semester = await Semester.findOne({
+          schoolId: school_id, termId: term._id,
+          startDate: { $lte: now }, endDate: { $gte: now }
+        }).sort({ order: 1 }).lean();
+      }
+    }
+
+    // The freshest change to the timetable, so the page can state how current it
+    // is instead of pretending the list just arrived.
+    const lastUpdated = schedule.reduce((latest, row) => {
+      const t = row.createdAt ? new Date(row.createdAt).getTime() : 0;
+      return t > latest ? t : latest;
+    }, 0);
+
+    res.json({
+      schedule,
+      meta: {
+        student: {
+          name: `${student.firstName} ${student.lastName}`.trim(),
+          studentId: student.studentId,
+          grade: student.grade,
+          section: student.section || '',
+          stream: student.stream || ''
+        },
+        academicYear: academicYear
+          ? { name: academicYear.name, startDate: academicYear.startDate, endDate: academicYear.endDate }
+          : null,
+        semester: semester
+          ? { name: semester.name, startDate: semester.startDate, endDate: semester.endDate }
+          : null,
+        lastUpdated: lastUpdated ? new Date(lastUpdated).toISOString() : null
+      }
+    });
+  } catch (err) {
+    console.error('[student.js]', req.method, req.originalUrl, err);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -72,6 +147,23 @@ async function studentExamList(schoolId, studentId, grade, { limit } = {}) {
   const sessionMap = {};
   sessions.forEach(s => { sessionMap[String(s.examId)] = s; });
 
+  // A card can name the subject and say how many questions a paper holds. Both
+  // are resolved in bulk rather than per exam, so the 30-second refresh on the
+  // exam page stays one extra query each instead of one per card.
+  const subjectIds = [...new Set(exams.map(e => e.subjectId).filter(Boolean).map(String))];
+  const subjectNameById = new Map();
+  if (subjectIds.length) {
+    const subjects = await Subject.find({ _id: { $in: subjectIds } }).select('name');
+    subjects.forEach(s => subjectNameById.set(String(s._id), s.name));
+  }
+  const questionCounts = exams.length
+    ? await ExamQuestion.aggregate([
+      { $match: { examId: { $in: exams.map(e => e._id) } } },
+      { $group: { _id: '$examId', count: { $sum: 1 } } }
+    ])
+    : [];
+  const questionCountById = new Map(questionCounts.map(r => [String(r._id), r.count]));
+
   const now = Date.now();
   return exams.map(e => {
     const released = !!(e.resultsReleasedAt && new Date(e.resultsReleasedAt).getTime() <= now);
@@ -80,7 +172,9 @@ async function studentExamList(schoolId, studentId, grade, { limit } = {}) {
       session: sessionMap[String(e._id)] || null,
       resultsReleased: released,
       resultsReleasedAt: e.resultsReleasedAt || null,
-      canStart: e.status === 'active'
+      canStart: e.status === 'active',
+      subjectName: e.subjectId ? subjectNameById.get(String(e.subjectId)) || null : null,
+      questionCount: questionCountById.get(String(e._id)) || 0
     };
   });
 }
@@ -131,7 +225,7 @@ router.get('/dashboard', requireStudent, async (req, res) => {
     if (student.grade > 10 && student.stream) cohortFilter.stream = student.stream;
     const cohort = await Student.find(cohortFilter);
 
-    const studentRank = await computeRank({ school_id, student, cohort, student_id, grade: student.grade, section: student.section });
+    const studentRank = await computeRank({ schoolId: school_id, student, cohort, studentId: student_id, grade: student.grade });
 
     // available exams — same shape the exam list uses so the dashboard's button
     // matches what the exam page shows.
@@ -139,6 +233,72 @@ router.get('/dashboard', requireStudent, async (req, res) => {
 
     // unread warnings
     const unreadWarnings = await StudentWarning.find({ schoolId: school_id, studentId: student_id, isRead: false });
+
+    // ---- Dashboard overview extras ------------------------------------
+    // Next papers the grade is scheduled to sit, straight from the coordinator's
+    // exam timetable.
+    const scheduleCutoff = new Date();
+    scheduleCutoff.setHours(0, 0, 0, 0);
+    const upcomingExams = await ExamSchedule.find({
+      schoolId: school_id, gradeLevel: student.grade, date: { $gte: scheduleCutoff }
+    }).sort({ date: 1, startTime: 1 }).limit(8).lean();
+
+    // Attendance roll-up for the attendance-rate stat.
+    const attendanceRows = await Attendance.find({ schoolId: school_id, studentId: student_id })
+      .select('status').lean();
+    const PRESENT_LIKE = ['present', 'late', 'excused', 'granted_leave', 'approved_absence'];
+    const attendance = {
+      presentDays: attendanceRows.filter(r => PRESENT_LIKE.includes(r.status)).length,
+      absentDays: attendanceRows.filter(r => r.status === 'absent').length,
+      total: attendanceRows.length
+    };
+    attendance.rate = attendance.total ? Math.round((attendance.presentDays / attendance.total) * 100) : null;
+
+    // Released exam results in chronological order — the line chart's series.
+    // An unreleased paper is excluded entirely, mirroring the exam-history gate.
+    const progressSessions = await ExamSession.find({
+      schoolId: school_id, studentId: student_id, status: 'submitted'
+    }).sort({ startTime: 1 }).lean();
+    const progressExamIds = [...new Set(progressSessions.map(s => String(s.examId)).filter(Boolean))];
+    const progressExams = progressExamIds.length
+      ? await Exam.find({ _id: { $in: progressExamIds }, schoolId: school_id }).lean()
+      : [];
+    const progressSubjectIds = [...new Set(progressExams.map(e => e.subjectId ? String(e.subjectId) : null).filter(Boolean))];
+    const progressSubjects = progressSubjectIds.length
+      ? await Subject.find({ _id: { $in: progressSubjectIds } }).select('name').lean()
+      : [];
+    const subjectNameById = new Map(progressSubjects.map(s => [String(s._id), s.name]));
+    const nowTs = Date.now();
+    const examProgress = [];
+    for (const s of progressSessions) {
+      const exam = progressExams.find(e => String(e._id) === String(s.examId));
+      if (!exam) continue;
+      const released = exam.resultsReleasedAt && new Date(exam.resultsReleasedAt).getTime() <= nowTs;
+      // ExamSession.score is already a percentage (0-100), graded in examGrading.
+      // An unreleased paper contributes nothing; a released 0 is a real result.
+      if (!released || typeof s.score !== 'number') continue;
+      examProgress.push({
+        sessionId: s._id,
+        examId: exam._id,
+        title: exam.title,
+        subjectName: exam.subjectId ? subjectNameById.get(String(exam.subjectId)) || '' : '',
+        date: s.startTime || s.createdAt,
+        score: s.score,
+        maxMarks: exam.maxMarks || null,
+        pct: Math.round(s.score * 100) / 100,
+        passed: s.score >= passMark ? 'Passed' : 'Failed'
+      });
+    }
+
+    // Upcoming school events. Only published events targeted at this student
+    // (or at their whole year/stream) are returned; drafts never leak here.
+    const todayStr = eventService.localDateString(scheduleCutoff);
+    const events = await SchoolEvent.find({
+      schoolId: school_id,
+      status: 'published',
+      endDate: { $gte: todayStr },
+      $and: [eventService.studentAudienceQuery(student)]
+    }).sort({ date: 1, time: 1 }).limit(6).lean();
 
     const studentView = student.toObject ? student.toObject() : { ...student };
     if (studentView) {
@@ -167,7 +327,11 @@ router.get('/dashboard', requireStudent, async (req, res) => {
       allRecorded,
       exams,
       unreadWarnings,
-      hasEES: eesSubjects.length > 0
+      hasEES: eesSubjects.length > 0,
+      upcomingExams,
+      examProgress,
+      events,
+      attendance
     });
   } catch (err) {
     console.error('[student.js]', req.method, req.originalUrl, err);
@@ -178,7 +342,19 @@ router.get('/dashboard', requireStudent, async (req, res) => {
 router.get('/report-card', requireStudent, async (req, res) => {
   try {
     const dash = await getDashboardData(req.session.school_id, req.session.student_id);
-    res.json(dash);
+    // A presentation layer so the live preview renders through the same shared
+    // document as a frozen report. It decorates the values above; it never
+    // recomputes a grade, average, pass/fail or rank.
+    const school = await School.findById(req.session.school_id)
+      .select('name address region contactEmail contactPhone logo reportCardTemplate')
+      .lean();
+    const presentation = await buildPresentation({
+      card: cardFromDashboard(dash),
+      school: school || {},
+      template: (school && school.reportCardTemplate) || {},
+      includeQr: false
+    });
+    res.json({ ...dash, presentation });
   } catch (err) {
     console.error('[student.js]', req.method, req.originalUrl, err);
     res.status(500).json({ error: 'Server error' });
@@ -338,7 +514,7 @@ router.get('/:examId/session', requireStudent, async (req, res) => {
       return res.status(400).json({ error: 'Exam is not active.' });
     }
 
-    const session = await ExamSession.findOne({ examId, studentId: student_id });
+    const session = await ExamSession.findOne({ examId, studentId: student_id, schoolId: school_id });
     if (session && session.status === 'submitted') {
       return res.status(400).json({ error: 'Session Ended' });
     }
@@ -423,7 +599,7 @@ router.post('/:examId/start', requireStudent, async (req, res) => {
 // with the calculator password hash already stripped; the client only ever
 // needs to know "is it offered" and "is it already open for me", never the
 // password itself.
-async function buildSessionPayload(exam, session, req) {
+async function buildSessionPayload(exam, session, _req) {
   const questions = await ExamQuestion.find({ examId: String(exam._id) }).lean();
   // randomize order
   for (let i = questions.length - 1; i > 0; i--) {
@@ -569,11 +745,30 @@ router.post('/calculator/lock', requireStudent, async (req, res) => {
 
 router.post('/sync', requireStudent, async (req, res) => {
   const { sessionId, elapsedSeconds, answers } = req.body;
+  const { school_id, student_id } = req.session;
   try {
-    const session = await ExamSession.findById(sessionId);
+    // Scoped to the caller's own session: a bare findById let any student
+    // overwrite any other student's session in any school.
+    const session = await ExamSession.findOne({ _id: sessionId, schoolId: school_id, studentId: student_id });
     if (!session) return res.status(404).json({ error: 'Not found' });
-    session.activeElapsedSeconds = elapsedSeconds;
-    session.tempAnswers = answers;
+
+    // Elapsed time is server-authoritative and monotonic. The client timer
+    // counts up, so a value below what we already hold is a tamper (or a
+    // forgotten reset) and must never hand back time. Clamp to the exam's own
+    // duration so a bogus huge value cannot zero out the countdown either.
+    const rawElapsed = Number(elapsedSeconds);
+    if (Number.isFinite(rawElapsed)) {
+      const exam = await Exam.findById(session.examId).select('durationMinutes').lean();
+      const capSeconds = (exam && exam.durationMinutes ? exam.durationMinutes : 24 * 60) * 60;
+      const next = Math.min(Math.max(0, Math.floor(rawElapsed)), capSeconds);
+      session.activeElapsedSeconds = Math.max(session.activeElapsedSeconds || 0, next);
+    }
+
+    // Only a plain answer map is accepted; anything else is ignored rather than
+    // stored, so a malformed payload cannot corrupt the grading input.
+    if (answers && typeof answers === 'object' && !Array.isArray(answers)) {
+      session.tempAnswers = answers;
+    }
     await session.save();
     // Realtime hint to examiners monitoring this exam (they re-fetch the board).
     try {
@@ -592,12 +787,12 @@ router.post('/sync', requireStudent, async (req, res) => {
 router.post('/submit', requireStudent, async (req, res) => {
   const { sessionId } = req.body;
   try {
-    const session = await ExamSession.findById(sessionId);
+    const session = await ExamSession.findOne({ _id: sessionId, schoolId: req.session.school_id });
     if (!session) return res.status(404).json({ error: 'Not found' });
     if (session.studentId !== req.session.student_id) {
       return res.status(403).json({ error: 'Forbidden' });
     }
-    const exam = await Exam.findById(session.examId);
+    const exam = await Exam.findOne({ _id: session.examId, schoolId: req.session.school_id });
     if (!exam) return res.status(404).json({ error: 'Exam not found' });
     const { gradeExam } = require('../services/examGrading');
     const result = await gradeExam(session, exam, false);
@@ -617,10 +812,10 @@ router.post('/submit', requireStudent, async (req, res) => {
 router.get('/exam-result/:sessionId', requireStudent, async (req, res) => {
   const sessionId = req.params.sessionId;
   try {
-    const session = await ExamSession.findById(sessionId);
+    const session = await ExamSession.findOne({ _id: sessionId, schoolId: req.session.school_id });
     if (!session) return res.status(404).json({ error: 'Not found' });
     if (session.studentId !== req.session.student_id) return res.status(403).json({ error: 'Forbidden' });
-    const exam = await Exam.findById(session.examId);
+    const exam = await Exam.findOne({ _id: session.examId, schoolId: req.session.school_id });
     if (!exam) return res.status(404).json({ error: 'Exam not found' });
 
     const releasedAt = exam.resultsReleasedAt ? new Date(exam.resultsReleasedAt).getTime() : null;
@@ -825,29 +1020,28 @@ router.get('/exam-history', requireStudent, async (req, res) => {
 
 // ---------- Student Profile ----------
 router.put('/profile', requireStudent, async (req, res) => {
-  const { first_name, last_name, student_id, emergencyContacts, medicalInfo, previousSchool } = req.body;
+  const { first_name, last_name, bio, emergencyContacts, medicalInfo, previousSchool } = req.body;
   try {
     const student = await Student.findOne({ schoolId: req.session.school_id, studentId: req.session.student_id });
     if (!student) return res.status(404).json({ error: 'Not found' });
 
-    const idRegex = /^[a-zA-Z0-9_.-]{2,30}$/;
-    if (student_id && !idRegex.test(student_id)) {
-      return res.status(400).json({ error: 'Student ID must be 2-30 chars (letters, numbers, _ - .)' });
-    }
-    if (student_id && student_id !== student.studentId) {
-      const conflict = await Student.findOne({ schoolId: req.session.school_id, studentId: student_id });
-      if (conflict) return res.status(400).json({ error: 'Student ID already exists.' });
-      const oldId = student.studentId;
-      student.studentId = student_id;
-      const { cascadeStudentId } = require('./admin');
-      await cascadeStudentId(req.session.school_id, oldId, student_id);
-    }
-    if (first_name) student.firstName = first_name;
-    if (last_name) student.lastName = last_name;
+    // The studentId is the account's login identifier, assigned by the school.
+    // A student may edit their profile, but never this: changing it would also
+    // orphan the live session token that still carries the old id.
+    const changed = [];
+    if (first_name && first_name !== student.firstName) { student.firstName = first_name; changed.push('first name'); }
+    if (last_name && last_name !== student.lastName) { student.lastName = last_name; changed.push('last name'); }
+    if (typeof bio === 'string' && bio !== student.bio) { student.bio = bio.slice(0, 300); changed.push('bio'); }
     if (emergencyContacts) student.emergencyContacts = emergencyContacts;
     if (medicalInfo) student.medicalInfo = { ...student.medicalInfo, ...medicalInfo };
     if (previousSchool) student.previousSchool = { ...student.previousSchool, ...previousSchool };
     await student.save();
+    if (changed.length) {
+      await reportStudentProfileChange(
+        req.session.school_id, student.studentId,
+        `${student.firstName} ${student.lastName} changed their ${changed.join(' and ')}.`
+      );
+    }
     res.json({ student });
   } catch (err) {
     console.error('[student.js]', req.method, req.originalUrl, err);
@@ -884,6 +1078,7 @@ router.get('/profile', requireStudent, async (req, res) => {
       age: student.age != null ? student.age : null,
       academic_year: student.academicYear || '',
       profile_image: student.profileImage || '',
+      bio: student.bio || '',
       isPrivate: student.isPrivate,
       suspended: student.isSuspended,
       behaviorScore: student.behaviorScore,
@@ -927,6 +1122,10 @@ router.put('/profile/photo', requireStudent, async (req, res) => {
     if (!student) return res.status(404).json({ error: 'Not found' });
     student.profileImage = image;
     await student.save();
+    await reportStudentProfileChange(
+      req.session.school_id, student.studentId,
+      `${student.firstName} ${student.lastName} changed their profile photo.`
+    );
     res.json({ ok: true, profile_image: image });
   } catch (err) {
     console.error('[student.js] profile photo error:', err);

@@ -1,90 +1,86 @@
-import { useEffect, useState } from 'react';
-import { Link, NavLink } from 'react-router-dom';
+import { Navigate, Outlet } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import ThemeToggle from '../ThemeToggle';
-import Icon from '../Icon';
-import LogoutButton from '../LogoutButton';
-import './SuperAdminLayout.css';
+import AppShell from '../shell/AppShell';
+import OwnerTopbar from './OwnerTopbar';
 
-const NAV = [
-  { to: '/superadmin/dashboard', label: 'Overview', icon: 'dashboard' },
-  { to: '/superadmin/payments', label: 'Payments & Plans', icon: 'wallet' },
-  { to: '/superadmin/activity', label: 'Activity', icon: 'history' }
+// Navigation grouped the way an owner works: who is on the platform, how the
+// platform itself is running, who is allowed in, and how it is configured.
+// There is deliberately no student, marks, attendance or exam entry here — the
+// owner administers the platform, not a school's academic records.
+const groups = [
+  {
+    label: 'Overview',
+    items: [
+      { to: '/superadmin/dashboard', label: 'Console', icon: 'dashboard' }
+    ]
+  },
+  {
+    label: 'School administration',
+    items: [
+      { to: '/superadmin/schools', label: 'School Registry', icon: 'building' },
+      { to: '/superadmin/directors', label: 'Director Assignment', icon: 'award' }
+    ]
+  },
+  {
+    label: 'Platform operations',
+    items: [
+      { to: '/superadmin/health', label: 'System Health', icon: 'activity' },
+      { to: '/superadmin/incidents', label: 'Incidents', icon: 'alertTriangle' },
+      { to: '/superadmin/integrations', label: 'Integrations', icon: 'layers' },
+      { to: '/superadmin/announcements', label: 'Announcements', icon: 'megaphone' }
+    ]
+  },
+  {
+    label: 'Security',
+    items: [
+      { to: '/superadmin/security', label: 'Security & Audit', icon: 'shield' },
+      { to: '/superadmin/accounts', label: 'Platform Accounts', icon: 'users' },
+      { to: '/superadmin/activity', label: 'Activity Log', icon: 'clipboardList' }
+    ]
+  },
+  {
+    label: 'Configuration',
+    items: [
+      { to: '/superadmin/settings', label: 'Platform Settings', icon: 'settings' },
+      { to: '/superadmin/config-history', label: 'Configuration History', icon: 'history' }
+    ]
+  },
+  {
+    label: 'Account',
+    items: [
+      { to: '/superadmin/profile', label: 'Me', icon: 'user', avatar: true },
+      { to: '/superadmin/change-password', label: 'Password', icon: 'lock' }
+    ]
+  },
+  {
+    label: 'Site',
+    items: [
+      { to: '/welcome', label: 'Public site', icon: 'bookOpen', external: true }
+    ]
+  }
 ];
 
-export default function SuperAdminLayout({ children }) {
-  const { session } = useAuth();
-  const [open, setOpen] = useState(false);
-  const close = () => setOpen(false);
+// Shortcuts inside the account menu, one click from anywhere in the console.
+const ACCOUNT_LINKS = [
+  { to: '/superadmin/settings', label: 'Platform settings', icon: 'settings' },
+  { to: '/superadmin/security', label: 'Security & audit', icon: 'shield' }
+];
 
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+// Wraps every /superadmin route now (dashboard, payments, activity, profile and
+// password used to render their own copy of this shell), so the platform owner
+// sees the same navigation wherever they stand.
+export default function SuperAdminLayout() {
+  const { session } = useAuth();
+  if (!session || session.portal !== 'superadmin') return <Navigate to="/" replace />;
 
   return (
-    <div className="sa-shell">
-      <aside className={`sa-sidebar ${open ? 'open' : ''}`}>
-        <div className="sa-brand">
-          <span className="sa-brand-mark"><Icon name="shield" size={18} /></span>
-          <div className="sa-brand-text">
-            <strong>EduOS</strong>
-            <small>Platform owner</small>
-          </div>
-        </div>
-
-        <nav className="sa-nav">
-          <span className="sa-nav-label">Manage</span>
-          {NAV.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              className={({ isActive }) => `sa-nav-link ${isActive ? 'active' : ''}`}
-              onClick={close}
-            >
-              <Icon name={item.icon} size={17} />
-              <span>{item.label}</span>
-            </NavLink>
-          ))}
-
-          <span className="sa-nav-label" style={{ marginTop: 18 }}>Account</span>
-          <NavLink
-            to="/superadmin/change-password"
-            className={({ isActive }) => `sa-nav-link ${isActive ? 'active' : ''}`}
-              onClick={close}
-          >
-            <Icon name="lock" size={17} />
-            <span>Password</span>
-          </NavLink>
-          <Link to="/welcome" className="sa-nav-link" onClick={close}>
-            <Icon name="bookOpen" size={17} />
-            <span>Public site</span>
-          </Link>
-        </nav>
-
-        <div className="sa-user">
-          <span className="sa-user-avatar"><Icon name="user" size={15} /></span>
-          <div className="sa-user-meta">
-            <strong>{session?.username || 'owner'}</strong>
-            <small>Super admin</small>
-          </div>
-<LogoutButton className="sa-icon-btn" iconOnly size={16} />
-        </div>
-      </aside>
-
-      {open && <div className="sa-scrim" onClick={close} />}
-
-      <div className="sa-main">
-        <header className="sa-topbar">
-          <button className="sa-icon-btn sa-burger" onClick={() => setOpen(true)} aria-label="Open menu">
-            <Icon name="menu" size={18} />
-          </button>
-          <div className="sa-topbar-spacer" />
-          <ThemeToggle />
-        </header>
-        <main className="sa-content">{children}</main>
-      </div>
-    </div>
+    <AppShell
+      workspace="Owner Console"
+      groups={groups}
+      badge={<OwnerTopbar />}
+      accountLinks={ACCOUNT_LINKS}
+    >
+      <Outlet />
+    </AppShell>
   );
 }

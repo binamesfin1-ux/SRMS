@@ -1,144 +1,190 @@
-import { useState } from 'react';
-import { NavLink, Outlet, Navigate } from 'react-router-dom';
+import { Navigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { staffLanding } from '../RootRedirect';
-import Icon from '../Icon';
-import ThemeToggle from '../ThemeToggle';
-import NotificationBell from '../NotificationBell';
-import LogoutButton from '../LogoutButton';
-import useMobileNavHidden from '../../hooks/useMobileNavHidden';
-import './admin.css';
+import AppShell from '../shell/AppShell';
 
-const directorLinks = [
-  { to: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
-  { to: 'my-ratings', label: 'My Ratings', icon: 'star' },
-  { to: 'students', label: 'Students', icon: 'users' },
-  { to: 'class-list', label: 'Class List', icon: 'clipboard' },
-  { to: 'teachers', label: 'Teachers', icon: 'grad' },
-  { to: 'behavior', label: 'Behavior', icon: 'shield' },
-  { to: 'attendance', label: 'Attendance', icon: 'checkCircle' },
-  { to: 'timetable', label: 'Timetable', icon: 'clock' },
-  { to: 'assignments', label: 'Assignments', icon: 'clipboardList' },
-  { to: 'events', label: 'Events', icon: 'calendar' },
-  { to: 'chat-monitor', label: 'Chat Monitor', icon: 'search' },
-  { to: 'exams', label: 'Exams', icon: 'fileText' },
-  { to: 'practice-quizzes', label: 'Practice Quizzes', icon: 'fileText' },
-  { to: 'subjects', label: 'Subjects', icon: 'book' },
-  { to: 'learning-resources', label: 'Learning Resources', icon: 'layers' },
-  { to: 'discussion-moderation', label: 'Discussion Moderation', icon: 'shield' },
-  { to: 'rating-criteria', label: 'Rating Config', icon: 'star' },
-  { to: 'analytics-report', label: 'Analytics Report', icon: 'trend' },
-  { to: 'family-portal', label: 'Family Portal', icon: 'chat' },
-  { to: 'polls', label: 'Polls', icon: 'star' },
-  { to: 'absence', label: 'Leave & Absence', icon: 'checkCircle' },
-{ to: 'settings', label: 'Settings', icon: 'settings' },
-  { to: 'activity', label: 'Activity Log', icon: 'history' },
-  { to: 'export', label: 'Export', icon: 'export' },
-  { to: 'ads', label: 'Ads', icon: 'megaphone' },
-  { to: 'premium', label: 'Premium', icon: 'crown' },
-  { to: 'billing', label: 'Billing & Payment', icon: 'creditCard' },
-  { to: 'fees', label: 'Student Fees', icon: 'creditCard' },
-  { to: 'bnexus', label: 'BnexusAI', icon: 'bot' }
+// Link groups are absolute so the shell can resolve the active item and the
+// section label the same way in every portal.
+const directorGroups = [
+  {
+    label: 'Overview',
+    items: [
+      { to: '/admin/dashboard', label: 'Dashboard', icon: 'dashboard' },
+      { to: '/admin/analytics-report', label: 'Analytics Report', icon: 'trend' },
+      { to: '/admin/activity', label: 'Activity Log', icon: 'history' },
+      { to: '/admin/export', label: 'Export', icon: 'export' }
+    ]
+  },
+  {
+    label: 'People',
+    items: [
+      { to: '/admin/students', label: 'Students', icon: 'users' },
+      { to: '/admin/transfers', label: 'Transfers', icon: 'refresh' },
+      { to: '/admin/teachers', label: 'School Workers', icon: 'grad' },
+      { to: '/admin/staff-categories', label: 'Staff Categories', icon: 'briefcase' },
+      { to: '/admin/absence', label: 'Leave & Absence', icon: 'checkCircle' }
+    ]
+  },
+  {
+    label: 'Academics',
+    items: [
+      { to: '/admin/subjects', label: 'Subjects', icon: 'book' },
+      { to: '/admin/timetable', label: 'Timetable', icon: 'clock' },
+      { to: '/admin/attendance', label: 'Attendance', icon: 'checkCircle' },
+      { to: '/admin/exams', label: 'Exams', icon: 'fileText' },
+      { to: '/admin/report-cards', label: 'Report Cards', icon: 'fileText' },
+      { to: '/admin/learning-resources', label: 'Learning Resources', icon: 'layers' },
+      { to: '/admin/ai-tools', label: 'AI Tools', icon: 'bot' }
+    ]
+  },
+  {
+    label: 'Campus',
+    items: [
+      { to: '/admin/events', label: 'Events', icon: 'calendar' },
+      { to: '/admin/chat-monitor', label: 'Chat Monitor', icon: 'search' },
+      { to: '/admin/discussion-moderation', label: 'Discussion Moderation', icon: 'comment' },
+      { to: '/admin/family-portal', label: 'Family Portal', icon: 'chat' },
+      { to: '/admin/polls', label: 'Polls', icon: 'poll' },
+    ]
+  },
+  {
+    label: 'Finance',
+    items: [
+      { to: '/admin/ads', label: 'Ads', icon: 'megaphone' }
+    ]
+  },
+  {
+    label: 'Account',
+    items: [
+      { to: '/admin/settings', label: 'Settings', icon: 'settings' },
+      { to: '/admin/profile', label: 'Me', icon: 'user', avatar: true }
+    ]
+  }
 ];
 
 // The director also has oversight links into the two standalone staff
 // workspaces. Those accounts get their own sidebars; this is only the director's
 // way in to check on them.
-const directorWorkspaceLinks = [
-  { to: '/academics/dashboard', label: 'Academics Workspace', icon: 'book', external: true },
-  { to: '/registrar/dashboard', label: 'Registrar Workspace', icon: 'clipboardList', external: true }
+//
+// Cafeteria is deliberately NOT listed. Meal service is the cafeteria manager's
+// own duty (server/src/auth/permissions.js keeps meals.* off the director role),
+// so there is no read-only director path into /cafeteria. If that policy ever
+// changes, add MEALS_VIEW to DIRECTOR_PERMISSIONS and a read-only branch in
+// CafeteriaLayout together -- not the link alone.
+const directorWorkspaces = {
+  label: 'Workspaces',
+  items: [
+    { to: '/academics/dashboard', label: 'Academics Workspace', icon: 'book', external: true },
+    { to: '/registrar/dashboard', label: 'Registrar Workspace', icon: 'clipboardList', external: true }
+  ]
+};
+
+const homeroomGroups = [
+  {
+    label: 'Overview',
+    items: [
+      { to: '/admin/dashboard', label: 'Dashboard', icon: 'dashboard' }
+    ]
+  },
+  {
+    label: 'My class',
+    items: [
+      { to: '/admin/class-list', label: 'Class List', icon: 'clipboard' },
+      { to: '/admin/marks-entry', label: 'Marks Entry', icon: 'clipboardList' },
+      { to: '/admin/report-cards', label: 'Report Cards', icon: 'fileText' },
+      { to: '/admin/attendance', label: 'Attendance', icon: 'checkCircle' },
+      { to: '/admin/absence', label: 'Leave & Absence', icon: 'checkCircle' }
+    ]
+  },
+  {
+    label: 'Teaching',
+    items: [
+      { to: '/admin/my-schedule', label: 'My Schedule', icon: 'clock' },
+      { to: '/admin/exams', label: 'My Exams', icon: 'fileText' },
+      { to: '/admin/practice-quizzes', label: 'Practice Quizzes', icon: 'fileText' },
+      { to: '/admin/learning-resources', label: 'Learning Resources', icon: 'layers' },
+      { to: '/admin/ai-tools', label: 'AI Tools', icon: 'bot' }
+    ]
+  },
+  {
+    label: 'Communication',
+    items: [
+      { to: '/admin/chat', label: 'Messages', icon: 'chat' },
+      { to: '/admin/family-portal', label: 'Family Portal', icon: 'chat' },
+    ]
+  },
+  {
+    label: 'Account',
+    items: [{ to: '/admin/profile', label: 'Me', icon: 'user', avatar: true }]
+  }
 ];
 
-const homeroomLinks = [
-  { to: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
-  { to: 'my-ratings', label: 'My Ratings', icon: 'star' },
-  { to: 'chat', label: 'Messages', icon: 'chat' },
-  { to: 'class-list', label: 'Class List', icon: 'clipboard' },
-  { to: 'marks-entry', label: 'Marks Entry', icon: 'clipboard' },
-  { to: 'attendance', label: 'Attendance', icon: 'checkCircle' },
-  { to: 'family-portal', label: 'Family Portal', icon: 'chat' },
-  { to: 'absence', label: 'Leave & Absence', icon: 'checkCircle' },
-  { to: 'learning-resources', label: 'Learning Resources', icon: 'layers' },
-  { to: 'exams', label: 'My Exams', icon: 'fileText' },
-  { to: 'practice-quizzes', label: 'Practice Quizzes', icon: 'fileText' },
-  { to: 'bnexus', label: 'BnexusAI', icon: 'bot' }
-];
-
-const subjectLinks = [
-  { to: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
-  { to: 'my-ratings', label: 'My Ratings', icon: 'star' },
-  { to: 'chat', label: 'Messages', icon: 'chat' },
-  { to: 'marks-entry', label: 'Marks Entry', icon: 'clipboard' },
-  { to: 'exams', label: 'My Exams', icon: 'fileText' },
-  { to: 'practice-quizzes', label: 'Practice Quizzes', icon: 'fileText' },
-  { to: 'exam-questions', label: 'My Questions', icon: 'bookOpen' },
-  { to: 'learning-resources', label: 'Learning Resources', icon: 'layers' },
-  { to: 'family-portal', label: 'Family Portal', icon: 'chat' },
-  { to: 'bnexus', label: 'BnexusAI', icon: 'bot' }
+// Subject teachers reach question authoring from My Exams → Questions, so the
+// old bare "exam-questions" entry (which had no :examId and rendered a blank
+// page) is gone.
+const subjectGroups = [
+  {
+    label: 'Overview',
+    items: [
+      { to: '/admin/dashboard', label: 'Dashboard', icon: 'dashboard' }
+    ]
+  },
+  {
+    label: 'Teaching',
+    items: [
+      { to: '/admin/my-schedule', label: 'My Schedule', icon: 'clock' },
+      { to: '/admin/marks-entry', label: 'Marks Entry', icon: 'clipboardList' },
+      { to: '/admin/exams', label: 'My Exams', icon: 'fileText' },
+      { to: '/admin/practice-quizzes', label: 'Practice Quizzes', icon: 'fileText' },
+      { to: '/admin/learning-resources', label: 'Learning Resources', icon: 'layers' },
+      { to: '/admin/ai-tools', label: 'AI Tools', icon: 'bot' }
+    ]
+  },
+  {
+    label: 'Communication',
+    items: [
+      { to: '/admin/chat', label: 'Messages', icon: 'chat' },
+      { to: '/admin/family-portal', label: 'Family Portal', icon: 'chat' },
+    ]
+  },
+  {
+    label: 'Account',
+    items: [{ to: '/admin/profile', label: 'Me', icon: 'user', avatar: true }]
+  }
 ];
 
 export default function AdminLayout() {
-const { session } = useAuth();
-  const [collapsed, setCollapsed] = useState(false);
-  const scrollHidden = useMobileNavHidden();
+  const { session } = useAuth();
   if (!session || session.portal !== 'admin') return <Navigate to="/" replace />;
+
   const role = session.role;
   // Academics, the registrar and the cafeteria manager have their own workspaces,
   // so they never land in the director's sidebar at all.
   if (role === 'academics' || role === 'registrar' || role === 'cafeteria_manager') {
     return <Navigate to={staffLanding(session)} replace />;
   }
-  const links = role === 'homeroom_teacher' ? homeroomLinks : role === 'subject_teacher' ? subjectLinks : directorLinks;
-  const isDirector = role === 'admin' || role === 'director';
-  // The director chooses which workspaces show in this sidebar. Hidden means
-  // "still reachable by URL, just not linked", so it is reversible on the
-  // workspace's own banner.
-  const vis = session.workspace_visibility || {};
-  const workspaceLinks = isDirector
-    ? directorWorkspaceLinks.filter((l) =>
-        l.to.startsWith('/academics') ? vis.academics !== false : vis.registrar !== false)
-    : [];
 
-return (
-    <div className="admin-shell">
-      <aside
-        className={`admin-sidebar${collapsed ? ' collapsed' : ''}${scrollHidden ? ' scroll-hidden' : ''}`}
-      >
-        <button className="admin-collapse-toggle" onClick={() => setCollapsed(c => !c)} title={collapsed ? 'Expand' : 'Collapse'}>
-          <Icon name={collapsed ? 'menu' : 'x'} size={18} />
-        </button>
-        <div className="admin-brand">
-          <Icon name="zap" size={22} style={{ color: 'var(--primary)' }} />
-          {!collapsed && <span>EduOS</span>}
-        </div>
-        <nav className="admin-nav">
-          {links.map((l) => (
-            <NavLink key={l.to} to={l.to}
-              className={({ isActive }) => 'admin-nav-link' + (isActive ? ' active' : '')}
-              title={l.label}>
-              <Icon name={l.icon} size={19} />
-              {!collapsed && <span>{l.label}</span>}
-            </NavLink>
-          ))}
-          {workspaceLinks.map((l) => (
-            <NavLink key={l.to} to={l.to}
-              className={({ isActive }) => 'admin-nav-link' + (isActive ? ' active' : '')}
-              title={l.label}>
-              <Icon name={l.icon} size={19} />
-              {!collapsed && <span>{l.label}</span>}
-            </NavLink>
-          ))}
-        </nav>
-<div className="admin-bell-row">
-          <ThemeToggle className="admin-theme-toggle" />
-          <NotificationBell isAdmin to="/admin/notifications" className="btn btn-ghost btn-sm admin-bell" />
-          <LogoutButton className="btn btn-ghost btn-sm admin-signout-mobile" iconOnly />
-        </div>
-        <LogoutButton className="btn btn-danger btn-sm admin-signout" />
-      </aside>
-      <main className={`admin-main${collapsed ? ' collapsed' : ''}`}>
-        <Outlet />
-      </main>
-    </div>
+  const isDirector = role === 'admin' || role === 'director';
+  // The director always gets both workspace links: which of their pages are open
+  // to the director is decided inside each workspace by the academics and
+  // registrar roles (see utils/oversight.js), not hidden from here.
+  const groups = isDirector
+    ? [...directorGroups, directorWorkspaces]
+    : role === 'homeroom_teacher' ? homeroomGroups : subjectGroups;
+
+  const workspace = isDirector ? "Director's office" : role === 'homeroom_teacher' ? 'Homeroom' : 'Teaching';
+
+  return (
+    <AppShell
+      workspace={workspace}
+      groups={groups}
+      logo={session.school_logo}
+      notification={{
+        endpoint: '/notifications/admin',
+        markEndpoint: '/notifications/admin/mark_read',
+        to: '/admin/notifications',
+        linkBase: '/admin'
+      }}
+    />
   );
 }

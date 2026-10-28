@@ -28,7 +28,6 @@ export function examAction(item, now = Date.now()) {
   const exam = item?.exam || {};
   const session = item?.session;
   const released = !!item?.resultsReleased;
-  const status = exam.status;
 
   if (session?.status === 'submitted' && !released) {
     return { kind: 'awaiting', label: 'Awaiting Result Release', disabled: true };
@@ -54,7 +53,7 @@ export function examAction(item, now = Date.now()) {
 // never silent about whether an exam is live right now.
 export function examAvailability(item, now = Date.now()) {
   const exam = item?.exam || {};
-  const { session, resultsReleased } = item;
+  const { session } = item;
   if (session?.status === 'submitted') {
     return item.resultsReleased ? 'Result ready' : 'Awaiting result release';
   }

@@ -15,8 +15,11 @@
 // score; when both semesters exist the evaluated value is their mean.
 
 const {
-  Student, Subject, Mark, PassRule, Attendance, Admin, TeacherAssignment
+  Student, Subject, Mark, PassRule, Attendance, Admin, TeacherAssignment, PracticeQuiz
 } = require('../models');
+// One source of truth for the platform pass-mark default so analytics, the
+// student dashboard and report cards can never disagree (75 for grades 11-12).
+const { defaultPassMark } = require('./reportCard');
 
 const CURRENT_YEAR = () => String(new Date().getFullYear());
 
@@ -49,12 +52,12 @@ function normalizeSex(value) {
   return 'M';
 }
 
-// Grade pass marks, falling back to the platform default (80 from grade 9 up).
+// Grade pass marks, falling back to the shared platform default.
 async function passMarkMap(schoolId) {
   const rules = await PassRule.find({ schoolId });
   const map = {};
   rules.forEach(r => { map[r.grade] = r.passMark; });
-  return (grade) => (map[grade] != null ? map[grade] : (grade >= 9 ? 80 : 50));
+  return (grade) => (map[grade] != null ? map[grade] : defaultPassMark(grade));
 }
 
 // Collapse the two semester marks of one subject into a single evaluated value.
@@ -592,8 +595,89 @@ async function buildSchoolAnalytics(schoolId, opts = {}) {
   };
 }
 
+// A compact, plain-text profile of one student for the AI. Built server-side so
+// BnexusAI can answer "what are my marks / what should I study" from real data
+// instead of guessing. Kept small so it fits in the model's context cheaply.
+async function studentProfileText(schoolId, studentId) {
+  const student = await Student.findOne({ schoolId, studentId })
+    .select('firstName lastName grade section')
+    .lean();
+  if (!student) return null;
+
+  const name = `${student.firstName} ${student.lastName}`;
+
+  const [marks, totalDays, absentDays, passRules, quizzes] = await Promise.all([
+    Mark.find({ schoolId, studentId }).populate('subjectId', 'name isEes').lean(),
+    Attendance.countDocuments({
+      schoolId, studentId,
+      date: { $gte: new Date(Date.now() - ATTENDANCE_WINDOW_DAYS * 86400000).toISOString().slice(0, 10) }
+    }),
+    Attendance.countDocuments({
+      schoolId, studentId,
+      date: { $gte: new Date(Date.now() - ATTENDANCE_WINDOW_DAYS * 86400000).toISOString().slice(0, 10) },
+      status: 'absent'
+    }),
+    PassRule.find({ schoolId }).lean(),
+    PracticeQuiz.find({ schoolId, studentId, status: 'completed', percentage: { $ne: null } })
+      .sort({ createdAt: -1 })
+      .select('subject topic percentage')
+      .limit(3)
+      .lean()
+  ]);
+
+  const header = `Student: ${name} (ID ${studentId}), Grade ${student.grade}-${student.section}\n`;
+
+  // Collapse the two semester marks of each subject using the same rule the
+  // analytics engine uses (mean when both exist).
+  const bySubject = {};
+  marks.forEach(m => {
+    // subjectId is populated here, so String(m.subjectId) would be
+    // "[object Object]" and collapse every subject into one bucket. Use the
+    // populated document's _id.
+    const sid = String((m.subjectId && m.subjectId._id) || m.subjectId);
+    const key = (m.subjectId && m.subjectId.name) || 'Unknown';
+    const b = bySubject[sid] = bySubject[sid] || { name: key, sem1: null, sem2: null };
+    if (m.semester === 1 && m.score != null) b.sem1 = m.score;
+    if (m.semester === 2 && m.score != null) b.sem2 = m.score;
+  });
+  const rows = Object.values(bySubject).map(b => ({
+    name: b.name,
+    evaluated: b.sem1 != null && b.sem2 != null ? (b.sem1 + b.sem2) / 2 : (b.sem1 != null ? b.sem1 : b.sem2)
+  })).filter(r => r.evaluated != null);
+
+  let lines = header;
+  if (rows.length) {
+    lines += 'Subject averages: ' + rows.map(r => `${r.name} ${Math.round(r.evaluated * 10) / 10}%`).join(', ') + '\n';
+    const avg = mean(rows.map(r => r.evaluated));
+    const overall = round2(avg);
+    lines += `Overall average: ${overall}%\n`;
+
+    const best = rows.reduce((a, b) => (b.evaluated > a.evaluated ? b : a));
+    const worst = rows.reduce((a, b) => (b.evaluated < a.evaluated ? b : a));
+    lines += `Best subject: ${best.name}; weakest subject: ${worst.name}\n`;
+
+    const passMark = passRules.find(r => r.grade === student.grade)?.passMark
+      ?? defaultPassMark(student.grade);
+    lines += `Pass mark (school rule): ${passMark}\n`;
+    lines += `Standing: ${avg >= passMark ? 'Passing' : 'Below pass mark'}\n`;
+  } else {
+    lines += 'No official marks recorded yet.\n';
+  }
+
+  if (totalDays > 0) {
+    lines += `Attendance (last ${ATTENDANCE_WINDOW_DAYS} days): ${Math.round(((totalDays - absentDays) / totalDays) * 100)}%\n`;
+  }
+
+  if (quizzes.length) {
+    lines += 'Recent practice quizzes: ' + quizzes.map(q => `${q.subject} (${q.topic}) ${q.percentage}%`).join(', ') + '\n';
+  }
+
+  return lines;
+}
+
 module.exports = {
   buildSchoolAnalytics,
+  studentProfileText,
   correlation,
   attendanceRateFor,
   bandFor,

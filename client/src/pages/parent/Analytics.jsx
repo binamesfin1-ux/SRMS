@@ -11,7 +11,7 @@ export default function ParentAnalytics() {
 
   useEffect(() => {
     api.get('/family/children').then(res => {
-      const list = (res.data.children || []).map(c => c.student);
+      const list = (res.data.children || []).map(c => c.student).filter(Boolean);
       setChildren(list);
       if (!studentId && list.length) {
         const first = list[0].studentId;
@@ -48,7 +48,7 @@ export default function ParentAnalytics() {
           <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
             <div>
               <div className="panel-title">{data.student.fullName}</div>
-              <div className="text-muted" style={{ fontSize: 13 }}>Grade {data.student.grade} · {data.subject.comparedYear || data.year}</div>
+              <div className="text-muted" style={{ fontSize: 13 }}>Grade {data.student.grade} · {data.subject?.comparedYear || data.year}</div>
             </div>
             <div style={{ textAlign: 'right' }}>
               <div style={{ fontSize: 24, fontWeight: 800, color: 'var(--primary)' }}>{data.evaluationAvg != null ? data.evaluationAvg.toFixed(2) + '%' : '—'}</div>
@@ -64,7 +64,7 @@ export default function ParentAnalytics() {
             <tr><th>Subject</th><th>Sem 1</th><th>Sem 2</th><th>Evaluated</th><th>Pass Mark</th><th>Class Avg</th><th>Percentile</th><th>Status</th></tr>
           </thead>
           <tbody>
-            {data.subjects.map((s, i) => (
+            {(data.subjects || []).map((s, i) => (
               <tr key={i}>
                 <td>{s.name}{s.isEes ? ' ⭐' : ''}</td>
                 <td>{s.sem1 != null ? s.sem1 : '—'}</td>

@@ -296,6 +296,57 @@ test('a duplicate row in the import file is skipped, not overwritten', async () 
   assert.equal(matches.length, 1, 'only the original Amara exists');
 });
 
+test('the exported roster re-imports and updates the records it names', async () => {
+  // The export is text/csv, not JSON, so go through fetch directly. Response
+  // text already strips a UTF-8 BOM; accept both shapes.
+  const exportRes = await fetch(baseUrl + '/api/admin/export/students', {
+    headers: { Cookie: director.cookie }
+  });
+  assert.equal(exportRes.status, 200, 'the director can export the roster');
+  const exported = await exportRes.text();
+  const text = exported.charCodeAt(0) === 0xfeff ? exported.slice(1) : exported;
+  const lines = text.split('\r\n').filter((l) => l.trim() !== '');
+  assert.equal(lines[0], 'Student ID,First,Last,Grade,Section,Stream,Acad Year,Registered At');
+  const amaraLine = lines.find((l) => l.startsWith('STU1001,'));
+  assert.ok(amaraLine, 'the seeded student appears in the export');
+
+  // Move Amara to another section and feed her own exported row straight back.
+  const cells = amaraLine.split(',');
+  cells[4] = 'Z';
+  const csv = String.fromCharCode(0xfeff) + [lines[0], cells.join(',')].join('\r\n') + '\r\n';
+  const res = await multipart('/api/admin/students/import', {
+    cookie: registrar.cookie,
+    file: { name: 'students.csv', blob: new Blob([csv], { type: 'text/csv' }) }
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.equal(res.data.updated, 1, `the row updated in place: ${JSON.stringify(res.data)}`);
+  assert.equal(res.data.imported, 0, 'no duplicate was created');
+  assert.equal(res.data.failed, 0, JSON.stringify(res.data));
+
+  const students = await roster();
+  const matches = students.filter((s) => (s.student_id || s.studentId) === 'STU1001');
+  assert.equal(matches.length, 1, 'still exactly one Amara');
+  assert.equal(matches[0].section, 'Z', 'the section from the file replaced the old one');
+  assert.equal(matches[0].firstName, cells[1], 'the name was rewritten from the file');
+
+  // An unknown Student ID in the same format still creates a fresh record —
+  // the file's identifier is kept only because nothing else holds it yet.
+  const ghost = String.fromCharCode(0xfeff) + [
+    lines[0],
+    'STU-NEW-9999,Ghost,Rower,9,A,,2025-26,'
+  ].join('\r\n') + '\r\n';
+  const ghostRes = await multipart('/api/admin/students/import', {
+    cookie: registrar.cookie,
+    file: { name: 'ghost.csv', blob: new Blob([ghost], { type: 'text/csv' }) }
+  });
+  assert.equal(ghostRes.status, 200, JSON.stringify(ghostRes.data));
+  assert.equal(ghostRes.data.imported, 1, JSON.stringify(ghostRes.data));
+  const after = await roster();
+  const ghostRow = byFirstName(after, 'Ghost');
+  assert.ok(ghostRow, 'the unknown-ID row became a student');
+  assert.equal(ghostRow.studentId || ghostRow.student_id, 'STU-NEW-9999', 'an unused identifier from the file is kept');
+});
+
 test('the timeline collates status and academic history from the same record', async () => {
   const students = await roster();
   const s = byFirstName(students, 'Even');

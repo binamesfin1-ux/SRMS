@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react';
-import { WS_URL } from '../api';
+import api, { WS_URL } from '../api';
 
 const CallContext = createContext(null);
 export const useCall = () => useContext(CallContext);
@@ -10,11 +10,18 @@ const ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }];
 // WebSocket; media is peer-to-peer (WebRTC).
 export default function CallSystem({ children }) {
   const wsRef = useRef(null);
+  // Other student screens (for example the Leave & Absence Center) can listen to
+  // the one realtime socket this shell already owns. Opening a second socket
+  // would replace this user's registration on the server and break calling.
+  const listenersRef = useRef(new Set());
   const pcRef = useRef(null);
   const localStreamRef = useRef(null);
   const myIdRef = useRef(null);
   const myTypeRef = useRef('student');
   const callIdRef = useRef(null);
+  const callStateRef = useRef('idle');
+  const callerRef = useRef(null);
+  const callTargetRef = useRef(null);
   const [callState, setCallState] = useState('idle'); // idle | outgoing | incoming | active
   const [caller, setCaller] = useState(null);
   const [callTarget, setCallTarget] = useState(null);
@@ -31,9 +38,11 @@ export default function CallSystem({ children }) {
   }, []);
 
   const fetchMembers = useCallback(() => {
-    return fetch(`${location.origin.replace('5173', '8080')}/api/discussion/members`, {
-      headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-    }).then(r => r.json()).then(d => setCallMembers(d.members || [])).catch(() => {});
+    // Use the shared API client: it already targets the configured backend, so
+    // the dev server's 5173 -> 8080 assumption is not baked into the bundle.
+    return api.get('/discussion/members', {
+      headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` }
+    }).then(r => setCallMembers(r.data.members || [])).catch(() => {});
   }, []);
 
   const cleanup = useCallback(() => {
@@ -44,15 +53,18 @@ export default function CallSystem({ children }) {
     setCallState('idle');
     setCaller(null);
     setCallTarget(null);
+    callStateRef.current = 'idle';
+    callerRef.current = null;
+    callTargetRef.current = null;
     callIdRef.current = null;
   }, []);
 
   const endCall = useCallback((sendEnd = true) => {
     if (sendEnd && callIdRef.current) {
-      send({ type: 'call_end', callId: callIdRef.current, to: callTarget, from: myIdRef.current });
+      send({ type: 'call_end', callId: callIdRef.current, to: callTargetRef.current, from: myIdRef.current });
     }
     cleanup();
-  }, [send, callTarget, cleanup]);
+  }, [send, cleanup]);
 
   const toggleVideo = () => {
     const state = !videoEnabled;
@@ -74,7 +86,7 @@ export default function CallSystem({ children }) {
     if (localStreamRef.current) localStreamRef.current.getTracks().forEach(t => pc.addTrack(t, localStreamRef.current));
     pc.onicecandidate = (ev) => {
       if (ev.candidate && callIdRef.current) {
-        send({ type: 'call_ice', callId: callIdRef.current, candidate: ev.candidate, to: callTarget, from: myIdRef.current });
+        send({ type: 'call_ice', callId: callIdRef.current, candidate: ev.candidate, to: callTargetRef.current, from: myIdRef.current });
       }
     };
     pc.ontrack = (ev) => {
@@ -87,14 +99,22 @@ export default function CallSystem({ children }) {
     };
     pcRef.current = pc;
     return pc;
-  }, [send, callTarget, endCall]);
+  }, [send, endCall]);
 
   const startOutgoing = useCallback(async (member) => {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    } catch {
+      window.alert('Could not access your camera or microphone. Check your browser permissions and try again.');
+      return;
+    }
     localStreamRef.current = stream;
     setLocalStream(stream);
     setCallTarget(member);
+    callTargetRef.current = member;
     setCallState('outgoing');
+    callStateRef.current = 'outgoing';
     const callId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     callIdRef.current = callId;
 
@@ -107,35 +127,29 @@ export default function CallSystem({ children }) {
     });
   }, [createPeer, send]);
 
-  const connectWS = useCallback(() => {
-    const token = localStorage.getItem('token');
-    if (!token) return;
-    const ws = new WebSocket(`${WS_URL}?token=${token}&portal=student`);
-    wsRef.current = ws;
-    ws.onopen = () => { fetchMembers(); };
-    ws.onmessage = (event) => {
-      let data;
-      try { data = JSON.parse(event.data); } catch  { return; }
-      handleCallMessage(data);
-    };
-    ws.onclose = () => { if (callState === 'active') endCall(false); };
-  });
+  const signalingTargetMatches = useCallback((from) => {
+    const target = callTargetRef.current;
+    return !target || from === target.userId;
+  }, []);
 
-  const handleCallMessage = (data) => {
+  const handleCallMessage = useCallback((data) => {
     switch (data.type) {
       case 'call_offer': {
         const member = { userType: data.callerType, userId: data.caller, name: data.callerName || data.caller };
         callIdRef.current = data.callId;
+        callerRef.current = member;
+        callTargetRef.current = member;
         setCaller(member);
         setCallTarget(member);
-        myIdRef.current = data.caller; // placeholder; set correctly at connect
         setCallState('incoming');
+        callStateRef.current = 'incoming';
         break;
       }
       case 'call_answer':
         if (data.from && pcRef.current && signalingTargetMatches(data.from)) {
           pcRef.current.setRemoteDescription(new RTCSessionDescription(data.answer)).catch(() => {});
           setCallState('active');
+          callStateRef.current = 'active';
         }
         break;
       case 'call_ice':
@@ -148,26 +162,47 @@ export default function CallSystem({ children }) {
         break;
       case 'call_decline':
         if (callIdRef.current && data.callId === callIdRef.current) {
-          window.alert(`${caller?.name || 'The other person'} declined the call.`);
+          window.alert(`${callerRef.current?.name || 'The other person'} declined the call.`);
           cleanup();
         }
         break;
       default:
         break;
     }
-  };
+  }, [signalingTargetMatches, endCall, cleanup]);
 
-  const signalingTargetMatches = (from) => {
-    const target = callTarget;
-    return !target || from === target.userId;
-  };
+  const connectWS = useCallback(() => {
+    const token = localStorage.getItem('token');
+    if (!token) return;
+    const ws = new WebSocket(`${WS_URL}?token=${token}&portal=student`);
+    wsRef.current = ws;
+    ws.onopen = () => { fetchMembers(); };
+    ws.onmessage = (event) => {
+      let data;
+      try { data = JSON.parse(event.data); } catch  { return; }
+      handleCallMessage(data);
+      listenersRef.current.forEach((listener) => {
+        try { listener(data); } catch  { /* one page's listener must not break the socket */ }
+      });
+    };
+    // Read the ref, not the render-time state: this handler lives for the whole
+    // socket lifetime and must see the *current* call state when it closes.
+    ws.onclose = () => { if (callStateRef.current === 'active') endCall(false); };
+  }, [fetchMembers, handleCallMessage, endCall]);
 
-  const acceptCall = async () => {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+  const acceptCall = useCallback(async () => {
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    } catch {
+      window.alert('Could not access your camera or microphone. Check your browser permissions and try again.');
+      return;
+    }
     localStreamRef.current = stream;
     setLocalStream(stream);
-    const callerInfo = caller;
+    const callerInfo = callerRef.current;
     setCallTarget(callerInfo);
+    callTargetRef.current = callerInfo;
     const pc = createPeer(false);
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
@@ -176,11 +211,12 @@ export default function CallSystem({ children }) {
       to: { userType: callerInfo.userType, userId: callerInfo.userId }, answer, from: myIdRef.current
     });
     setCallState('active');
-  };
+    callStateRef.current = 'active';
+  }, [createPeer, send]);
 
   const declineCall = () => {
-    if (callIdRef.current && caller) {
-      send({ type: 'call_decline', callId: callIdRef.current, to: { userType: caller.userType, userId: caller.userId }, from: myIdRef.current });
+    if (callIdRef.current && callerRef.current) {
+      send({ type: 'call_decline', callId: callIdRef.current, to: { userType: callerRef.current.userType, userId: callerRef.current.userId }, from: myIdRef.current });
     }
     cleanup();
   };
@@ -189,10 +225,16 @@ export default function CallSystem({ children }) {
   useEffect(() => {
     // Identity comes from the session; we store it in localStorage token via /auth/me on app mount.
     const raw = sessionStorage.getItem('ws_identity');
-    if (raw) {
+    if (!raw) return;
+    try {
       const id = JSON.parse(raw);
-      myIdRef.current = id.userId;
-      myTypeRef.current = id.userType;
+      if (id && id.userId) {
+        myIdRef.current = id.userId;
+        myTypeRef.current = id.userType || myTypeRef.current;
+      }
+    } catch {
+      // Corrupt or legacy value: drop it rather than crash the whole app.
+      sessionStorage.removeItem('ws_identity');
     }
   }, []);
 
@@ -202,15 +244,26 @@ export default function CallSystem({ children }) {
     sessionStorage.setItem('ws_identity', JSON.stringify({ userId, userType }));
   };
 
+  const subscribe = useCallback((listener) => {
+    if (typeof listener !== 'function') return () => {};
+    listenersRef.current.add(listener);
+    return () => listenersRef.current.delete(listener);
+  }, []);
+
   useEffect(() => {
     connectWS();
-    return () => { if (wsRef.current) wsRef.current.close(); };
-  }, []);
+    return () => {
+      if (wsRef.current) wsRef.current.close();
+      // Release the camera/microphone and peer connection if the app unmounts
+      // mid-call, so the browser's recording indicator does not stay lit.
+      cleanup();
+    };
+  }, [connectWS, cleanup]);
 
   const value = {
     callState, caller, callTarget, localStream, remoteStream,
     videoEnabled, micEnabled, callMembers,
-    startOutgoing, acceptCall, declineCall, endCall, toggleVideo, toggleMic, setIdentity
+    startOutgoing, acceptCall, declineCall, endCall, toggleVideo, toggleMic, setIdentity, subscribe
   };
 
   return (

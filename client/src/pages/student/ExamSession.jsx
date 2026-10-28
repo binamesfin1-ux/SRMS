@@ -32,6 +32,12 @@ export default function ExamSession() {
   const [entryPassword, setEntryPassword] = useState('');
   const [passwordError, setPasswordError] = useState('');
   const [starting, setStarting] = useState(false);
+  // Proctoring gates. `monitoringAck` is the student's in-page acknowledgement of
+  // the monitoring notice before the paper is shown. `extensionState` tracks the
+  // optional browser extension: 'checking' until the handshake has had a moment,
+  // then 'present' or 'missing'. It only gates an exam whose creator demanded it.
+  const [monitoringAck, setMonitoringAck] = useState(false);
+  const [extensionState, setExtensionState] = useState('checking');
 
   const wsRef = useRef(null);
   const timerRef = useRef(null);
@@ -41,27 +47,79 @@ export default function ExamSession() {
   const sessionDataRef = useRef(null);
   const idleTimerRef = useRef(null);
   const idleCheckRef = useRef(null);
-
-  const SESSION_MAX = 10;
+  // Mirrors of state that callbacks/effects read but must not close over, so a
+  // violation, the countdown or a socket message never submits a stale answer
+  // set (the classic "auto-submit sends {}" bug).
+  const answersRef = useRef({});
+  const submittedRef = useRef(false);
+  const violationCountRef = useRef(0);
+  const violationTimeoutRef = useRef(null);
+  const extensionPingedRef = useRef(false);
+  const missingReportedRef = useRef(false);
 
   const sendWS = useCallback((type, payload) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type, ...payload }));
+      return true;
     }
+    return false;
   }, []);
 
-  const recordViolation = useCallback((reason) => {
-    setViolationCount((prev) => {
-      const next = prev + 1;
-      sendWS('exam_event', { sessionId: sessionDataRef.current?.session?._id, event: reason });
-      if (next >= SESSION_MAX) {
-        handleSubmit(true);
-      }
-      return next;
-    });
-    setShowViolation(true);
-    setTimeout(() => setShowViolation(false), 3000);
+  // Report one proctoring observation. Prefers the realtime socket (instant on
+  // the invigilator's live board); falls back to the REST ingest endpoint -- the
+  // same one the browser extension uses -- so a signal is never lost just
+  // because the socket happened to be reconnecting. REPORT-ONLY: nothing here
+  // submits, grades or fails the paper.
+  const reportEvent = useCallback((type, extra) => {
+    const sid = sessionDataRef.current?.session?._id;
+    if (!sid) return;
+    const sent = sendWS('exam_event', { sessionId: sid, event: type, ...extra });
+    if (!sent) {
+      api.post('/exams/proctor/events', { sessionId: sid, events: [{ type, ...extra }] }).catch(() => {});
+    }
   }, [sendWS]);
+
+  // The single submit path, declared before anything that can trigger it and
+  // reading the live answers from a ref rather than a captured snapshot.
+  const handleSubmit = useCallback(async (auto = false) => {
+    if (submittedRef.current) return;
+    const current = sessionDataRef.current;
+    if (!auto) {
+      const total = current?.questions?.length || 0;
+      const answered = Object.keys(answersRef.current).length;
+      if (!window.confirm(`Submit exam?\n\nAnswered: ${answered}/${total}\nUnanswered: ${total - answered}`)) {
+        return;
+      }
+    }
+    submittedRef.current = true;
+    setSubmitted(true);
+    clearInterval(timerRef.current);
+    clearInterval(syncTimerRef.current);
+    const sid = current?.session?._id;
+    try {
+      if (sid) {
+        await api.post('/exams/sync', { sessionId: sid, elapsedSeconds: syncCounterRef.current, answers: answersRef.current });
+        await api.post('/exams/submit', { sessionId: sid });
+      }
+      navigate(`/student/exam-result/${sid}`);
+    } catch {
+      navigate('/student/exams');
+    }
+  }, [navigate]);
+
+  const recordViolation = useCallback((reason, extra) => {
+    // Compute the next count outside the updater: the updater must stay pure
+    // (StrictMode runs it twice), so no socket send may live inside it.
+    const next = violationCountRef.current + 1;
+    violationCountRef.current = next;
+    setViolationCount(next);
+    reportEvent(reason, extra);
+    setShowViolation(true);
+    if (violationTimeoutRef.current) clearTimeout(violationTimeoutRef.current);
+    violationTimeoutRef.current = setTimeout(() => setShowViolation(false), 3000);
+    // Deliberately no auto-submit: the student is warned, and the invigilator
+    // decides. A count never fails a paper on its own.
+  }, [reportEvent]);
 
   const resetIdleTimer = useCallback(() => {
     if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
@@ -93,6 +151,7 @@ export default function ExamSession() {
       Object.entries(d.savedAnswers).forEach(([qid, val]) => { saved[qid] = val; });
     }
     setAnswers(saved);
+    answersRef.current = saved;
     sessionDataRef.current = d;
     // Adopt the server's view of the calculator. A reload mid-exam should
     // come back with the panel still open if the student had unlocked it.
@@ -135,6 +194,9 @@ export default function ExamSession() {
     }
   };
 
+  // Keep the ref the submit path reads in step with the latest answers.
+  useEffect(() => { answersRef.current = answers; }, [answers]);
+
   useEffect(() => {
     if (!data) return;
     const token = localStorage.getItem('token') || authSession?.token || '';
@@ -163,22 +225,22 @@ export default function ExamSession() {
     return () => {
       try { ws.close(); } catch {}
     };
-  }, [data, authSession]);
+  }, [data, authSession, handleSubmit]);
 
+  // Countdown. The updater only computes the next value; the actual auto-submit
+  // runs in the effect below when the clock reaches zero, so it stays pure.
   useEffect(() => {
     if (!data || submitted) return;
     timerRef.current = setInterval(() => {
-      setRemaining((prev) => {
-        if (prev <= 1) {
-          clearInterval(timerRef.current);
-          handleSubmit(true);
-          return 0;
-        }
-        return prev - 1;
-      });
+      setRemaining((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => clearInterval(timerRef.current);
   }, [data, submitted]);
+
+  useEffect(() => {
+    if (!data || submitted) return;
+    if (remaining <= 0) handleSubmit(true);
+  }, [remaining, data, submitted, handleSubmit]);
 
   useEffect(() => {
     if (!data || submitted) return;
@@ -193,7 +255,7 @@ export default function ExamSession() {
         api.post('/exams/sync', {
           sessionId: sid,
           elapsedSeconds: syncCounterRef.current,
-          answers
+          answers: answersRef.current
         }).then(() => {
           setSyncStatus('synced');
         }).catch(() => {
@@ -202,18 +264,77 @@ export default function ExamSession() {
       }
     }, 5000);
     return () => clearInterval(syncTimerRef.current);
-  }, [data, answers, submitted]);
+  }, [data, submitted]);
 
+  // Browser-extension handshake. The extension's content script stamps a
+  // data-attribute on <html> and fires an event; either is enough to know the
+  // tab/URL coverage is present. Nothing here is required unless the exam's
+  // creator asked for it (see requireProctorExtension below).
+  useEffect(() => {
+    if (!data) return;
+    const check = () => {
+      const version = document.documentElement.getAttribute('data-eduos-proctor');
+      if (!version) return;
+      setExtensionState('present');
+      const sid = sessionDataRef.current?.session?._id;
+      if (sid && !extensionPingedRef.current) {
+        extensionPingedRef.current = true;
+        api.post('/exams/proctor/extension-ping', { sessionId: sid, version }).catch(() => {
+          extensionPingedRef.current = false;
+        });
+      }
+    };
+    const onReady = () => check();
+    window.addEventListener('eduos-proctor-ready', onReady);
+    check();
+    const iv = setInterval(check, 1500);
+    // Give the handshake a moment before calling it missing, so a slow content
+    // script never flashes a false "install it" screen.
+    const settle = setTimeout(() => {
+      if (!document.documentElement.getAttribute('data-eduos-proctor')) setExtensionState('missing');
+    }, 2500);
+    return () => {
+      window.removeEventListener('eduos-proctor-ready', onReady);
+      clearInterval(iv);
+      clearTimeout(settle);
+    };
+  }, [data]);
+
+  // Record once that a required extension was absent, so the report shows the
+  // gap rather than a misleadingly clean sitting.
+  useEffect(() => {
+    if (extensionState !== 'missing') return;
+    if (data?.exam?.requireProctorExtension !== true) return;
+    if (missingReportedRef.current) return;
+    missingReportedRef.current = true;
+    reportEvent('extension_missing');
+  }, [extensionState, data, reportEvent]);
+
+  // Proctoring signal listeners. All of this is REPORT-ONLY.
   useEffect(() => {
     if (!data || submitted) return;
-    const onVis = () => {
-      if (document.hidden) recordViolation('tab_switch');
-    };
-    const onBlur = () => recordViolation('blur');
+    if (data.exam?.proctorEnabled === false) return;
+    const onVis = () => { if (document.hidden) recordViolation('tab_switch'); };
+    const onBlur = () => recordViolation('window_blur');
     const onCopy = (e) => { e.preventDefault(); recordViolation('copy'); };
     const onCut = (e) => { e.preventDefault(); recordViolation('cut'); };
     const onPaste = (e) => { e.preventDefault(); recordViolation('paste'); };
-    const onCtx = (e) => e.preventDefault();
+    const onCtx = (e) => { e.preventDefault(); recordViolation('context_menu'); };
+    const onFullscreen = () => { if (!document.fullscreenElement) recordViolation('fullscreen_exit'); };
+    // Only the shortcuts not already covered by the clipboard events above.
+    const onKey = (e) => {
+      const k = e.key;
+      let combo = '';
+      if (k === 'F12') combo = 'F12';
+      else if (k === 'PrintScreen') combo = 'PrintScreen';
+      else if ((e.ctrlKey || e.metaKey) && e.shiftKey && ['I', 'J', 'C'].includes(k.toUpperCase())) combo = `Ctrl+Shift+${k.toUpperCase()}`;
+      else if ((e.ctrlKey || e.metaKey) && k.toUpperCase() === 'U') combo = 'Ctrl+U';
+      else if ((e.ctrlKey || e.metaKey) && k.toUpperCase() === 'P') combo = 'Ctrl+P';
+      if (combo) {
+        e.preventDefault();
+        recordViolation('shortcut', { keyCombo: combo });
+      }
+    };
 
     document.addEventListener('visibilitychange', onVis);
     window.addEventListener('blur', onBlur);
@@ -221,6 +342,8 @@ export default function ExamSession() {
     document.addEventListener('cut', onCut);
     document.addEventListener('paste', onPaste);
     document.addEventListener('contextmenu', onCtx);
+    document.addEventListener('fullscreenchange', onFullscreen);
+    document.addEventListener('keydown', onKey);
     document.addEventListener('mousemove', handleInteract);
     document.addEventListener('keydown', handleInteract);
     document.addEventListener('click', handleInteract);
@@ -234,36 +357,23 @@ export default function ExamSession() {
       document.removeEventListener('cut', onCut);
       document.removeEventListener('paste', onPaste);
       document.removeEventListener('contextmenu', onCtx);
+      document.removeEventListener('fullscreenchange', onFullscreen);
+      document.removeEventListener('keydown', onKey);
       document.removeEventListener('mousemove', handleInteract);
       document.removeEventListener('keydown', handleInteract);
       document.removeEventListener('click', handleInteract);
       if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
       if (idleCheckRef.current) clearInterval(idleCheckRef.current);
+      if (violationTimeoutRef.current) clearTimeout(violationTimeoutRef.current);
     };
   }, [data, submitted, recordViolation, resetIdleTimer, handleInteract]);
 
-  const handleSubmit = async (auto = false) => {
-    if (submitted) return;
-    if (!auto) {
-      const total = data?.questions?.length || 0;
-      const answered = Object.keys(answers).length;
-      if (!window.confirm(`Submit exam?\n\nAnswered: ${answered}/${total}\nUnanswered: ${total - answered}`)) {
-        return;
-      }
-    }
-    setSubmitted(true);
-    clearInterval(timerRef.current);
-    clearInterval(syncTimerRef.current);
+  const acknowledgeMonitoring = async () => {
     const sid = sessionDataRef.current?.session?._id;
     try {
-      if (sid) {
-        await api.post('/exams/sync', { sessionId: sid, elapsedSeconds: syncCounterRef.current, answers });
-        await api.post('/exams/submit', { sessionId: sid });
-      }
-      navigate(`/student/exam-result/${sid}`);
-    } catch {
-      navigate('/student/exams');
-    }
+      if (sid) await api.post('/exams/proctor/consent', { sessionId: sid });
+    } catch { /* best-effort: the notice was shown regardless */ }
+    setMonitoringAck(true);
   };
 
   if (loading) return <div className="page"><div className="spinner" /></div>;
@@ -299,6 +409,56 @@ export default function ExamSession() {
   );
   if (!data) return <div className="page"><div className="empty">Failed to load exam session.</div></div>;
 
+  const proctorOn = data.exam?.proctorEnabled !== false;
+  const requireExtension = data.exam?.requireProctorExtension === true;
+
+  // A required extension that never checked in blocks the paper. Optional until
+  // an exam demands it, so a school without the extension is never locked out.
+  if (proctorOn && requireExtension && extensionState !== 'present') {
+    return (
+      <div className="page fade-in" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '70vh' }}>
+        <div className="glass card" style={{ maxWidth: 480, width: '100%', padding: 28, textAlign: 'center' }}>
+          <div style={{ fontSize: 40, marginBottom: 8 }}>🧩</div>
+          <h2 style={{ fontFamily: 'Outfit', fontSize: 20, fontWeight: 800, marginBottom: 6 }}>Proctoring Extension Required</h2>
+          {extensionState === 'checking' ? (
+            <p className="text-muted" style={{ fontSize: 13 }}>Checking for the proctoring extension…</p>
+          ) : (
+            <p className="text-muted" style={{ fontSize: 13, marginBottom: 18 }}>
+              This exam requires the school&apos;s proctoring extension. Ask your invigilator to enable it, then reload this page.
+            </p>
+          )}
+          <div style={{ marginTop: 18 }}>
+            <Link to="/student/exams" className="btn btn-ghost btn-sm">Back to exams</Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Monitoring notice the student must acknowledge before the paper opens.
+  if (proctorOn && !data.session?.monitoringConsentAt && !monitoringAck) {
+    return (
+      <div className="page fade-in" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '70vh' }}>
+        <div className="glass card" style={{ maxWidth: 520, width: '100%', padding: 28 }}>
+          <div style={{ fontSize: 40, marginBottom: 8 }}>🛡️</div>
+          <h2 style={{ fontFamily: 'Outfit', fontSize: 20, fontWeight: 800, marginBottom: 6 }}>Proctored Exam</h2>
+          <p className="text-muted" style={{ fontSize: 13, marginBottom: 14 }}>
+            This exam is monitored. Your activity — switching tabs or windows, opening other pages,
+            copying or pasting, blocked shortcuts and going idle — is recorded and reported to your invigilator.
+          </p>
+          <p className="text-muted" style={{ fontSize: 13, marginBottom: 18 }}>
+            Nothing is decided automatically from this record; your invigilator reviews it. By starting you
+            acknowledge this monitoring.
+          </p>
+          <div className="flex justify-between items-center gap-3">
+            <Link to="/student/exams" className="btn btn-ghost btn-sm">Back to exams</Link>
+            <button className="btn btn-primary btn-sm" onClick={acknowledgeMonitoring}>I understand — start</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const { exam, questions } = data;
   const answeredCount = Object.keys(answers).length;
   const totalQ = questions?.length || 0;
@@ -312,10 +472,15 @@ export default function ExamSession() {
         <div style={{
           position: 'fixed', inset: 0, zIndex: 9999,
           background: 'rgba(239,68,68,.92)', display: 'flex', flexDirection: 'column',
-          alignItems: 'center', justifyContent: 'center', color: '#fff'
+          alignItems: 'center', justifyContent: 'center', color: '#fff', padding: 24, textAlign: 'center'
         }}>
-          <div style={{ fontSize: 48, fontWeight: 800, marginBottom: 12 }}>VIOLATION DETECTED</div>
-          <div style={{ fontSize: 20, marginBottom: 20 }}>Warning {violationCount} of {SESSION_MAX}</div>
+          <div style={{ fontSize: 44, fontWeight: 800, marginBottom: 12 }}>ACTIVITY RECORDED</div>
+          <div style={{ fontSize: 18, marginBottom: 8 }}>
+            This has been reported to your invigilator.
+          </div>
+          <div style={{ fontSize: 14, opacity: .9, marginBottom: 20 }}>
+            Recorded events this session: {violationCount}
+          </div>
           <button className="btn btn-outline" style={{ borderColor: '#fff', color: '#fff' }} onClick={() => setShowViolation(false)}>
             Dismiss
           </button>
@@ -329,7 +494,9 @@ export default function ExamSession() {
       }}>
         <div>
           <div style={{ fontWeight: 700, fontSize: 16 }}>{exam?.title}</div>
-          <div className="text-muted" style={{ fontSize: 12 }}>Session #{(data.session?._id || '').slice(-6)} — Proctored</div>
+          <div className="text-muted" style={{ fontSize: 12 }}>
+            Session #{(data.session?._id || '').slice(-6)} — {proctorOn ? 'Proctored' : 'Practice'}
+          </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
           <div style={{
@@ -345,19 +512,22 @@ export default function ExamSession() {
           </div>
           {violationCount > 0 && (
             <div style={{ background: 'var(--danger)', borderRadius: 8, padding: '3px 10px', fontSize: 12, fontWeight: 700 }}>
-              {violationCount} {violationCount === 1 ? 'Violation' : 'Violations'}
+              {violationCount} {violationCount === 1 ? 'Event' : 'Events'}
             </div>
           )}
         </div>
       </div>
 
-      <div style={{
-        background: 'rgba(239,68,68,.1)', border: '1px solid rgba(239,68,68,.3)',
-        borderRadius: 10, padding: '10px 16px', marginBottom: 20, fontSize: 13,
-        color: 'var(--danger)', fontWeight: 500
-      }}>
-        Strict Proctoring Active. Tab-switching, window minimization, copy/paste, and prolonged idle are monitored.
-      </div>
+      {proctorOn && (
+        <div style={{
+          background: 'rgba(239,68,68,.1)', border: '1px solid rgba(239,68,68,.3)',
+          borderRadius: 10, padding: '10px 16px', marginBottom: 20, fontSize: 13,
+          color: 'var(--danger)', fontWeight: 500
+        }}>
+          Proctoring active. Tab-switching, window changes, copying, paste, blocked shortcuts and prolonged idle
+          are recorded and reported to your invigilator — for review, not automatic penalties.
+        </div>
+      )}
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
         {questions?.map((q, idx) => (

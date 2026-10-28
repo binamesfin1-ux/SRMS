@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import api from '../api';
 import Icon from './Icon';
 import { usePortalBase } from '../utils/portal';
+import './NotificationCenter.css';
 
 const TYPE_ICONS = {
   announcement: 'megaphone',
@@ -14,7 +15,7 @@ const TYPE_ICONS = {
   system: 'settings',
   chat: 'chat',
   friend_request: 'users',
-  media: 'upload',
+  media: 'camera',
   default: 'bell',
 };
 
@@ -48,6 +49,10 @@ export default function NotificationCenter({ isAdmin }) {
   const [total, setTotal] = useState(0);
   const [busy, setBusy] = useState(false);
   const offsetRef = useRef(0);
+  // A ref, not the `busy` state, guards against overlapping requests. Reading
+  // state inside `load` would make every completed fetch change `load`'s
+  // identity, which retriggers the load effect and loops forever.
+  const busyRef = useRef(false);
   const step = 30;
   const base = window.location.origin;
   const navigate = useNavigate();
@@ -56,7 +61,8 @@ export default function NotificationCenter({ isAdmin }) {
   const endpoint = isAdmin ? '/notifications/admin' : '/notifications';
 
   const load = useCallback(async (reset) => {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       const off = reset ? 0 : offsetRef.current;
@@ -70,11 +76,12 @@ export default function NotificationCenter({ isAdmin }) {
     } catch {
       // ignore
     } finally {
+      busyRef.current = false;
       setBusy(false);
       setLoading(false);
       setLoadingMore(false);
     }
-  }, [endpoint, busy]);
+  }, [endpoint]);
 
   useEffect(() => { load(true); }, [load]);
 
@@ -116,7 +123,7 @@ export default function NotificationCenter({ isAdmin }) {
       return <video src={url} controls style={{ width: '100%', maxHeight: 320, borderRadius: 10, marginBottom: 12 }} />;
     }
     return (
-      <a className="sn-dl-card" href={url} target="_blank" rel="noopener noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+      <a className="nc-dl-card" href={url} target="_blank" rel="noopener noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
         <Icon name="export" size={16} />
         {n.fileName ? `Download: ${n.fileName}` : 'Download Attachment'}
       </a>

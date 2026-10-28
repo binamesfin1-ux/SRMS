@@ -80,6 +80,9 @@ export default function StaffChat() {
   const activeRoomRef = useRef(null);
   const searchTimerRef = useRef(null);
   const endRef = useRef(null);
+  // Set on unmount so the socket's onclose (which fires as we tear the component
+  // down) cannot re-arm polling or schedule an endless reconnect after exit.
+  const closedRef = useRef(false);
 
   const scrollToBottom = useCallback(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -137,6 +140,7 @@ export default function StaffChat() {
           if (reconnectRef.current) clearTimeout(reconnectRef.current);
         };
         ws.onclose = () => {
+          if (closedRef.current) return;
           setWsConnected(false);
           startPolling();
           reconnectRef.current = setTimeout(connect, 5000);
@@ -156,12 +160,15 @@ export default function StaffChat() {
           } catch  {}
         };
       } catch  {
+        if (closedRef.current) return;
         setWsConnected(false);
         startPolling();
       }
     };
+    closedRef.current = false;
     connect();
     return () => {
+      closedRef.current = true;
       if (wsRef.current) wsRef.current.close();
       if (pollRef.current) clearInterval(pollRef.current);
       if (reconnectRef.current) clearTimeout(reconnectRef.current);
@@ -380,7 +387,7 @@ export default function StaffChat() {
             <button className="btn btn-primary" onClick={() => setShowNew(true)}>Start a conversation</button>
             {policy && (
               <p className="text-muted" style={{ fontSize: 12 }}>
-                You can message: {policy.allowed.map(labelFor).join(', ')}.
+                You can message: {(policy.allowed || []).map(labelFor).join(', ')}.
               </p>
             )}
           </div>
@@ -465,8 +472,8 @@ export default function StaffChat() {
       </section>
 
       {showNew && (
-        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }} onClick={() => setShowNew(false)}>
-          <div className="glass" style={{ width: 440, maxHeight: '80vh', padding: 24, display: 'flex', flexDirection: 'column', gap: 12 }} onClick={e => e.stopPropagation()}>
+        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', zIndex: 1000, padding: '32px 16px', overflowY: 'auto' }} onClick={() => setShowNew(false)}>
+          <div className="glass" style={{ width: 440, maxWidth: '100%', maxHeight: '80vh', margin: 'auto', padding: 24, display: 'flex', flexDirection: 'column', gap: 12 }} onClick={e => e.stopPropagation()}>
             <h3 style={{ fontFamily: 'Outfit', marginBottom: 0 }}>New Conversation</h3>
             <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: 0 }}>
               Search students, parents or colleagues. Only people the communication policy allows are shown.

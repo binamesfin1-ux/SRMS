@@ -52,6 +52,15 @@ before(async () => {
   student = await login('student', { schoolId });
   teacherCookie = teacher.cookie;
   studentCookie = student.cookie;
+  // Creating a paper is gated on the author having a subject assigned. The
+  // seeded homeroom teacher is not a subject teacher, so register one before
+  // any exam is authored, mirroring examMarks.test.js.
+  const { Subject, TeacherAssignment } = require('../src/models');
+  const subject = await Subject.create({ schoolId, name: 'Exam Calculator Subject', gradeLevel: 11 });
+  await TeacherAssignment.create({
+    schoolId, adminId: ctx.seeded.teacherId, assignmentType: 'subject',
+    subjectId: subject._id, gradeLevel: 11
+  });
 });
 
 after(async () => {

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import './ui.css';
 
@@ -37,8 +37,51 @@ export default function Modal({
   zIndex = 1000,
   closeOnEsc = true,
   bodyScrollLock = true,
-  label
+  label,
+  placement = 'center'
 }) {
+  const panelRef = useRef(null);
+  const restoreRef = useRef(null);
+
+  // Focus enters the dialog, cannot escape it with Tab, and returns to the
+  // trigger when the dialog closes. This is the same contract every screen
+  // reader expects from a modal, and it keeps the rating form usable by keyboard.
+  useEffect(() => {
+    if (!open) return undefined;
+    restoreRef.current = document.activeElement;
+    const panel = panelRef.current;
+    if (!panel) return undefined;
+    const focusables = () => Array.from(panel.querySelectorAll(
+      'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )).filter((el) => el.offsetParent !== null || el === document.activeElement);
+    const first = focusables()[0];
+    (first || panel).focus();
+    const onKey = (event) => {
+      if (event.key !== 'Tab') return;
+      const items = focusables();
+      if (!items.length) {
+        event.preventDefault();
+        panel.focus();
+        return;
+      }
+      const firstItem = items[0];
+      const lastItem = items[items.length - 1];
+      if (event.shiftKey && (document.activeElement === firstItem || document.activeElement === panel)) {
+        event.preventDefault();
+        lastItem.focus();
+      } else if (!event.shiftKey && document.activeElement === lastItem) {
+        event.preventDefault();
+        firstItem.focus();
+      }
+    };
+    panel.addEventListener('keydown', onKey);
+    return () => {
+      panel.removeEventListener('keydown', onKey);
+      const restore = restoreRef.current;
+      if (restore && typeof restore.focus === 'function') restore.focus();
+    };
+  }, [open]);
+
   useEffect(
     () => {
       if (!open || !closeOnEsc) return undefined;
@@ -61,15 +104,24 @@ export default function Modal({
 
   if (!open) return null;
 
-  const style = { maxWidth, '--ui-modal-z': zIndex, '--ui-modal-max': `${maxWidth}px` };
+  // The width belongs to the panel, not the overlay. Applying maxWidth here
+  // shrank the backdrop to a strip and pulled the drawer to the left edge.
+  const style = { '--ui-modal-z': zIndex, '--ui-modal-max': `${maxWidth}px` };
+  const drawer = placement === 'right';
 
   return createPortal(
-    <div className="ui-modal-overlay" style={style} onClick={onClose}>
+    <div
+      className={`ui-modal-overlay${drawer ? ' ui-modal-overlay-drawer' : ''}`}
+      style={style}
+      onClick={onClose}
+    >
       <div
-        className="ui-modal"
+        ref={panelRef}
+        className={`ui-modal${drawer ? ' ui-modal-drawer' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-label={label || (typeof title === 'string' ? title : undefined)}
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
       >
         {title != null && (

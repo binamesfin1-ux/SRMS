@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import api from '../../api';
 import Icon from '../../components/Icon';
 import '../pages.css';
@@ -9,9 +10,21 @@ export default function Behavior() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState('overview');
+  // ?studentId= lets the merged Students roster deep-link straight into this
+  // student's behavior record (item 1).
+  const [searchParams] = useSearchParams();
 
   useEffect(() => {
-    api.get('/admin/students').then(res => setStudents(res.data.students || [])).catch(() => {});
+    api.get('/admin/students').then(res => {
+      const list = res.data.students || [];
+      setStudents(list);
+      const pre = searchParams.get('studentId');
+      if (pre) {
+        const hit = list.find(s => s._id === pre || s.studentId === pre);
+        if (hit) selectStudent(hit._id);
+      }
+    }).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const selectStudent = (id) => {
@@ -155,7 +168,7 @@ export default function Behavior() {
                       {data.sessions.map((s, i) => (
                         <tr key={i}>
                           <td style={{ fontWeight: 600, color: s.score >= 50 ? 'var(--accent)' : 'var(--danger)' }}>{s.score}</td>
-                          <td style={{ color: (s.cheatFlags?.length || 0) > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>{s.cheatFlags?.length || 0}</td>
+                          <td style={{ color: (Number(s.cheatFlags) || 0) > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>{Number(s.cheatFlags) || 0}</td>
                           <td><span className={`tag ${s.status === 'submitted' ? 'tag-green' : 'tag-amber'}`}>{s.status}</span></td>
                           <td className="text-muted">{new Date(s.createdAt).toLocaleString()}</td>
                         </tr>

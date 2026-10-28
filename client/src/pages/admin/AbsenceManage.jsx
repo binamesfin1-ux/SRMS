@@ -1,16 +1,40 @@
 import { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import api from '../../api';
+import { useWorkspaceScope } from '../../context/WorkspaceScope';
+import api, { assetUrl } from '../../api';
 import Modal from '../../components/ui/Modal';
+import RowMenu from '../../components/ui/RowMenu';
+import DirectorAbsenceManage from './DirectorAbsenceManage';
 import '../pages.css';
 
-const TABS = ['pending_approval', 'pending_parent', 'approved', 'rejected', 'all'];
-const STATUS_TAG = { pending_approval: 'tag-amber', pending_parent: 'tag-blue', approved: 'tag-green', rejected: 'tag-red' };
-const STATUS_LABEL = { pending_approval: 'Pending Approval', pending_parent: 'Pending Parent', approved: 'Approved', rejected: 'Rejected' };
-const TYPE_LABEL = { sick_card: 'Sick Card', reason: 'Reason', leave: 'Leave', absence: 'Absence' };
+const TABS = ['pending_approval', 'pending', 'approved', 'rejected', 'all'];
+const TYPE_FILTERS = [
+  { key: 'all', label: 'All' },
+  { key: 'leave_permission', label: 'Leave Permission' },
+  { key: 'absence_explanation', label: 'Absence Explanation' }
+];
+const STATUS_TAG = { pending_approval: 'tag-amber', pending: 'tag-blue', approved: 'tag-green', rejected: 'tag-red', revoked: 'tag-blue' };
+const STATUS_LABEL = { pending_approval: 'Pending Approval', pending: 'Pending Parent', approved: 'Approved', rejected: 'Rejected', revoked: 'Revoked' };
+const TYPE_LABEL = {
+  leave_permission: 'Leave Permission',
+  absence_explanation: 'Absence Explanation',
+  staff_leave: 'Staff Leave',
+  sick_card: 'Sick Card',
+  reason: 'Reason',
+  leave: 'Leave',
+  absence: 'Absence'
+};
+const CATEGORY_LABEL = {
+  sick_medical: 'Sick / Medical',
+  family_emergency: 'Family Emergency',
+  personal_reasons: 'Personal Reasons',
+  family_reasons: 'Family Reasons',
+  bereavement: 'Bereavement',
+  other: 'Other'
+};
 const REQUEST_TYPES = ['leave', 'reason', 'sick_card'];
 // Matches PHOTO_MB in server/src/utils/uploadLimits.js, which is also the cap the
-// sick-card uploader enforces, so the two limits cannot drift apart.
+// absence uploader enforces, so the two limits cannot drift apart.
 const MAX_SICK_CARD_MB = 5;
 
 const ROLE_LABEL = {
@@ -19,7 +43,34 @@ const ROLE_LABEL = {
   student: 'Student', parent: 'Parent'
 };
 
-function fmtDate(d) { return d ? String(d).slice(0, 10) : '—'; }
+function fmtDate(d) { return d ? String(d).slice(0, 10) : '-'; }
+
+function typeLabel(row) {
+  return row?.requestTypeLabel
+    || TYPE_LABEL[row?.requestType]
+    || TYPE_LABEL[row?.type]
+    || row?.requestType
+    || row?.type
+    || '-';
+}
+
+function isPdf(name) {
+  return /\.pdf$/i.test(String(name || ''));
+}
+
+function attendanceLine(row) {
+  const summary = row?.attendanceSummary;
+  if (!summary) return '';
+  const applied = Array.isArray(summary.appliedDates) ? summary.appliedDates.length : 0;
+  const conflicts = Array.isArray(summary.conflicts) ? summary.conflicts.length : 0;
+  const missing = Array.isArray(summary.missing) ? summary.missing.length : 0;
+  if (!applied && !conflicts && !missing) return '';
+  const parts = [];
+  if (applied) parts.push(`${applied} applied`);
+  if (conflicts) parts.push(`${conflicts} preserved`);
+  if (missing) parts.push(`${missing} no record`);
+  return parts.join(' - ');
+}
 
 // Who has to answer, phrased for the reader. Stored on the request server-side
 // when it is raised, so this only ever explains what is already recorded.
@@ -29,12 +80,24 @@ function approverText(r) {
   return roles.map(x => ROLE_LABEL[x] || x).join(' + ');
 }
 
-export default function AbsenceManage() {
+function StaffAbsenceManage() {
   const { session } = useAuth();
   const role = session?.role;
   const isDirector = role === 'admin' || role === 'director';
 
+  // Who signs off on a request the current role raises, phrased for the form
+  // hint and the confirmation. Mirrors approverRolesFor() on the server:
+  // student -> homeroom + academics; academics -> director; everyone else ->
+  // academics + director.
+  const destination = isDirector
+    ? 'the academic office'
+    : role === 'academics'
+      ? 'the director'
+      : 'the academic office and the director';
+
   const [tab, setTab] = useState('pending_approval');
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [search, setSearch] = useState('');
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState('');
@@ -50,12 +113,20 @@ export default function AbsenceManage() {
 
   const load = () => {
     setLoading(true); setMsg('');
-    api.get('/absence/all', { params: tab !== 'all' ? { status: tab } : {} })
+    // Everyone but the director and the registrar only ever sees the queue
+    // addressed to them. Without this filter an academic office's own leave
+    // request came straight back into its own "waiting on a decision" panel —
+    // it looked like the request had been sent to the requester themselves.
+    const params = tab !== 'all' ? { status: tab } : {};
+    if (typeFilter !== 'all') params.requestType = typeFilter;
+    if (search.trim()) params.search = search.trim();
+    if (role !== 'registrar' && !isDirector) params.scope = 'incoming';
+    api.get('/absence/all', { params })
       .then(res => setRows(res.data.requests || []))
       .catch(e => setMsg(e.response?.data?.error || 'Failed to load requests.'))
       .finally(() => setLoading(false));
   };
-  useEffect(load, [tab]);
+  useEffect(load, [tab, typeFilter, search]);
 
   const loadMine = () => {
     api.get('/absence/my-requests')
@@ -90,7 +161,6 @@ export default function AbsenceManage() {
   const submitRequest = async (e) => {
     e.preventDefault();
     if (!form.fromDate) { setMsg('Pick a start date.'); return; }
-    if (form.type === 'sick_card' && !file) { setMsg('Attach the medical/sick card image.'); return; }
     if (file && file.size > MAX_SICK_CARD_MB * 1024 * 1024) {
       setMsg(`That file is too large. Keep it under ${MAX_SICK_CARD_MB} MB.`);
       return;
@@ -102,12 +172,12 @@ export default function AbsenceManage() {
       fd.append('fromDate', form.fromDate);
       fd.append('toDate', form.toDate || form.fromDate);
       fd.append('reason', form.reason);
-      if (file) fd.append('sickCard', file);
+      if (file) fd.append('document', file);
       await api.post('/absence/staff-request', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
       setForm({ type: 'leave', fromDate: '', toDate: '', reason: '' });
       setFile(null);
       if (fileRef.current) fileRef.current.value = '';
-      setMsg('Request sent. It went to the academic office and the director to decide.');
+      setMsg(`Request sent. It went to ${destination} to decide.`);
       loadMine();
       load();
     } catch (e) {
@@ -132,7 +202,7 @@ export default function AbsenceManage() {
       <div className="glass panel mb-4">
         <div className="panel-title">Ask for leave or absence</div>
         <div className="text-muted mb-3" style={{ fontSize: 13, maxWidth: 720 }}>
-          This sends a request to the people who decide it — the academic office and the director.
+          This sends a request to the people who decide it — {destination}.
           It does not approve anything: you will see the answer under My requests once it is decided.
         </div>
         <form onSubmit={submitRequest} className="form-grid">
@@ -156,8 +226,8 @@ export default function AbsenceManage() {
           </div>
           {form.type === 'sick_card' && (
             <div className="form-field">
-              <label className="text-muted" style={{ fontSize: 12 }}>Sick card image (max {MAX_SICK_CARD_MB} MB)</label>
-              <input ref={fileRef} type="file" accept="image/*" onChange={e => setFile(e.target.files[0] || null)} />
+              <label className="text-muted" style={{ fontSize: 12 }}>Medical document (optional, PDF/JPG/PNG, max {MAX_SICK_CARD_MB} MB)</label>
+              <input ref={fileRef} type="file" accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png" onChange={e => setFile(e.target.files[0] || null)} />
             </div>
           )}
           <div className="form-actions">
@@ -176,8 +246,8 @@ export default function AbsenceManage() {
                 <tbody>
                   {mine.map(r => (
                     <tr key={r._id}>
-                      <td><span className="tag tag-blue" style={{ textTransform: 'capitalize' }}>{TYPE_LABEL[r.type] || r.type}</span></td>
-                      <td>{r.fromDate && r.toDate ? `${fmtDate(r.fromDate)} → ${fmtDate(r.toDate)}` : '—'}</td>
+                      <td><span className="tag tag-blue" style={{ textTransform: 'capitalize' }}>{typeLabel(r)}</span></td>
+                      <td>{r.fromDate && r.toDate ? `${fmtDate(r.fromDate)} - ${fmtDate(r.toDate)}` : '-'}</td>
                       <td style={{ fontSize: 13, maxWidth: 260 }}>{r.reason || '—'}</td>
                       <td style={{ fontSize: 12 }}>{approverText(r)}</td>
                       <td>
@@ -204,9 +274,28 @@ export default function AbsenceManage() {
         <div className="filters">
           {TABS.map(t => (
             <button key={t} className={`btn btn-sm ${tab === t ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab(t)} style={{ textTransform: 'capitalize' }}>
-              {t === 'pending_approval' ? 'Pending' : t === 'pending_parent' ? 'Pending Parent' : t === 'all' ? 'All' : t}
+              {t === 'pending_approval' ? 'Pending' : t === 'pending' ? 'Pending Parent' : t === 'all' ? 'All' : t}
             </button>
           ))}
+        </div>
+        <div className="filters" style={{ marginTop: 8 }}>
+          {TYPE_FILTERS.map(item => (
+            <button
+              key={item.key}
+              className={`btn btn-sm ${typeFilter === item.key ? 'btn-primary' : 'btn-ghost'}`}
+              onClick={() => setTypeFilter(item.key)}
+            >
+              {item.label}
+            </button>
+          ))}
+          <input
+            type="search"
+            value={search}
+            onChange={event => setSearch(event.target.value)}
+            placeholder="Search student, reason or date..."
+            aria-label="Search absence requests"
+            style={{ marginLeft: 'auto', minWidth: 220 }}
+          />
         </div>
 
         {loading ? <div className="spinner" /> : rows.length === 0 ? (
@@ -215,7 +304,7 @@ export default function AbsenceManage() {
           <div className="table-wrap">
             <table className="data-table">
               <thead>
-                <tr><th>Requested by</th><th>Type</th><th>Dates</th><th>Reason</th><th>File</th><th>Sent to</th><th>Status</th><th>Actions</th></tr>
+                <tr><th>Requested by</th><th>Type</th><th>Category</th><th>Dates</th><th>Reason</th><th>File</th><th>Sent to</th><th>Status</th><th>Actions</th></tr>
               </thead>
               <tbody>
                 {rows.map(r => (
@@ -226,28 +315,33 @@ export default function AbsenceManage() {
                         ? <div className="text-muted" style={{ fontSize: 12 }}>{ROLE_LABEL[r.requesterRole] || r.requesterRole} · staff</div>
                         : r.grade != null && <div className="text-muted" style={{ fontSize: 12 }}>Grade {r.grade} · Section {r.section || '—'}</div>}
                     </td>
-                    <td><span className="tag tag-blue" style={{ textTransform: 'capitalize' }}>{TYPE_LABEL[r.type] || r.type || '—'}</span></td>
-                    <td>{r.fromDate && r.toDate ? `${fmtDate(r.fromDate)} → ${fmtDate(r.toDate)}` : (r.dates || []).join(', ') || '—'}</td>
-                    <td style={{ fontSize: 13, maxWidth: 200 }}>{r.reason || '—'}</td>
+                    <td><span className="tag tag-blue" style={{ textTransform: 'capitalize' }}>{typeLabel(r)}</span></td>
+                    <td style={{ fontSize: 12 }}>{CATEGORY_LABEL[r.reasonCategory] || r.reasonCategoryLabel || '-'}</td>
+                    <td>{r.fromDate && r.toDate ? `${fmtDate(r.fromDate)} - ${fmtDate(r.toDate)}` : (r.dates || []).join(', ') || '-'}</td>
+                    <td style={{ fontSize: 13, maxWidth: 200 }}>{r.reason || '-'}</td>
                     <td>
-                      {r.filePath ? (
-                        <button className="btn btn-ghost btn-sm" style={{ color: 'var(--primary)', fontSize: 12, padding: '2px 6px' }} onClick={() => setImgModal(r)}>View image</button>
-                      ) : '—'}
+                      {r.fileUrl ? (
+                        <button className="btn btn-ghost btn-sm" style={{ color: 'var(--primary)', fontSize: 12, padding: '2px 6px' }} onClick={() => setImgModal(r)}>View attachment</button>
+                      ) : '-'}
                     </td>
                     <td style={{ fontSize: 12 }}>{approverText(r)}</td>
                     <td>
                       <span className={`tag ${STATUS_TAG[r.status] || 'tag-blue'}`}>{STATUS_LABEL[r.status] || r.status}</span>
                       {r.approvedByName && r.status === 'approved' && <div className="text-muted" style={{ fontSize: 11 }}>by {r.approvedByName}</div>}
+                      {attendanceLine(r) && <div className="text-muted" style={{ fontSize: 11 }}>{attendanceLine(r)}</div>}
+                      {r.attendanceIssue && <div className="text-muted" style={{ fontSize: 11, color: 'var(--warning)' }}>{r.attendanceIssue}</div>}
                       {r.staffRemarks && <div className="text-muted" style={{ fontSize: 11 }}>"{r.staffRemarks}"</div>}
                     </td>
                     <td>
                       {canDecide(r) ? (
-                        <div className="flex gap-2">
-                          <button className="btn btn-success btn-sm" onClick={() => decide(r, 'approve')} disabled={acting === r._id}>Approve</button>
-                          <button className="btn btn-danger btn-sm" onClick={() => decide(r, 'reject')} disabled={acting === r._id}>Reject</button>
-                        </div>
+                        <RowMenu items={[
+                          { label: 'Approve', onClick: () => decide(r, 'approve'), disabled: acting === r._id },
+                          { label: 'Reject', danger: true, onClick: () => decide(r, 'reject'), disabled: acting === r._id },
+                        ]} />
                       ) : r.status === 'pending_approval' ? (
                         <span className="text-muted" style={{ fontSize: 12 }}>{isDirector ? 'Read only' : 'Not yours to decide'}</span>
+                      ) : r.status === 'pending' ? (
+                        <span className="text-muted" style={{ fontSize: 12 }}>Waiting on parent</span>
                       ) : (
                         <span className="text-muted" style={{ fontSize: 12 }}>Closed</span>
                       )}
@@ -266,16 +360,24 @@ export default function AbsenceManage() {
           onClose={() => setImgModal(null)}
           maxWidth={600}
           zIndex={1000}
-          label="Sick card"
+          label="Absence attachment"
           title={
             <>
-              <span style={{ fontWeight: 600 }}>Sick Card</span>
+              <span style={{ fontWeight: 600 }}>Attachment</span>
               <span className="text-muted" style={{ marginLeft: 8, fontSize: 13 }}>from {imgModal.studentName || imgModal.requestedByName || imgModal.studentId}</span>
             </>
           }
         >
           <div style={{ textAlign: 'center' }}>
-            <img src={imgModal.filePath} alt="Sick card" style={{ maxWidth: '100%', maxHeight: 500, borderRadius: 8 }} />
+            {isPdf(imgModal.fileName || imgModal.fileUrl) ? (
+              <iframe
+                title="Absence attachment"
+                src={assetUrl(imgModal.fileUrl)}
+                style={{ width: '100%', height: 480, border: '1px solid var(--card-border)', borderRadius: 8 }}
+              />
+            ) : (
+              <img src={assetUrl(imgModal.fileUrl)} alt="Absence attachment" style={{ maxWidth: '100%', maxHeight: 500, borderRadius: 8 }} />
+            )}
           </div>
           {imgModal.reason && (
             <div style={{ fontSize: 13, marginTop: 12 }}>
@@ -286,4 +388,16 @@ export default function AbsenceManage() {
       )}
     </div>
   );
+}
+
+// The director's Leave & Absence page is a management workspace, not a
+// requester form. A director reviewing the academics or registrar workspace is
+// still in that workspace's scope, so those routes keep the existing staff page.
+export default function AbsenceManage() {
+  const { session } = useAuth();
+  const workspaceScope = useWorkspaceScope();
+  const role = session?.role;
+  const directorWorkspace = (role === 'admin' || role === 'director') && !workspaceScope;
+  if (directorWorkspace) return <DirectorAbsenceManage />;
+  return <StaffAbsenceManage />;
 }

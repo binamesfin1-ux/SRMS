@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const bcrypt = require('bcryptjs');
 const WebSocket = require('ws');
 const { startServer, closeServer, login, request } = require('./helpers');
-const { School, Admin, Student, Exam, ExamSession, Notification, Parent } = require('../src/models');
+const { School, Student, Exam, ExamSession, Notification, Parent } = require('../src/models');
 
 // WebSocket message handlers sit outside the Express middleware chain, so nothing
 // authorises them for free. These tests pin the authorisation that has to be
@@ -126,7 +126,7 @@ test('a student cannot record violations against another student\'s session', as
   const selfRecorded = await ExamSession.findById(victimSession._id).lean();
   assert.equal(selfRecorded.cheatFlags, 1, 'a student must still be able to report their own violation');
   assert.equal(selfRecorded.cheatEvents.length, 1);
-  assert.equal(selfRecorded.cheatEvents[0].type, 'blur');
+  assert.equal(selfRecorded.cheatEvents[0].type, 'window_blur');
 });
 
 test('a staff socket cannot record exam violations for a student', async () => {
@@ -325,4 +325,54 @@ test('a parent can read a linked child and nobody else', async () => {
     cookie: loginRes.cookie
   });
   assert.equal(seeded.status, 403);
+});
+
+// ------------------------------------------------- WebRTC call signaling
+
+// Call frames are relayed verbatim from whatever the client claims, so the list
+// of what must NOT be trusted is short but absolute: the messenger is the
+// socket's verified identity, and the displayed name is the account's real name.
+test('a call offer cannot spoof the caller name', async () => {
+  const student = await login('student', { schoolId: schoolId() });
+  const director = await login('admin', { schoolId: schoolId() });
+
+  const caller = await openBound(student.data.token, 'student');
+  const callee = await openBound(director.data.token, 'admin');
+
+  caller.ws.send(JSON.stringify({
+    type: 'call_offer', callId: 'call-spoof-test',
+    to: { userType: 'admin', userId: String(ctx.seeded.directorId) },
+    callerName: 'Dr. Impersonator',
+    offer: { sdp: 'fake' }
+  }));
+  await settle();
+
+  const frames = callee.frames.filter(f => f.type === 'call_offer');
+  assert.equal(frames.length, 1, 'exactly one offer must be delivered');
+  assert.equal(frames[0].caller, ctx.seeded.studentId);
+  assert.equal(frames[0].callerType, 'student');
+  assert.notEqual(frames[0].callerName, 'Dr. Impersonator',
+    'the client-chosen caller name must be ignored');
+  assert.equal(frames[0].callerName, 'Test Student',
+    'the caller name must come from the account record');
+});
+
+test('signalling yourself is dropped and unknown target kinds are ignored', async () => {
+  const student = await login('student', { schoolId: schoolId() });
+  const { ws, frames } = await openBound(student.data.token, 'student');
+
+  ws.send(JSON.stringify({
+    type: 'call_offer', callId: 'call-self-test',
+    to: { userType: 'student', userId: ctx.seeded.studentId },
+    callerName: 'Ghost', offer: { sdp: 'fake' }
+  }));
+  ws.send(JSON.stringify({
+    type: 'call_offer', callId: 'call-kind-test',
+    to: { userType: 'alien', userId: 'x' },
+    callerName: 'Ghost', offer: { sdp: 'fake' }
+  }));
+  await settle();
+
+  const offers = frames.filter(f => f.type === 'call_offer');
+  assert.equal(offers.length, 0, 'a self call or an unknown target kind reaches nobody');
 });

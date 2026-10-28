@@ -195,10 +195,23 @@ test('verify accepts an issued code and rejects tampered or expired ones', async
   assert.equal(ok.data.student.studentId, 'CRD1001');
   assert.equal(ok.data.student.name, 'Card One');
 
+  // Tamper with the first signature character: every bit of it is significant,
+  // so this always changes the code (unlike the final character, which only
+  // carries four significant bits of an 8-byte signature).
+  const sigAt = code.lastIndexOf('.') + 1;
+  const sig = code.slice(sigAt);
+  const flippedFirst = `${sig[0] === 'A' ? 'B' : 'A'}${sig.slice(1)}`;
   const tampered = await request('POST', '/api/cards/verify', {
-    cookie: registrar.cookie, body: { code: code.slice(0, -1) + 'A' }
+    cookie: registrar.cookie, body: { code: `${code.slice(0, sigAt)}${flippedFirst}` }
   });
   assert.deepEqual(tampered.data, { valid: false, reason: 'invalid' }, 'a single-character change is rejected by the signature');
+
+  // The padding bits in the last character count too: the verifier compares
+  // the encoded signature, so even a swap that decodes to the same bytes fails.
+  const tamperedLast = await request('POST', '/api/cards/verify', {
+    cookie: registrar.cookie, body: { code: `${code.slice(0, -1)}${code.endsWith('A') ? 'B' : 'A'}` }
+  });
+  assert.deepEqual(tamperedLast.data, { valid: false, reason: 'invalid' }, 'changing the final signature character is rejected');
 
   // A card whose window has lapsed reads as expired even if nobody ran a
   // transition -- insert one straight into the collections for the second
@@ -221,6 +234,41 @@ test('verify accepts an issued code and rejects tampered or expired ones', async
     cookie: registrar.cookie, body: { code: expiredCard.cardCode }
   });
   assert.deepEqual(expired.data, { valid: false, reason: 'expired' }, JSON.stringify(expired.data));
+});
+
+test('the printed QR carries the student ID and verifies by it', async () => {
+  // The QR payload is the student's ID number, so a scan resolves directly
+  // without going through the signed token.
+  const byId = await request('POST', '/api/cards/verify', {
+    cookie: registrar.cookie, body: { code: 'CRD1001' }
+  });
+  assert.equal(byId.data.valid, true, JSON.stringify(byId.data));
+  assert.equal(byId.data.student.studentId, 'CRD1001');
+
+  // Typed IDs are case-insensitive; an unknown ID is rejected as unknown.
+  const lower = await request('POST', '/api/cards/verify', {
+    cookie: registrar.cookie, body: { code: 'crd1001' }
+  });
+  assert.equal(lower.data.valid, true, JSON.stringify(lower.data));
+
+  const stranger = await request('POST', '/api/cards/verify', {
+    cookie: registrar.cookie, body: { code: 'NOPE9999' }
+  });
+  assert.deepEqual(stranger.data, { valid: false, reason: 'unknown' });
+});
+
+test('a student can fetch their own printable card sheet', async () => {
+  const student = await login('student', { schoolId });
+
+  const res = await request('GET', '/api/cards/me', { cookie: student.cookie });
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.ok(res.data.schoolName, 'the sheet names the school');
+  assert.equal(res.data.student.studentId, 'STU1001');
+  assert.ok(res.data.qr, 'the QR svg is returned for the printout');
+  assert.equal(res.data.card, null, 'read-only: it never mints a card');
+
+  const stranger = await request('GET', '/api/cards/me', { cookie: registrar.cookie });
+  assert.equal(stranger.status, 401, 'a staff session cannot read a student sheet');
 });
 
 test('card history is listed newest first with the full trail', async () => {

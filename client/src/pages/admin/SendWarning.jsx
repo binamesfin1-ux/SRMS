@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import api from '../../api';
 import '../pages.css';
 
@@ -10,9 +11,21 @@ export default function SendWarning() {
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
+  // ?studentId= deep-links from the merged Students roster (item 1). The
+  // select works on the student's human id, but a link may carry either id.
+  const [searchParams] = useSearchParams();
 
   useEffect(() => {
-    api.get('/admin/send-warning').then(res => setStudents(res.data.students || [])).catch(() => {}).finally(() => setLoading(false));
+    api.get('/admin/send-warning').then(res => {
+      const list = res.data.students || [];
+      setStudents(list);
+      const pre = searchParams.get('studentId');
+      if (pre) {
+        const hit = list.find(s => s.studentId === pre || s._id === pre);
+        if (hit) setSelectedId(hit.studentId);
+      }
+    }).catch(() => {}).finally(() => setLoading(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const submit = async (e) => {

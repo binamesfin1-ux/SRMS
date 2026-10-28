@@ -11,6 +11,11 @@
   -webkit-background-clip: text; -webkit-text-fill-color: transparent; margin-bottom: 6px;
 }
 
+/* The selected school's own logo, shown instead of the EduOS wordmark. */
+.login-school-logo {
+  display: block; margin: 0 auto 6px; max-width: 80%; max-height: 64px; object-fit: contain;
+}
+
 /* Explains what to type, and why the school box is or is not needed. */
 .login-hint { font-size: 12px; color: var(--text-muted); margin-top: 6px; line-height: 1.5; }
 

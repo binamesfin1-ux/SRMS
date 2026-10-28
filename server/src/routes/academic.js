@@ -55,6 +55,16 @@ function isDuplicateKey(err) {
   return !!(err && (err.code === 11000 || err.code === 11001));
 }
 
+// Copy only the fields an update endpoint owns. A blind `Object.assign(doc,
+// req.body)` let a caller set `schoolId` (or any other schema field) and
+// silently move the record into another school's tenant.
+function applyAllowed(doc, body, fields) {
+  if (!body || typeof body !== 'object') return;
+  for (const field of fields) {
+    if (Object.prototype.hasOwnProperty.call(body, field)) doc[field] = body[field];
+  }
+}
+
 // ---- Academic years ----
 router.get('/years', requireAdmin, schoolOnly, async (req, res) => {
   try {
@@ -77,7 +87,7 @@ router.put('/years/:id', requireAcademicEdit, schoolOnly, async (req, res) => {
     const y = await AcademicYear.findOne({ _id: req.params.id, schoolId: req.schoolId });
     if (!y) return res.status(404).json({ error: 'Not found' });
     if (req.body.isCurrent) await AcademicYear.updateMany({ schoolId: req.schoolId, _id: { $ne: y._id }, isCurrent: true }, { isCurrent: false });
-    Object.assign(y, req.body);
+    applyAllowed(y, req.body, ['name', 'startDate', 'endDate', 'isCurrent']);
     await y.save();
     logAudit({ schoolId: req.schoolId, actorType: 'admin', actorId: req.session.admin_id, action: 'academic_year_update', targetType: 'academicYear', targetId: String(y._id) });
     res.json({ academicYear: y });
@@ -114,7 +124,8 @@ router.put('/terms/:id', requireAcademicEdit, schoolOnly, async (req, res) => {
   try {
     const t = await Term.findOne({ _id: req.params.id, schoolId: req.schoolId });
     if (!t) return res.status(404).json({ error: 'Not found' });
-    Object.assign(t, req.body); await t.save();
+    applyAllowed(t, req.body, ['academicYearId', 'name', 'startDate', 'endDate', 'order']);
+    await t.save();
     res.json({ term: t });
   } catch  { res.status(500).json({ error: 'Server error' }); }
 });
@@ -148,7 +159,8 @@ router.put('/semesters/:id', requireAcademicEdit, schoolOnly, async (req, res) =
   try {
     const s = await Semester.findOne({ _id: req.params.id, schoolId: req.schoolId });
     if (!s) return res.status(404).json({ error: 'Not found' });
-    Object.assign(s, req.body); await s.save(); res.json({ semester: s });
+    applyAllowed(s, req.body, ['termId', 'name', 'startDate', 'endDate', 'order']);
+    await s.save(); res.json({ semester: s });
   } catch  { res.status(500).json({ error: 'Server error' }); }
 });
 router.delete('/semesters/:id', requireAcademicEdit, schoolOnly, async (req, res) => {
@@ -188,7 +200,8 @@ router.put('/grade-scales/:id', requireAcademicEdit, schoolOnly, async (req, res
   try {
     const gs = await GradeScale.findOne({ _id: req.params.id, schoolId: req.schoolId });
     if (!gs) return res.status(404).json({ error: 'Not found' });
-    Object.assign(gs, req.body); await gs.save(); res.json({ gradeScale: gs });
+    applyAllowed(gs, req.body, ['gradeLevel', 'gradeLetter', 'minScore', 'maxScore', 'points', 'isPass', 'order']);
+    await gs.save(); res.json({ gradeScale: gs });
   } catch  { res.status(500).json({ error: 'Server error' }); }
 });
 router.delete('/grade-scales/:id', requireAcademicEdit, schoolOnly, async (req, res) => {

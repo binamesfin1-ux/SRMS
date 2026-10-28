@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
 import api from '../../api';
 import { useRoleFlags } from '../../utils/portal';
 import { useAuth } from '../../context/AuthContext';
+import RowMenu from '../../components/ui/RowMenu';
+import ExamOversight from './exams/ExamOversight';
 import '../pages.css';
 
 // datetime-local speaks "YYYY-MM-DDTHH:MM" and always means the viewer's own
@@ -18,7 +19,7 @@ const toLocalInput = (value) => {
 };
 
 export default function Exams() {
-  const { isDirector, base } = useRoleFlags();
+  const { isDirector, base, canAuthorExams } = useRoleFlags();
   const { session } = useAuth();
   const [exams, setExams] = useState([]);
   const [subjects, setSubjects] = useState([]);
@@ -40,7 +41,10 @@ export default function Exams() {
 
   useEffect(() => {
     fetchExams();
-    api.get('/admin/subjects').then(res => setSubjects(res.data.subjects || [])).catch(() => {});
+    // Only the subjects assigned to this account (the whole catalogue for the
+    // director, academics and a higher exam creator). A teacher creates exams
+    // for their own subjects, never the school's entire catalogue.
+    api.get('/admin/my-subjects').then(res => setSubjects(res.data.subjects || [])).catch(() => {});
   }, []);
 
   const resetForm = () => {
@@ -153,6 +157,11 @@ export default function Exams() {
     } catch (e) { alert(e.response?.data?.error || 'Failed to update release.'); }
   };
 
+  const isOversightRole = isDirector || session?.role === 'academics';
+  if (isOversightRole) {
+    return <ExamOversight />;
+  }
+
   // The schedule is shown next to the status because "Pending" alone is
 // ambiguous — it can mean waiting for a teacher, or waiting for a clock.
   const statusBadge = (s, scheduledStart, scheduledEnd) => {
@@ -172,16 +181,33 @@ export default function Exams() {
 
   const subjectName = (id) => subjects.find(s => s._id === id)?.name || '—';
 
+  // Teachers with assigned subjects, or a flagged higher exam creator, may
+  // author exams. Everyone else -- the director and the academic coordinator
+  // included -- reads them.
+  const canManage = canAuthorExams(subjects.length);
+  const subjectlessTeacher = !isDirector && session?.role !== 'academics'
+    && session?.higher_exam_creator !== true && subjects.length === 0;
+
   if (loading) return <div className="spinner" />;
 
   return (
     <div className="page">
       <div className="page-head">
         <h1 className="page-title">Exams</h1>
-        {!isDirector && <button className="btn btn-primary" onClick={openCreate}>+ Create Exam</button>}
+        {canManage && <button className="btn btn-primary" onClick={openCreate}>+ Create Exam</button>}
       </div>
 
-      {showForm && !isDirector && (
+      {!canManage && (
+        <div className="glass panel mb-4" style={{ borderColor: 'var(--border)' }}>
+          <div className="text-muted" style={{ fontSize: 13 }}>
+            {subjectlessTeacher
+              ? 'You have no subjects assigned yet, so you cannot create exams. Ask the academic coordinator to assign you a subject.'
+              : 'Directors and academic coordinators review exams read-only. Exams are created by the teachers who have subjects assigned to them.'}
+          </div>
+        </div>
+      )}
+
+      {showForm && canManage && (
         <div className="glass panel mb-4">
           <h3 className="panel-title">{editingId ? 'Edit Exam' : 'New Exam'}</h3>
           <form onSubmit={submitForm} className="form-grid">
@@ -380,52 +406,22 @@ export default function Exams() {
                       {relStatus === 'hidden' && <span className="tag tag-red">Hidden</span>}
                     </td>
                     <td>
-                      <div className="flex gap-2" style={{ flexWrap: 'wrap' }}>
-                        <Link to={`${base}/exam-questions/${ex._id}`} className="btn btn-sm btn-outline">Questions</Link>
-                        <Link to={`${base}/exam-results/${ex._id}`} className="btn btn-sm btn-outline">Results</Link>
-                        <Link
-                          to={`${base}/exam-live/${ex._id}`}
-                          className="btn btn-sm"
-                          style={{
-                            background: 'linear-gradient(135deg, var(--danger), var(--amber))',
-                            color: '#fff', border: 'none'
-                          }}
-                          title="Live monitoring — real-time scoreboard, cheat alerts and violations"
-                        >
-                          ● Live Monitor
-                        </Link>
-                        {canRelease && relStatus !== 'released' && (
-                          <button className="btn btn-sm btn-success" onClick={() => releaseNow(ex._id)}>Release Now</button>
-                        )}
-                        {canRelease && (
-                          <button className="btn btn-sm btn-outline" onClick={() => scheduleOrHide(ex)}>Schedule/Hide</button>
-                        )}
-{ex.status !== 'active' && (
-                    <button className="btn btn-sm btn-success" onClick={() => setExamStatus(ex._id, 'active')}>
-                      {ex.status === 'closed' ? 'Reopen Exam' : 'Start Exam'}
-                    </button>
-                  )}
-                  {ex.status === 'active' && (
-                    <button className="btn btn-sm btn-danger" onClick={() => setExamStatus(ex._id, 'closed')}>
-                      Close Exam
-                    </button>
-                  )}
-                        {!isDirector && (
-                          <>
-                            <button className="btn btn-sm btn-outline" onClick={() => openEdit(ex)}>Edit</button>
-                            {ex.scheduledStart && (
-                              <button
-                                className="btn btn-sm btn-outline"
-                                onClick={() => clearSchedule(ex)}
-                                title="Remove the automatic open/close times and manage this exam by hand"
-                              >
-                                Clear Schedule
-                              </button>
-                            )}
-                            <button className="btn btn-sm btn-danger" onClick={() => deleteExam(ex._id)}>Delete</button>
-                          </>
-                        )}
-                      </div>
+                      <RowMenu items={[
+                        { label: 'Questions', to: `${base}/exam-questions/${ex._id}` },
+                        { label: 'Results', to: `${base}/exam-results/${ex._id}` },
+                        { label: 'Live Monitor', to: `${base}/exam-live/${ex._id}` },
+                        canRelease && { divider: true },
+                        canRelease && { label: 'Release results now', onClick: () => releaseNow(ex._id) },
+                        canRelease && { label: 'Schedule / hide results…', onClick: () => scheduleOrHide(ex) },
+                        canManage && { divider: true },
+                        canManage && (ex.status !== 'active'
+                          ? { label: ex.status === 'closed' ? 'Reopen exam' : 'Start exam', onClick: () => setExamStatus(ex._id, 'active') }
+                          : { label: 'Close exam', onClick: () => setExamStatus(ex._id, 'closed') }),
+                        canManage && { divider: true },
+                        canManage && { label: 'Edit', onClick: () => openEdit(ex) },
+                        canManage && ex.scheduledStart && { label: 'Clear schedule', onClick: () => clearSchedule(ex) },
+                        canManage && { label: 'Delete', danger: true, onClick: () => deleteExam(ex._id) }
+                      ]} />
                     </td>
                   </tr>
                   );

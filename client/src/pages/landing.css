@@ -6,6 +6,7 @@
 }
 .landing-nav.scrolled { background: var(--surface-navy); backdrop-filter: blur(12px); box-shadow: var(--shadow-sm); padding: 10px 0; }
 .nav-inner { display: flex; align-items: center; justify-content: space-between; }
+.nav-brand { display: inline-flex; align-items: center; gap: 9px; }
 .brand-grad {
   font-family: 'Outfit'; font-size: 24px; font-weight: 700;
   background: linear-gradient(135deg, var(--primary), var(--secondary));
@@ -36,7 +37,9 @@
 
 /* ---------- Hero ---------- */
 .hero { padding: 180px 0 60px; text-align: center; position: relative; z-index: 1; }
+.hero-inner { max-width: 960px; margin: 0 auto; }
 .hero-title { font-size: clamp(36px, 5vw, 56px); font-weight: 700; max-width: 860px; margin: 20px auto; line-height: 1.15; }
+.hero-stats .stat-item { display: inline-block; }
 .grad-hl {
   background: linear-gradient(120deg, var(--primary), var(--secondary), var(--accent), var(--primary));
   background-size: 250% auto; -webkit-background-clip: text; -webkit-text-fill-color: transparent;
@@ -244,3 +247,4 @@
 @keyframes spin { to { transform: rotate(360deg); } }
 .skill-badges { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 14px; }
 .skill-badge { padding: 7px 16px; border-radius: 999px; background: rgba(59,130,246,.12); border: 1px solid rgba(59,130,246,.3); font-size: 13px; font-weight: 600; }
+.stats-panel { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 18px; text-align: center; padding: 30px; }

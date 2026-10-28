@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import api from '../../api';
 import { CriteriaSummary } from '../../components/Rating';
+import RowMenu from '../../components/ui/RowMenu';
 import '../pages.css';
 
 const TARGET_TYPES = [
@@ -19,7 +20,9 @@ const SUMMARY_TABS = [
   { key: 'learningResource', label: 'Resources' },
 ];
 
-export default function RatingCriteria() {
+// `embedded` drops the page chrome so the whole configuration can live inside
+// the Settings page (item 4a) instead of needing its own nav entry.
+export default function RatingCriteria({ embedded = false }) {
   const [criteria, setCriteria] = useState([]);
   const [restrictions, setRestrictions] = useState({}); // { targetType: [grades] }
   const [summary, setSummary] = useState({ teachers: [], subjects: [], exams: [], services: [], resources: [] });
@@ -94,7 +97,7 @@ export default function RatingCriteria() {
     }));
   };
 
-  if (loading) return <div className="page fade-in"><div className="spinner" /></div>;
+  if (loading) return <div className={embedded ? '' : 'page fade-in'}><div className="spinner" /></div>;
 
   const summaryData = {
     teacher: summary.teachers || [],
@@ -106,8 +109,8 @@ export default function RatingCriteria() {
   const activeSummary = summaryData[activeSummaryKey] || [];
 
   return (
-    <div className="page fade-in">
-      <h2 className="page-title" style={{ marginBottom: 12 }}>Ratings Configuration</h2>
+    <div className={embedded ? '' : 'page fade-in'}>
+      {!embedded && <h2 className="page-title" style={{ marginBottom: 12 }}>Ratings Configuration</h2>}
       {msg && <div className="glass panel mb-4" style={{ borderColor: 'var(--accent)' }}><div className="success-text">{msg}</div></div>}
       {err && <div className="glass panel mb-4" style={{ borderColor: 'var(--danger)' }}><div className="error-text">{err}</div></div>}
 
@@ -160,11 +163,14 @@ export default function RatingCriteria() {
                         <span style={{ fontSize: 10, padding: '2px 8px', borderRadius: 8, background: c.active ? 'rgba(34,197,94,.15)' : 'rgba(239,68,68,.15)', color: c.active ? 'var(--green)' : 'var(--danger)' }}>
                           {c.active ? 'Active' : 'Inactive'}
                         </span>
-                        <button className="btn btn-sm btn-ghost" onClick={() => toggleActive(c._id, c.active)}>
-                          {c.active ? 'Deactivate' : 'Activate'}
-                        </button>
-                        <button className="btn btn-sm btn-ghost" onClick={() => { setEditId(c._id); setEditForm({ name: c.name, order: c.order }); }}>✏️</button>
-                        <button className="btn btn-sm btn-danger" onClick={() => deleteCriterion(c._id)}>✕</button>
+                        <RowMenu
+                          title="Criterion actions"
+                          items={[
+                            { label: c.active ? 'Deactivate' : 'Activate', key: 'toggle', onClick: () => toggleActive(c._id, c.active) },
+                            { label: 'Edit', key: 'edit', onClick: () => { setEditId(c._id); setEditForm({ name: c.name, order: c.order }); } },
+                            { label: 'Delete', key: 'delete', danger: true, onClick: () => deleteCriterion(c._id) }
+                          ]}
+                        />
                       </>
                     )}
                   </div>

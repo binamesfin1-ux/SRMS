@@ -5,7 +5,8 @@ const { assessExamBehavior } = require('./behavior');
 const { updateBehaviorScore } = require('./behavior');
 
 async function gradeExam(session, exam, isAutoSubmit = false) {
-  if (!session || session.status === 'submitted') return { score: session.score, earned: 0, total: 0 };
+  if (!session) return { score: null, earned: 0, total: 0 };
+  if (session.status === 'submitted') return { score: session.score, earned: 0, total: 0 };
 
   const questions = await ExamQuestion.find({ examId: exam._id });
   let earned = 0;
@@ -34,7 +35,9 @@ async function gradeExam(session, exam, isAutoSubmit = false) {
         correctIdx = Number(correctRaw);
       }
       const studentIdx = parseInt(studentAnswer, 10);
-      isCorrect = Number.isInteger(studentIdx) && studentIdx === correctIdx;
+      // correctIdx is -1 when the key is missing or matches no option. Without the
+      // >= 0 guard a submitted "-1" would equal it and earn free points.
+      isCorrect = correctIdx >= 0 && Number.isInteger(studentIdx) && studentIdx === correctIdx;
     }
 
     const pointsEarned = isCorrect ? q.points : 0;
@@ -73,7 +76,6 @@ async function gradeExam(session, exam, isAutoSubmit = false) {
   // behavior impact from cheat flags
   const impact = assessExamBehavior(session.cheatFlags || 0);
   if (impact !== 0) {
-    await require('../models').Student.findOne({ schoolId: exam.schoolId, studentId: session.studentId });
     await updateBehaviorScore({
       schoolId: exam.schoolId,
       studentId: session.studentId,

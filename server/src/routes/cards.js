@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const QRCode = require('qrcode');
 
 const { Student, StudentCard, School } = require('../models');
-const { requireAdmin, requirePermission } = require('../middleware/auth');
+const { requireAdmin, requireStudent, requirePermission } = require('../middleware/auth');
 const { PERMISSIONS } = require('../auth/permissions');
 const { logAudit } = require('../services/audit');
 const { makeCardCode, verifyCardCode } = require('../utils/cardCode');
@@ -136,16 +136,42 @@ router.get('/roster', requireAdmin, requirePermission(PERMISSIONS.CARDS_VIEW), a
         if (withStatus === 'no-card') return true;
         return r.card && r.card.status === withStatus;
       })
-      // The QR encodes the card code and nothing else, rendered the same way
-      // the meal-card print did so the client print sheet is unchanged.
+      // The printed QR encodes the student's ID number, so a meal-station or
+      // gate scan resolves the student directly with no lookup table in the
+      // code. Rendered as an SVG the client print sheet can drop in as-is.
       .map(async (r) => ({
         ...r,
-        qr: r.card
-          ? await QRCode.toString(r.card.cardCode, { type: 'svg', margin: 1, width: 240 })
+        qr: r.studentId
+          ? await QRCode.toString(String(r.studentId), { type: 'svg', margin: 1, width: 240 })
           : null
       })));
 
     res.json({ date: now.toISOString(), count: rows.length, schoolName: school ? school.name : '', cards: rows });
+  } catch {
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// A student printing their own card from the profile screen. The QR holds the
+// student's ID number, so it scans at the meal station exactly like a
+// registrar-issued one; the response also carries their current card (or its
+// absence) so the printout can show validity.
+router.get('/me', requireStudent, async (req, res) => {
+  try {
+    const now = new Date();
+    const student = req.student;
+    const school = await School.findById(req.session.school_id).select('name').lean();
+    const card = await StudentCard.findOne({
+      schoolId: req.session.school_id, studentId: student.studentId
+    }).sort({ createdAt: -1 }).lean();
+    const qr = await QRCode.toString(String(student.studentId), { type: 'svg', margin: 1, width: 240 });
+
+    res.json({
+      schoolName: school && school.name ? school.name : '',
+      student: serializeStudent(student),
+      card: card ? serializeCard(card, now) : null,
+      qr
+    });
   } catch {
     res.status(500).json({ error: 'Server error' });
   }
@@ -274,37 +300,66 @@ router.post('/cards/:cardId/replace', requireAdmin, requirePermission(PERMISSION
     if (!student) return res.status(404).json({ error: 'Student not found in this school' });
 
     const wasActive = card.status === 'active';
-    card.status = wasActive ? 'revoked' : card.status;
-    card.reason = reason;
-    card.updatedAt = now;
-    card.history.push({ event: 'replaced', at: now, by: actorName(req), reason });
-    await card.save();
+    let sourceCard = card;
+    if (wasActive) {
+      // Flip the old card to revoked atomically. Two registrars replacing the
+      // same live card then race on this single update: one wins, the other
+      // sees null and is turned away instead of issuing a duplicate.
+      const revoked = await StudentCard.findOneAndUpdate(
+        { _id: card._id, schoolId: req.session.school_id, status: 'active' },
+        {
+          $set: { status: 'revoked', reason, updatedAt: now },
+          $push: { history: { event: 'replaced', at: now, by: actorName(req), reason } }
+        },
+        { new: true }
+      );
+      if (!revoked) return res.status(409).json({ error: 'This card was just replaced. Refresh and try again.' });
+      sourceCard = revoked;
+    } else {
+      // Already expired: nothing to retire, just record the supersession.
+      card.reason = reason;
+      card.updatedAt = now;
+      card.history.push({ event: 'replaced', at: now, by: actorName(req), reason });
+      await card.save();
+    }
 
     const replacement = new StudentCard({
       schoolId: req.session.school_id,
-      studentId: card.studentId,
-      cardCode: makeCardCode(req.session.school_id, card.studentId, now),
+      studentId: sourceCard.studentId,
+      cardCode: makeCardCode(req.session.school_id, sourceCard.studentId, now),
       status: 'active',
       kind: 'replacement',
       issuedAt: now,
       // A replacement inherits what is left of the old window when the old card
       // was still live; an already-expired card earns a full fresh window.
-      expiresAt: card.expiresAt && card.expiresAt > now
-        ? card.expiresAt
+      expiresAt: sourceCard.expiresAt && sourceCard.expiresAt > now
+        ? sourceCard.expiresAt
         : new Date(now.getTime() + DEFAULT_CARD_VALID_MS),
       issuedBy: actorName(req),
       reason,
-      previousCode: card.cardCode,
+      previousCode: sourceCard.cardCode,
       history: [{ event: 'issued', at: now, by: actorName(req), reason }]
     });
-    await replacement.save();
+    try {
+      await replacement.save();
+    } catch (err) {
+      // The new card could not be written (e.g. a live card already exists).
+      // Put the old card back so the student is never left without one.
+      if (wasActive) {
+        await StudentCard.updateOne({ _id: sourceCard._id, status: 'revoked' }, { $set: { status: 'active' } });
+      }
+      if (err && err.code === 11000) {
+        return res.status(409).json({ error: 'This student already has an active card.' });
+      }
+      throw err;
+    }
 
     await logAudit({
       schoolId: req.session.school_id, actorType: 'admin', actorId: req.session.admin_id,
       action: 'card_replaced', targetType: 'student', targetId: student.studentId,
       details: {
         name: `${student.firstName} ${student.lastName}`,
-        oldCardId: card._id, newCardId: replacement._id, reason
+        oldCardId: sourceCard._id, newCardId: replacement._id, reason
       }
     });
 
@@ -365,29 +420,40 @@ router.get('/students/:studentId/cards', requireAdmin, requirePermission(PERMISS
   }
 });
 
-// A scanner (or a "check this card" field) proves a code was really issued here
-// and is still live. Symmetric verification: the lookup is by code, then the
-// HMAC signature is re-verified so a tampered code fails even if it happened to
-// match a row.
+// A scanner (or a "check this card" field) proves a card was really issued
+// here and is still live. Printed cards carry the student's ID number, while
+// older cards and typed codes carry a signed token — try the HMAC signature
+// first, then fall back to looking the value up as a student ID.
 router.post('/verify', requireAdmin, requirePermission(PERMISSIONS.CARDS_VIEW), async (req, res) => {
   try {
     const code = String((req.body && req.body.code) || '').trim();
     if (!code) return res.status(400).json({ error: 'A card code is required.' });
 
     const now = new Date();
-    const check = verifyCardCode(code, req.session.school_id);
-    if (!check.ok) return res.json({ valid: false, reason: 'invalid' });
+    const schoolId = req.session.school_id;
 
-    const card = await StudentCard.findOne({ schoolId: req.session.school_id, cardCode: code });
-    if (!card) return res.json({ valid: false, reason: 'unknown' });
+    let card = null;
+    let student = null;
+    const check = verifyCardCode(code, schoolId);
+    if (check.ok) {
+      card = await StudentCard.findOne({ schoolId, cardCode: code });
+      if (card) student = await Student.findOne({ schoolId, studentId: card.studentId });
+    } else if (code.startsWith('v1.')) {
+      // Token-shaped but fails the signature — a tampered or foreign card.
+      return res.json({ valid: false, reason: 'invalid' });
+    } else {
+      student = await Student.findOne({ schoolId, studentId: code.toUpperCase() });
+      if (student) {
+        card = await StudentCard.findOne({ schoolId, studentId: student.studentId }).sort({ createdAt: -1 });
+      }
+    }
+
+    if (!card || !student) return res.json({ valid: false, reason: 'unknown' });
 
     const status = effectiveStatus(card, now);
     if (status !== 'active') {
       return res.json({ valid: false, reason: status });
     }
-
-    const student = await Student.findOne({ schoolId: req.session.school_id, studentId: card.studentId });
-    if (!student) return res.json({ valid: false, reason: 'unknown' });
 
     await logAudit({
       schoolId: req.session.school_id, actorType: 'admin', actorId: req.session.admin_id,

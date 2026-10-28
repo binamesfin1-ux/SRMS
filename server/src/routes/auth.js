@@ -9,8 +9,7 @@ const { generateWsToken } = require('../utils/tokens');
 const { sendResetEmail } = require('../utils/mailer');
 // These must be the configured limiters, not the factory. Importing the factory
 // by default meant every route silently fell back to a fresh per-path limiter.
-const { loginLimiter, resetLimiter, passwordChangeLimiter, resetLoginLimiter } = require('../middleware/rateLimit');
-const { schoolIsPremium } = require('../services/premium');
+const { loginLimiter, resetLimiter, passwordChangeLimiter } = require('../middleware/rateLimit');
 
 // If the student has an exam currently in progress, return its exam id so the
 // client can take them straight back to the exam after login (e.g. after a
@@ -24,15 +23,6 @@ async function getResumeExamId(schoolId, studentId) {
   } catch  {
     return null;
   }
-}
-
-// The director's per-workspace visibility preference. A missing value means
-// "visible", so accounts created before this field existed read as on.
-function workspaceVisibilityOf(admin) {
-  return {
-    academics: admin?.workspaceVisibility?.academics !== false,
-    registrar: admin?.workspaceVisibility?.registrar !== false
-  };
 }
 
 const COOKIE_OPTIONS = {
@@ -64,6 +54,35 @@ function staffLandingFor(role) {
   }
 }
 
+// The capability list a staff account actually holds: the role's permissions
+// plus anything its staff category grants (StaffCategory.permissions, set by
+// the director). Returned at login and on session restore so the client hides
+// exactly what the API refuses -- middleware/auth.js `requirePermission` applies
+// the same category grant on the server side.
+async function permissionsForStaff(admin) {
+  const { permissionsFor } = require('../auth/permissions');
+  const base = permissionsFor({
+    role: (admin && admin.role) || '',
+    higherExamCreator: !!(admin && admin.higherExamCreator)
+  });
+  if (!admin || !admin.categoryId) return base;
+  try {
+    const { StaffCategory } = require('../models');
+    // School-scoped on purpose: a category belongs to one school, and a stale or
+    // crafted categoryId must never pull another school's grants into this
+    // account's session.
+    const category = await StaffCategory.findOne({
+      _id: admin.categoryId,
+      schoolId: admin.schoolId
+    }).select('permissions').lean();
+    const extra = (category && Array.isArray(category.permissions)) ? category.permissions : [];
+    if (!extra.length) return base;
+    return [...new Set([...base, ...extra])];
+  } catch {
+    return base;
+  }
+}
+
 // NOTE: there is deliberately no passwordless student login. The legacy
 // `POST /student/login` endpoint authenticated on school + studentId + first and
 // last name alone, so anyone who knew a student's ID and name could take over
@@ -76,6 +95,11 @@ router.post('/admin/login', loginLimiter, async (req, res) => {
     if (!schoolId || !username || !password) {
       return res.status(400).json({ error: 'All fields are required.' });
     }
+    // Reject non-strings: an object like { $gt: '' } is truthy and would reach
+    // the query as a Mongoose operator (NoSQL injection).
+    if (typeof schoolId !== 'string' || typeof username !== 'string' || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Invalid Credentials.' });
+    }
 
     const admin = await Admin.findOne({ schoolId, username });
     if (!admin) return res.status(400).json({ error: 'Invalid Credentials.' });
@@ -87,7 +111,7 @@ router.post('/admin/login', loginLimiter, async (req, res) => {
     if (schoolForGate && schoolForGate.suspended) {
       return res.status(403).json({
         schoolSuspended: true,
-        reason: schoolForGate.suspensionReason || 'This school is currently suspended due to an unpaid subscription.'
+        reason: schoolForGate.suspensionReason || 'This school is currently suspended. Please contact your administrator.'
       });
     }
 
@@ -103,7 +127,8 @@ router.post('/admin/login', loginLimiter, async (req, res) => {
       full_name: admin.fullName,
       role: admin.role,
       homeroom_grade: admin.homeroomGrade,
-      homeroom_section: admin.homeroomSection
+      homeroom_section: admin.homeroomSection,
+      higher_exam_creator: admin.higherExamCreator === true
     });
 
     setTokenCookie(res, token);
@@ -118,10 +143,10 @@ router.post('/admin/login', loginLimiter, async (req, res) => {
         role: admin.role,
         homeroom_grade: admin.homeroomGrade,
         homeroom_section: admin.homeroomSection,
-        is_premium: !!(schoolForGate && (schoolForGate.isPremium || (schoolForGate.premium && schoolForGate.premium.active))),
-        permissions: require('../auth/permissions').permissionsFor({ role: admin.role })
+        higher_exam_creator: admin.higherExamCreator === true,
+        permissions: await permissionsForStaff(admin)
       },
-        redirect: schoolForGate.suspended ? '/admin/billing' : staffLandingFor(admin.role)
+        redirect: staffLandingFor(admin.role)
       });
     } catch (err) {
     console.error(err);
@@ -133,6 +158,11 @@ router.post('/superadmin/login', loginLimiter, async (req, res) => {
   try {
     const { username, password } = req.body;
     if (!username || !password) return res.status(400).json({ error: 'All fields are required.' });
+    // Reject non-strings so an object cannot reach the query as a Mongoose
+    // operator (NoSQL injection).
+    if (typeof username !== 'string' || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Invalid Credentials.' });
+    }
 
     const superAdmin = await SuperAdmin.findOne({ username });
     if (!superAdmin) return res.status(400).json({ error: 'Invalid Credentials.' });
@@ -229,6 +259,12 @@ router.post('/login', loginLimiter, async (req, res) => {
     if (!username || !password) {
       return res.status(400).json({ error: 'Username and password are required.' });
     }
+    // Reject non-strings so an object cannot reach the query as a Mongoose
+    // operator (NoSQL injection). schoolId may legitimately be absent or empty.
+    if (typeof username !== 'string' || typeof password !== 'string'
+      || (schoolId != null && typeof schoolId !== 'string')) {
+      return res.status(400).json({ error: 'Invalid credentials.' });
+    }
 
     // ---- Platform Owner (Super Admin) ----
     if (!schoolId || schoolId === '__superadmin__') {
@@ -243,7 +279,6 @@ router.post('/login', loginLimiter, async (req, res) => {
         must_change_password: sa.mustChangePassword
       });
       setTokenCookie(res, token);
-      resetLoginLimiter(req);
       return res.json({
         login: true, portal: 'superadmin', token,
         must_change_password: sa.mustChangePassword,
@@ -253,17 +288,16 @@ router.post('/login', loginLimiter, async (req, res) => {
 
     const school = await School.findById(schoolId);
     if (!school) return res.status(400).json({ error: 'Invalid credentials.' });
-    const isPremium = !!(school.isPremium || (school.premium && school.premium.active));
 
     // ---- Admin / Director / Teacher ----
     const admin = await Admin.findOne({ schoolId, username });
     if (admin && (await bcrypt.compare(password, admin.passwordHash))) {
       if (school.suspended && admin.role !== 'admin') {
         // Teachers cannot use the platform while the school is suspended, but the
-        // director must still log in to reach billing and restore the school.
+        // director must still log in to manage the school.
         return res.status(403).json({
           schoolSuspended: true,
-          reason: school.suspensionReason || 'This school is currently suspended due to an unpaid subscription.'
+          reason: school.suspensionReason || 'This school is currently suspended.'
         });
       }
       admin.isOnline = true;
@@ -272,24 +306,26 @@ router.post('/login', loginLimiter, async (req, res) => {
       const token = signToken({
         portal: 'admin', school_id: schoolId, admin_id: admin._id,
         username: admin.username, full_name: admin.fullName, role: admin.role,
-        homeroom_grade: admin.homeroomGrade, homeroom_section: admin.homeroomSection
+        homeroom_grade: admin.homeroomGrade, homeroom_section: admin.homeroomSection,
+        higher_exam_creator: admin.higherExamCreator === true
       });
       setTokenCookie(res, token);
-      resetLoginLimiter(req);
       return res.json({
         login: true, portal: 'admin', token,
         schoolSuspended: !!school.suspended,
         admin: {
           school_id: schoolId, admin_id: admin._id, full_name: admin.fullName,
           role: admin.role, homeroom_grade: admin.homeroomGrade, homeroom_section: admin.homeroomSection,
-          workspace_visibility: workspaceVisibilityOf(admin),
-          is_premium: isPremium,
+          higher_exam_creator: admin.higherExamCreator === true,
+          // School branding, so the shell can render the sidebar logo on the
+          // first paint instead of fetching it after mount.
+          school_logo: school.logo || '',
           // Sent at login so the shell can render the right navigation on the
           // first paint, instead of fetching capabilities after the fact and
           // flashing links the account cannot use.
-          permissions: require('../auth/permissions').permissionsFor({ role: admin.role })
+          permissions: await permissionsForStaff(admin)
         },
-        redirect: school.suspended ? '/admin/billing' : staffLandingFor(admin.role)
+        redirect: staffLandingFor(admin.role)
       });
     }
 
@@ -299,7 +335,7 @@ router.post('/login', loginLimiter, async (req, res) => {
       if (school.suspended) {
         return res.status(403).json({
           schoolSuspended: true,
-          reason: school.suspensionReason || 'This school is currently suspended due to an unpaid subscription.'
+          reason: school.suspensionReason || 'This school is currently suspended. Please contact your administrator.'
         });
       }
       if (student.isSuspended) {
@@ -320,7 +356,6 @@ router.post('/login', loginLimiter, async (req, res) => {
         must_change_password: student.mustChangePassword !== false
       });
       setTokenCookie(res, token);
-      resetLoginLimiter(req);
       const resumeExamId = await getResumeExamId(schoolId, student.studentId);
       return res.json({
         login: true, portal: 'student', token, ws_token: wsToken,
@@ -328,7 +363,8 @@ router.post('/login', loginLimiter, async (req, res) => {
         student: {
           school_id: schoolId, student_id: student.studentId,
           first_name: student.firstName, last_name: student.lastName,
-          is_premium: isPremium
+          // School branding for the student shell's top bar.
+          school_logo: school.logo || ''
         },
         resumeExamId,
         redirect: resumeExamId
@@ -343,7 +379,7 @@ router.post('/login', loginLimiter, async (req, res) => {
       if (school.suspended) {
         return res.status(403).json({
           schoolSuspended: true,
-          reason: school.suspensionReason || 'This school is currently suspended due to an unpaid subscription.'
+          reason: school.suspensionReason || 'This school is currently suspended. Please contact your administrator.'
         });
       }
       parent.isOnline = true;
@@ -354,13 +390,14 @@ router.post('/login', loginLimiter, async (req, res) => {
         full_name: parent.fullName, must_change_password: parent.mustChangePassword
       });
       setTokenCookie(res, token);
-      resetLoginLimiter(req);
       return res.json({
         login: true, portal: 'parent', token,
         must_change_password: parent.mustChangePassword,
         parent: {
           school_id: schoolId, username: parent.username, full_name: parent.fullName,
-          student_ids: parent.studentIds || []
+          student_ids: parent.studentIds || [],
+          // School branding for the family sidebar.
+          school_logo: school.logo || ''
         },
         redirect: parent.mustChangePassword ? '/parent/change-password' : '/parent/dashboard'
       });
@@ -408,18 +445,37 @@ router.get('/me', async (req, res) => {
   // a student suspended after logging in is immediately routed to the
   // suspended screen on session restore instead of the dashboard.
   const session = { ...payload, resumeExamId };
-  // Pro plan state, read live, so the client can show/hide AI features without a
-  // separate request. The server still gates every AI endpoint on its own.
-  try {
-    session.is_premium = await schoolIsPremium(payload.school_id);
-  } catch  { /* non-fatal */ }
+  // School branding for every portal's shell, read live so a logo change shows
+  // up on the next session restore instead of at the next login.
+  if (payload.school_id) {
+    try {
+      const school = await School.findById(payload.school_id).select('logo').lean();
+      session.school_logo = (school && school.logo) || '';
+    } catch  { /* non-fatal */ }
+  }
   if (payload.portal === 'student') {
     try {
       const student = await Student.findOne({ schoolId: payload.school_id, studentId: payload.student_id });
-      if (student) {
-        session.is_suspended = !!student.isSuspended;
-        session.suspension_reason = student.suspensionReason || '';
+      if (!student) {
+        // The account no longer exists under this session's school: it was
+        // deleted, or transferred to another school. Either way the token is
+        // stale — sign the session out so the next login resolves the account
+        // where it now lives instead of showing pages scoped to a school the
+        // student has left.
+        return res.json({ loggedIn: false });
       }
+      session.is_suspended = !!student.isSuspended;
+      session.suspension_reason = student.suspensionReason || '';
+      // Read live, like the suspension flag: the token's copy goes stale when an
+      // admin resets the password (or after a change-password request), and a
+      // stale `true` would trap the student in forced mode where the form hides
+      // the current-password field the API then demands.
+      session.must_change_password = student.mustChangePassword !== false;
+      // Live, so a profile name change shows after reload instead of waiting
+      // for the next login to mint a fresh token.
+      session.first_name = student.firstName;
+      session.last_name = student.lastName;
+      session.profile_image = student.profileImage || '';
     } catch  { /* non-fatal */ }
   }
   if (payload.portal === 'admin') {
@@ -432,20 +488,45 @@ router.get('/me', async (req, res) => {
     try {
       const { permissionsFor } = require('../auth/permissions');
       const admin = await Admin.findOne({ _id: payload.admin_id, schoolId: payload.school_id })
-        .select('role isActive workspaceVisibility').lean();
+        .select('role isActive fullName categoryId profileImage higherExamCreator').lean();
       session.role = admin ? admin.role : payload.role;
       session.is_active = admin ? admin.isActive !== false : true;
-      session.workspace_visibility = admin ? workspaceVisibilityOf(admin) : undefined;
-      session.permissions = permissionsFor({ role: session.role });
+      // A higher exam creator (the regional exam account) carries its flag on
+      // the client session so pages can render authoring controls for it.
+      session.higher_exam_creator = admin ? admin.higherExamCreator === true : false;
+      // The shell's account chip shows this, so it rides along with the other
+      // live account fields rather than costing a second request per page load.
+      session.profile_image = admin ? (admin.profileImage || '') : '';
+      // Role permissions plus whatever the staff category grants, so the UI
+      // hides nothing the API now allows.
+      session.permissions = admin
+        ? await permissionsForStaff(admin)
+        : permissionsFor({ role: session.role });
+      // The token's copy goes stale the moment the staff member renames
+      // themselves on the Profile page; this keeps the header name truthful.
+      if (admin && admin.fullName) session.full_name = admin.fullName;
     } catch  { /* non-fatal */ }
   }
   if (payload.portal === 'parent') {
     try {
       const parent = await Parent.findOne({ schoolId: payload.school_id, username: payload.username });
-      if (parent) {
-        session.student_ids = parent.studentIds || [];
-        session.must_change_password = parent.mustChangePassword;
+      if (!parent) {
+        // Same staleness rule as students: the guardian was deleted or moved to
+        // another school with their child, so this token's school no longer
+        // holds the account. Sign out and let the next login find it.
+        return res.json({ loggedIn: false });
       }
+      session.student_ids = parent.studentIds || [];
+      session.must_change_password = parent.mustChangePassword;
+      if (parent.fullName) session.full_name = parent.fullName;
+      session.profile_image = parent.profileImage || '';
+    } catch  { /* non-fatal */ }
+  }
+  if (payload.portal === 'superadmin') {
+    try {
+      const sa = await SuperAdmin.findById(payload.super_admin_id).select('fullName profileImage').lean();
+      if (sa && sa.fullName) session.full_name = sa.fullName;
+      session.profile_image = sa ? (sa.profileImage || '') : '';
     } catch  { /* non-fatal */ }
   }
   res.json({ loggedIn: true, session });
@@ -453,7 +534,9 @@ router.get('/me', async (req, res) => {
 
 router.get('/schools', async (req, res) => {
   const schools = await School.find().sort({ createdAt: -1 });
-  res.json({ schools: schools.map(s => ({ _id: s._id, name: s.name, isPremium: s.isPremium || (s.premium && s.premium.active) })) });
+  // logo rides along so the login card can head itself with the selected
+  // school's branding.
+  res.json({ schools: schools.map(s => ({ _id: s._id, name: s.name, logo: s.logo || '' })) });
 });
 
 // Public: a new school can request to join the platform.

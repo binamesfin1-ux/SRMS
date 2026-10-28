@@ -211,7 +211,10 @@ const REGISTRAR_PERMISSIONS = [
   P.SETTINGS_VIEW
 ];
 
-// The academic coordinator owns curriculum, structure, exams and results.
+// The academic coordinator owns curriculum, structure and exam oversight.
+// Exam *authoring* is deliberately not here: exams are written by teachers who
+// have subjects assigned to them, or by a flagged higher exam creator. The
+// coordinator reads and schedules but does not create papers.
 const ACADEMICS_PERMISSIONS = [
   P.STUDENTS_VIEW, P.STUDENTS_EXPORT, P.STUDENTS_HISTORY,
 
@@ -220,9 +223,12 @@ const ACADEMICS_PERMISSIONS = [
   P.TIMETABLE_VIEW, P.TIMETABLE_EDIT, P.PERIODS_MANAGE, P.ROOMS_MANAGE,
   P.TEACHER_ASSIGN,
 
-P.EXAMS_VIEW, P.EXAMS_MANAGE,
-P.RESULTS_ENTRY, P.RESULTS_REVIEW,
-P.ATTENDANCE_REPORT,
+  P.EXAMS_VIEW, P.EXAMS_MANAGE,
+  P.RESULTS_ENTRY, P.RESULTS_REVIEW,
+  // The coordinator validates reporting completeness, so they need to open the
+  // live class register read-only. Recording and correcting attendance stays
+  // with the homeroom teacher (`ATTENDANCE_RECORD` is still absent here).
+  P.ATTENDANCE_VIEW, P.ATTENDANCE_REPORT,
 
   P.TEACHERS_VIEW, P.TEACHERS_MANAGE,
   P.TRANSPORT_VIEW,
@@ -233,12 +239,13 @@ P.ATTENDANCE_REPORT,
 ];
 
 // A homeroom teacher owns their class day to day: register, homework, results
-// for their own students.
+// for their own students. They also author exams for the subjects assigned to
+// them -- the "teacher with an assigned subject" side of the exam-author rule.
 const HOMEROOM_TEACHER_PERMISSIONS = [
   P.STUDENTS_VIEW, P.STUDENTS_HISTORY,
   P.ATTENDANCE_VIEW, P.ATTENDANCE_RECORD,
   P.TIMETABLE_VIEW,
-  P.EXAMS_VIEW,
+  P.EXAMS_VIEW, P.EXAMS_MANAGE,
   P.RESULTS_ENTRY,
   P.ASSIGNMENTS_VIEW, P.ASSIGNMENTS_MANAGE, P.ASSIGNMENTS_GRADE,
   P.EVENTS_VIEW, P.EVENTS_MANAGE,
@@ -327,12 +334,16 @@ function can(role, permission) {
 /**
  * Same question, asked about a session rather than a bare role.
  *
+ * A session flagged `higherExamCreator` (set by requireAdmin from the live
+ * admin record) always holds academicData exams.manage, whatever its role says.
+ *
  * @param {object} session
  * @param {string} permission
  * @returns {boolean}
  */
 function sessionCan(session, permission) {
   if (!session) return false;
+  if (session.higherExamCreator === true && permission === P.EXAMS_MANAGE) return true;
   return can(resolveRole(session), permission);
 }
 
@@ -340,14 +351,19 @@ function sessionCan(session, permission) {
  * Every capability held by a role, for the client to hide what the server will
  * refuse anyway. Frontend hiding is a usability measure only -- the API is the
  * boundary -- but returning the list keeps the UI from offering buttons that
- * are guaranteed to fail.
+ * are guaranteed to fail. A flagged higher exam creator has exams.manage added
+ * on top of their role's list.
  *
  * @param {object} session
  * @returns {string[]}
  */
 function permissionsFor(session) {
   const role = resolveRole(session);
-  return ROLE_PERMISSIONS[role] ? [...ROLE_PERMISSIONS[role]] : [];
+  const list = ROLE_PERMISSIONS[role] ? [...ROLE_PERMISSIONS[role]] : [];
+  if (session && session.higherExamCreator === true && !list.includes(P.EXAMS_MANAGE)) {
+    list.push(P.EXAMS_MANAGE);
+  }
+  return list;
 }
 
 /**

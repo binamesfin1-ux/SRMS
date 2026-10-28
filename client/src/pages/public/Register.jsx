@@ -1,31 +1,25 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../api';
+import Icon from '../../components/Icon';
+import { EnrollSection, EnrollFile, EnrollNav, EnrollProgress } from '../../components/enroll';
+import { progressOf } from '../../components/enrollProgress';
 import '../pages.css';
+import '../enroll.css';
 
-const STEPS = [
-  { n: 1, label: 'Student' },
-  { n: 2, label: 'Parent' },
-  { n: 3, label: 'Grade' },
-  { n: 4, label: 'Account' },
-  { n: 5, label: 'Payment' },
-  { n: 6, label: 'Submit' }
-];
+// Both the file picker and the school's payment settings need the same ceilings
+// the server enforces, so an oversized upload is refused with a sentence before
+// it spends the round trip. Mirrors PHOTO_MB / DOC_MB in
+// server/src/utils/uploadLimits.js.
+const MAX_PHOTO_MB = 5;
+const MAX_DOC_MB = 10;
 
-function Field({ label, children }) {
-  return (
-    <div>
-      <label className="lb">{label}</label>
-      {children}
-    </div>
-  );
-}
+const PAY_METHODS = ['Receipt', 'Telebirr', 'CBE Birr', 'Bank Transfer', 'Mobile Banking'];
 
 export default function Register() {
   const [schools, setSchools] = useState([]);
   const [schoolId, setSchoolId] = useState('');
   const [settings, setSettings] = useState(null);
-  const [pg, setPg] = useState(1);
   const [regId, setRegId] = useState(() => sessionStorage.getItem('eduos_reg_id') || '');
   // The server issues a per-registration applicantToken on the first save and
   // requires it on every later step. It is kept in sessionStorage (not a
@@ -40,27 +34,33 @@ export default function Register() {
   const [parent, setParent] = useState({ fullName: '', age: '', phone: '', email: '', occupation: '' });
   const [parentFayda, setParentFayda] = useState(null);
   const [gradeForm, setGradeForm] = useState({ grade: 9, section: 'A', stream: 'Natural Science', academicYear: String(new Date().getFullYear()) });
-  const [password, setPassword] = useState('');
-  const [confirm, setConfirm] = useState('');
   const [photo, setPhoto] = useState(null);
   const [reportCard, setReportCard] = useState(null);
   const [parentPhoto, setParentPhoto] = useState(null);
 
   const [payMethod, setPayMethod] = useState('Receipt');
   const [paid, setPaid] = useState(false);
-  const [receiptPath, setReceiptPath] = useState('');
   const [needsText, setNeedsText] = useState(false);
   const [rawText, setRawText] = useState('');
   const [reference, setReference] = useState('');
   const [amount, setAmount] = useState('');
   const [receiptFile, setReceiptFile] = useState(null);
-  const [uploading, setUploading] = useState(false);
+
+  const forgetRegistration = () => {
+    sessionStorage.removeItem('eduos_reg_id');
+    sessionStorage.removeItem('eduos_applicant_token');
+    setRegId('');
+    setToken('');
+  };
 
   useEffect(() => {
     api.get('/auth/schools').then(res => {
       const list = res.data.schools || [];
       setSchools(list);
-      if (list.length) setSchoolId(list[0]._id);
+      // Only seed a default when nothing is chosen yet. Writing list[0] blindly
+      // pointed a resumed draft at the first school, so the very next save came
+      // back as 403 "This registration belongs to a different school."
+      if (list.length) setSchoolId(prev => prev || list[0]._id);
     }).catch(() => {});
   }, []);
 
@@ -98,169 +98,172 @@ export default function Register() {
         }));
         if (reg.payment && reg.payment.reference) setReference(reg.payment.reference);
         if (reg.payment && reg.payment.amount != null) setAmount(String(reg.payment.amount));
-        setPg(Math.min(5, (reg.step || 2)));
       })
-      .catch(() => {});
+      .catch(err => {
+        if (cancelled) return;
+        // 403 = token no longer matches, 404 = the draft is gone (registrar
+        // cleaned it up). Either way the stored ids are dead weight: leaving
+        // them made every later save fail against a registration that does not
+        // exist. Anything else (offline, server hiccup) keeps the draft so the
+        // applicant does not lose what they typed.
+        const status = err.response?.status;
+        if (status === 403 || status === 404) forgetRegistration();
+      });
     return () => { cancelled = true; };
   }, [regId, token]);
 
   const paymentMode = settings ? settings.mode : null;
   const paymentRequired = paymentMode === 'required';
+  // Nothing to collect when the school is free. Until the settings load we show
+  // the section so the applicant is not surprised by it appearing mid-typing.
+  const payShown = paymentMode !== 'free';
+  // Streams only branch from Grade 11, so the field stays hidden below that.
+  const showStream = Number(gradeForm.grade) > 10;
 
-  const rememberRegistration = (reg, newToken) => {
-    const t = newToken || token;
-    if (t) {
-      setToken(t);
-      sessionStorage.setItem('eduos_applicant_token', t);
-    }
-    if (reg && reg._id) {
-      setRegId(reg._id);
-      sessionStorage.setItem('eduos_reg_id', reg._id);
-    }
+  const required = {
+    'School': !!schoolId,
+    'Student name': !!student.fullName.trim(),
+    'Student email': !!student.email.trim(),
+    'Parent name': !!parent.fullName.trim()
   };
+  if (paymentRequired) required['Receipt'] = !!(receiptFile || paid || reference);
+  const progress = progressOf(required);
 
-  const saveJson = async (payload) => {
-    setError('');
-    const res = await api.post('/registrar/registration', {
-      schoolId,
-      ...(regId ? { existingId: regId, applicantToken: token } : {}),
-      ...payload
-    });
-    const reg = res.data.registration;
-    rememberRegistration(reg, res.data.applicantToken);
-    return reg;
-  };
-
-  const uploadFile = async (name, file, existingId, step) => {
-    const fd = new FormData();
-    fd.append('schoolId', schoolId);
-    if (existingId) {
-      fd.append('existingId', existingId);
-      fd.append('applicantToken', token);
-    }
-    fd.append(name, file);
-    if (step) fd.append('step', String(step));
-    const res = await api.post('/registrar/registration', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
-    rememberRegistration(res.data.registration, res.data.applicantToken);
-    return res.data.registration;
-  };
-
-  const step1 = async (e) => {
-    e.preventDefault();
-    if (!student.fullName) return setError('Student full name is required.');
-    try {
-      const reg = await saveJson({ step: '2', studentInfo: { ...student, age: student.age ? Number(student.age) : undefined } });
-      const id = reg._id;
-      if (photo) await uploadFile('studentPhoto', photo, id, 2);
-      if (reportCard) await uploadFile('reportCard', reportCard, id, 2);
-      if (studentFayda) await uploadFile('studentFayda', studentFayda, id, 2);
-      setPg(2);
-    } catch (err) {
-      setError(err.response?.data?.error || 'Failed to save student details.');
-    }
-  };
-
-  const step2 = async (e) => {
-    e.preventDefault();
-    if (!parent.fullName) return setError('Parent/guardian full name is required.');
-    try {
-      const reg = await saveJson({ step: '3', parentInfo: { ...parent, age: parent.age ? Number(parent.age) : undefined } });
-      const id = reg._id;
-      if (parentPhoto) await uploadFile('parentPhoto', parentPhoto, id, 3);
-      if (parentFayda) await uploadFile('parentFayda', parentFayda, id, 3);
-      setPg(3);
-    } catch (err) {
-      setError(err.response?.data?.error || 'Failed to save parent details.');
-    }
-  };
-
-  const step3 = async (e) => {
-    e.preventDefault();
-    try {
-      await saveJson({ step: '4', ...gradeForm, grade: Number(gradeForm.grade) });
-      setPg(4);
-    } catch (err) {
-      setError(err.response?.data?.error || 'Failed to save grade details.');
-    }
-  };
-
-  const step4 = async (e) => {
-    e.preventDefault();
-    if (password.length < 6) return setError('Password must be at least 6 characters.');
-    if (password !== confirm) return setError('Passwords do not match.');
-    try {
-      await saveJson({ step: '5', password });
-      setPg(5);
-    } catch (err) {
-      setError(err.response?.data?.error || 'Failed to save account details.');
-    }
-  };
-
-  const uploadReceipt = async (e) => {
-    e.preventDefault();
-    setError('');
-    setSubmitting(true);
-    setUploading(true);
-    setNeedsText(false);
-    try {
-      const fd = new FormData();
-      fd.append('method', payMethod);
-      fd.append('applicantToken', token);
-      if (receiptFile) fd.append('receipt', receiptFile);
-      if (rawText) fd.append('rawText', rawText);
-      if (reference) fd.append('reference', reference);
-      const res = await api.post(`/registrar/registration/${regId}/payment`, fd, { headers: { 'Content-Type': 'multipart/form-data' } });
-      const p = res.data.registration ? res.data.registration.payment : {};
-      setPaid(true);
-      if (res.data.filePath) setReceiptPath(res.data.filePath);
-      if (res.data.needsText) {
-        setNeedsText(true);
-      } else {
-        if (p.amount) setAmount(String(p.amount));
-        if (p.reference) setReference(p.reference);
-        setPg(6);
-      }
-    } catch (err) {
-      setError(err.response?.data?.error || 'Failed to upload receipt.');
-    }
-    setSubmitting(false);
-    setUploading(false);
-  };
+  const navItems = [
+    { id: 'sec-school', label: 'School', done: !!schoolId },
+    { id: 'sec-student', label: 'Student', done: !!(student.fullName.trim() && student.email.trim()) },
+    { id: 'sec-parent', label: 'Guardian', done: !!parent.fullName.trim() },
+    { id: 'sec-grade', label: 'Grade', done: !!gradeForm.grade && !!gradeForm.section }
+  ];
+  if (payShown) navItems.push({ id: 'sec-payment', label: 'Payment', done: !paymentRequired || !!(receiptFile || paid || reference) });
+  navItems.push({ id: 'sec-review', label: 'Review', done: progress.done === progress.total });
 
   const submit = async (e) => {
     e.preventDefault();
     setError('');
     setSubmitting(true);
+
     try {
-      const res = await api.post(`/registrar/registration/${regId}/submit`, { applicantToken: token });
+      let activeId = regId;
+      let activeToken = token;
+
+      const remember = (reg, newToken) => {
+        const t = newToken || activeToken;
+        if (t) { setToken(t); sessionStorage.setItem('eduos_applicant_token', t); }
+        if (reg && reg._id) { setRegId(reg._id); sessionStorage.setItem('eduos_reg_id', reg._id); }
+        activeToken = t;
+        if (reg && reg._id) activeId = reg._id;
+      };
+
+      const persist = async (payload) => {
+        try {
+          const res = await api.post('/registrar/registration', {
+            schoolId,
+            ...(activeId ? { existingId: activeId, applicantToken: activeToken } : {}),
+            ...payload
+          });
+          remember(res.data.registration, res.data.applicantToken);
+          return res.data.registration;
+        } catch (err) {
+          // A stale draft pointed at another school would fail every save. Drop the
+          // ids so the next attempt starts a fresh application instead of looping.
+          if (err.response?.status === 403 && err.response?.data?.error?.includes('different school')) {
+            forgetRegistration();
+            throw new Error('That saved application belongs to a different school. Start a new application — nothing you typed on this screen was lost.');
+          }
+          throw err;
+        }
+      };
+
+      const sendFile = async (name, file, step) => {
+        const fd = new FormData();
+        fd.append('schoolId', schoolId);
+        if (activeId) {
+          fd.append('existingId', activeId);
+          fd.append('applicantToken', activeToken);
+        }
+        fd.append(name, file);
+        if (step) fd.append('step', String(step));
+        const res = await api.post('/registrar/registration', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
+        remember(res.data.registration, res.data.applicantToken);
+        return res.data.registration;
+      };
+
+      // On the receipt-text retry the details are already saved; only the
+      // payment pass runs again, so typed values are never sent twice needlessly.
+      if (!needsText) {
+        if (!schoolId) throw new Error('Choose a school first.');
+        if (!student.fullName.trim()) throw new Error('Student full name is required.');
+        if (!student.email.trim()) throw new Error('Student email is required — the school sends the login details there after approval.');
+        if (!parent.fullName.trim()) throw new Error('Parent/guardian full name is required.');
+
+        await persist({ step: '2', studentInfo: { ...student, age: student.age ? Number(student.age) : undefined } });
+        if (photo) await sendFile('studentPhoto', photo, 2);
+        if (reportCard) await sendFile('reportCard', reportCard, 2);
+        if (studentFayda) await sendFile('studentFayda', studentFayda, 2);
+
+        await persist({ step: '3', parentInfo: { ...parent, age: parent.age ? Number(parent.age) : undefined } });
+        if (parentPhoto) await sendFile('parentPhoto', parentPhoto, 3);
+        if (parentFayda) await sendFile('parentFayda', parentFayda, 3);
+
+        await persist({ step: '4', ...gradeForm, grade: Number(gradeForm.grade), stream: showStream ? gradeForm.stream : undefined });
+      }
+
+      if (payShown && (receiptFile || rawText || reference || paymentRequired)) {
+        if (paymentRequired && !receiptFile && !paid && !reference) {
+          throw new Error('This school requires a verified payment receipt. Attach your receipt to continue.');
+        }
+        const fd = new FormData();
+        fd.append('method', payMethod);
+        fd.append('applicantToken', activeToken);
+        if (receiptFile) fd.append('receipt', receiptFile);
+        if (rawText) fd.append('rawText', rawText);
+        if (reference) fd.append('reference', reference);
+        const res = await api.post(`/registrar/registration/${activeId}/payment`, fd, { headers: { 'Content-Type': 'multipart/form-data' } });
+        const p = (res.data.registration && res.data.registration.payment) || {};
+        if (res.data.needsText) {
+          setNeedsText(true);
+          setError('Receipt uploaded. It needs text verification — paste the amount and reference text from the receipt below, then submit again.');
+          setSubmitting(false);
+          return;
+        }
+        setPaid(true);
+        if (p.amount) setAmount(String(p.amount));
+        if (p.reference) setReference(p.reference);
+        setNeedsText(false);
+      }
+
+      const res = await api.post(`/registrar/registration/${activeId}/submit`, { applicantToken: activeToken });
       setSuccess(res.data.registration);
       // The draft is spent once it is with the registrar; drop the local
       // session keys so a later visit starts a clean application.
       sessionStorage.removeItem('eduos_reg_id');
       sessionStorage.removeItem('eduos_applicant_token');
     } catch (err) {
-      setError(err.response?.data?.error || 'Failed to submit registration.');
+      setError(err.response?.data?.error || err.message || 'Failed to submit registration.');
     }
     setSubmitting(false);
   };
 
-  const set = (fn) => (ev) => fn(ev.target.value);
-
   if (success) {
     return (
-      <div className="page fade-in" style={{ maxWidth: 560, margin: '0 auto', paddingTop: 40 }}>
-        <div className="glass panel">
-          <h1 className="panel-title" style={{ textAlign: 'center', fontSize: 20 }}>Registration Submitted</h1>
-          <div className="success-text" style={{ textAlign: 'center', marginBottom: 12 }}>Your request has been sent for review.</div>
-          <p className="text-muted" style={{ textAlign: 'center', marginBottom: 18 }}>
-            Request ID: <strong style={{ color: 'var(--text-main)' }}>{success._id}</strong> · Status: <strong style={{ color: 'var(--accent)' }}>{success.status}</strong>
+      <div className="page fade-in" style={{ paddingTop: 40 }}>
+        <div className="glass enroll-success">
+          <div className="enroll-success-icon"><Icon name="checkCircle" size={34} /></div>
+          <h1 className="enroll-hero-title" style={{ fontSize: 22 }}>Registration Submitted</h1>
+          <p className="text-muted" style={{ marginTop: 10 }}>
+            Your request has been sent for review.
           </p>
-          <p className="text-muted" style={{ textAlign: 'center', fontSize: 13 }}>
+          <p className="text-muted" style={{ marginTop: 10, marginBottom: 20 }}>
+            Request ID: <strong style={{ color: 'var(--text-main)' }}>{success._id}</strong> · Status:{' '}
+            <strong style={{ color: 'var(--accent)' }}>{success.status}</strong>
+          </p>
+          <p className="text-muted" style={{ fontSize: 13, marginBottom: 22 }}>
             The school will review your registration and email your credentials once approved.
           </p>
-          <div style={{ marginTop: 22, display: 'flex', justifyContent: 'center', gap: 12 }}>
-            <Link to="/welcome" className="btn btn-ghost btn-sm">← Back to home</Link>
-            <Link to="/login" className="btn btn-primary btn-sm">Go to sign in</Link>
+          <div style={{ display: 'flex', justifyContent: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <Link to="/welcome" className="btn btn-ghost">← Back to home</Link>
+            <Link to="/login" className="btn btn-primary">Go to sign in</Link>
           </div>
         </div>
       </div>
@@ -268,238 +271,305 @@ export default function Register() {
   }
 
   return (
-    <div className="page fade-in" style={{ maxWidth: 600, margin: '0 auto', paddingTop: 30 }}>
-      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 14 }}>
-        <h1 className="page-title">New Student Registration</h1>
-        <Link to="/welcome" className="btn btn-ghost btn-sm">← Back</Link>
-      </div>
-
-      <div className="glass panel" style={{ marginBottom: 16, padding: 16 }}>
-        <Field label="School">
-          <select value={schoolId} onChange={(e) => setSchoolId(e.target.value)}>
-            {schools.map(s => <option key={s._id} value={s._id}>{s.name}</option>)}
-          </select>
-        </Field>
-        {paymentMode && (
-          <p className="text-muted" style={{ fontSize: 12, marginTop: 8 }}>
-            Payment for this school: <strong>{paymentMode === 'required' ? 'Required' : paymentMode === 'free' ? 'Not required' : 'Optional'}</strong>
-            {settings && settings.amount > 0 && ` · ${settings.amount} ${settings.currency || 'ETB'}`}
-          </p>
-        )}
-      </div>
-
-      <div style={{ display: 'flex', gap: 6, marginBottom: 20, flexWrap: 'wrap' }}>
-        {STEPS.map(s => (
-          <span
-            key={s.n}
-            style={{
-              flex: 1, minWidth: 60, textAlign: 'center', padding: '6px 4px', borderRadius: 8,
-              fontSize: 11, fontWeight: 600,
-              background: s.n === pg ? 'linear-gradient(135deg, var(--primary), var(--secondary))' : 'rgba(255,255,255,.05)',
-              color: s.n === pg ? '#fff' : 'var(--text-muted)'
-            }}
-          >
-            {s.n}. {s.label}
-          </span>
-        ))}
-      </div>
-
-      {error && <div className="error-text" style={{ marginBottom: 14 }}>{error}</div>}
-
-      {pg === 1 && (
-        <form className="glass panel" onSubmit={step1} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <h2 className="panel-title">Step 1 · Student Details</h2>
-          <Field label="Full Name *">
-            <input value={student.fullName} onChange={set(v => setStudent({ ...student, fullName: v }))} placeholder="Full name" required />
-          </Field>
-          <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Field label="Age">
-              <input type="number" value={student.age} onChange={set(v => setStudent({ ...student, age: v }))} placeholder="Age" />
-            </Field>
-            <Field label="Phone">
-              <input value={student.phone} onChange={set(v => setStudent({ ...student, phone: v }))} placeholder="Phone" />
-            </Field>
-          </div>
-          <Field label="Email">
-            <input type="email" value={student.email} onChange={set(v => setStudent({ ...student, email: v }))} placeholder="Email" />
-          </Field>
-          <Field label="Fayda ID File (optional)">
-            <input type="file" accept="image/*,.pdf,.doc,.docx" onChange={(e) => setStudentFayda(e.target.files[0] || null)} />
-          </Field>
-          <Field label="Student Photo (optional)">
-            <input type="file" accept="image/*,.pdf,.doc,.docx" onChange={(e) => setPhoto(e.target.files[0] || null)} />
-          </Field>
-          <Field label="Previous Report Card (optional)">
-            <input type="file" accept="image/*,.pdf,.doc,.docx" onChange={(e) => setReportCard(e.target.files[0] || null)} />
-          </Field>
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <button type="submit" className="btn btn-primary">Next →</button>
-          </div>
-        </form>
-      )}
-
-      {pg === 2 && (
-        <form className="glass panel" onSubmit={step2} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <h2 className="panel-title">Step 2 · Parent / Guardian Details</h2>
-          <Field label="Full Name *">
-            <input value={parent.fullName} onChange={set(v => setParent({ ...parent, fullName: v }))} placeholder="Full name" required />
-          </Field>
-          <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Field label="Phone">
-              <input value={parent.phone} onChange={set(v => setParent({ ...parent, phone: v }))} placeholder="Phone" />
-            </Field>
-            <Field label="Age">
-              <input type="number" value={parent.age} onChange={set(v => setParent({ ...parent, age: v }))} placeholder="Age" />
-            </Field>
-          </div>
-          <Field label="Email">
-            <input type="email" value={parent.email} onChange={set(v => setParent({ ...parent, email: v }))} placeholder="Email" />
-          </Field>
-          <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Field label="Fayda ID File (optional)">
-              <input type="file" accept="image/*,.pdf,.doc,.docx" onChange={(e) => setParentFayda(e.target.files[0] || null)} />
-            </Field>
-            <Field label="Occupation (optional)">
-              <input value={parent.occupation} onChange={set(v => setParent({ ...parent, occupation: v }))} placeholder="Occupation" />
-            </Field>
-          </div>
-          <Field label="Parent Photo (optional)">
-            <input type="file" accept="image/*,.pdf,.doc,.docx" onChange={(e) => setParentPhoto(e.target.files[0] || null)} />
-          </Field>
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-            <button type="button" className="btn btn-ghost" onClick={() => setPg(1)}>← Back</button>
-            <button type="submit" className="btn btn-primary">Next →</button>
-          </div>
-        </form>
-      )}
-
-      {pg === 3 && (
-        <form className="glass panel" onSubmit={step3} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <h2 className="panel-title">Step 3 · Grade, Section & Stream</h2>
-          <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Field label="Grade (9–12)">
-              <select value={gradeForm.grade} onChange={(e) => setGradeForm({ ...gradeForm, grade: Number(e.target.value) })}>
-                {[9, 10, 11, 12].map(g => <option key={g} value={g}>{g}</option>)}
-              </select>
-            </Field>
-            <Field label="Section">
-              <input value={gradeForm.section} onChange={set(v => setGradeForm({ ...gradeForm, section: v }))} placeholder="e.g. A" />
-            </Field>
-          </div>
-          <Field label="Stream (for Grade 11–12)">
-            <select value={gradeForm.stream} onChange={(e) => setGradeForm({ ...gradeForm, stream: e.target.value })}>
-              <option value="Natural Science">Natural Science</option>
-              <option value="Social Science">Social Science</option>
-            </select>
-          </Field>
-          <Field label="Academic Year">
-            <input value={gradeForm.academicYear} onChange={set(v => setGradeForm({ ...gradeForm, academicYear: v }))} />
-          </Field>
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-            <button type="button" className="btn btn-ghost" onClick={() => setPg(2)}>← Back</button>
-            <button type="submit" className="btn btn-primary">Next →</button>
-          </div>
-        </form>
-      )}
-
-      {pg === 4 && (
-        <form className="glass panel" onSubmit={step4} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <h2 className="panel-title">Step 4 · Student Login Account</h2>
-          <Field label="Password (min 6 characters)">
-            <input type="password" value={password} onChange={set(setPassword)} placeholder="Create a password" autoComplete="new-password" />
-          </Field>
-          <Field label="Confirm Password">
-            <input type="password" value={confirm} onChange={set(setConfirm)} placeholder="Confirm password" autoComplete="new-password" />
-          </Field>
-          <p className="text-muted" style={{ fontSize: 12 }}>
-            This password will be used by the student to sign into the portal once the school approves this registration.
-          </p>
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-            <button type="button" className="btn btn-ghost" onClick={() => setPg(3)}>← Back</button>
-            <button type="submit" className="btn btn-primary">Next →</button>
-          </div>
-        </form>
-      )}
-
-      {pg === 5 && (
-        <form className="glass panel" onSubmit={uploadReceipt} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <h2 className="panel-title">Step 5 · Payment {paymentRequired ? '(Required)' : '(Optional)'}</h2>
-          {!paymentRequired && (
-            <p className="text-muted" style={{ fontSize: 13 }}>
-              Only complete this step if your school requires payment. You can skip it otherwise.
-            </p>
-          )}
-          {paymentRequired && (
-            <p className="text-muted" style={{ fontSize: 13 }}>
-              This school requires a verified payment receipt to complete registration.
-              {settings && ` Amount: ${settings.amount} ${settings.currency || 'ETB'}`}.
-            </p>
-          )}
-          <Field label="Payment Method">
-            <select value={payMethod} onChange={(e) => setPayMethod(e.target.value)}>
-              <option value="Receipt">Receipt</option>
-              <option value="Telebirr">Telebirr</option>
-              <option value="CBE Birr">CBE Birr</option>
-              <option value="Bank Transfer">Bank Transfer</option>
-              <option value="Mobile Banking">Mobile Banking</option>
-            </select>
-          </Field>
-          <Field label="Receipt Image/PDF">
-            <input type="file" accept="image/*,.pdf" onChange={(e) => setReceiptFile(e.target.files[0] || null)} />
-          </Field>
-          <Field label="Reference (optional)">
-            <input value={reference} onChange={set(setReference)} placeholder="Receipt reference number" />
-          </Field>
-          <Field label="Amount Paid (optional)">
-            <input type="number" value={amount} onChange={set(setAmount)} placeholder="Amount" />
-          </Field>
-          {needsText && receiptPath && (
+    <div className="page fade-in">
+      <div className="enroll-wrap">
+        <header className="enroll-hero">
+          <div className="enroll-hero-top">
             <div>
-              <p className="success-text" style={{ fontSize: 13, marginBottom: 6 }}>Receipt uploaded. It needs text verification — paste or type the receipt text below.</p>
-              <Field label="Receipt Text">
-                <textarea rows={4} value={rawText} onChange={(e) => setRawText(e.target.value)} placeholder="Paste the amount + reference text from the receipt" />
-              </Field>
+              <span className="enroll-hero-kicker">New Applicant</span>
+              <h1 className="enroll-hero-title">Student Registration</h1>
+              <p className="enroll-hero-sub">
+                One form, top to bottom. Fill in each section and submit — the school
+                reviews your application and emails the login details once approved.
+              </p>
             </div>
-          )}
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-            <button type="button" className="btn btn-ghost" onClick={() => setPg(4)}>← Back</button>
-            <div style={{ display: 'flex', gap: 10 }}>
-              {!paymentRequired && (
-                <button type="button" className="btn btn-ghost" onClick={() => setPg(6)}>Skip</button>
+            <Link to="/welcome" className="btn btn-ghost btn-sm">← Back</Link>
+          </div>
+          <EnrollProgress done={progress.done} total={progress.total} pct={progress.pct} label="Application completed" />
+        </header>
+
+        <div className="enroll-layout">
+          <EnrollNav items={navItems} />
+
+          <form onSubmit={submit} style={{ minWidth: 0 }}>
+            <EnrollSection
+              id="sec-school"
+              icon="building"
+              title="School"
+              subtitle="Choose the school this application is for."
+            >
+              <div className="form-grid">
+                <div className="form-field wide">
+                  <label>School <span className="req">*</span></label>
+                  <select
+                    value={schoolId}
+                    onChange={(e) => setSchoolId(e.target.value)}
+                    disabled={!!regId}
+                    style={regId ? { opacity: 0.65 } : undefined}
+                  >
+                    {schools.map(s => <option key={s._id} value={s._id}>{s.name}</option>)}
+                  </select>
+                  {regId && (
+                    <div className="text-muted" style={{ fontSize: 12 }}>
+                      The school is locked because this application has already been started.{' '}
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ padding: '2px 8px', fontSize: 12, display: 'inline' }}
+                        onClick={() => { forgetRegistration(); setError(''); }}
+                      >
+                        Start a new application
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+              {paymentMode && (
+                <p className="text-muted" style={{ fontSize: 12, marginTop: 12 }}>
+                  Payment for this school: <strong style={{ color: 'var(--text-main)' }}>
+                    {paymentMode === 'required' ? 'Required' : paymentMode === 'free' ? 'Not required' : 'Optional'}
+                  </strong>
+                  {settings && settings.amount > 0 && ` · ${settings.amount} ${settings.currency || 'ETB'}`}
+                </p>
               )}
-              <button type="submit" className="btn btn-primary" disabled={uploading || submitting}>
-                {uploading || submitting ? 'Uploading...' : needsText ? 'Verify & Continue' : 'Upload Receipt'}
+            </EnrollSection>
+
+            <EnrollSection
+              id="sec-student"
+              icon="user"
+              title="Student Details"
+              subtitle="The student's name and where the school can reach them."
+            >
+              <div className="form-grid">
+                <div className="form-field">
+                  <label>Full Name <span className="req">*</span></label>
+                  <input value={student.fullName} onChange={(e) => setStudent({ ...student, fullName: e.target.value })} placeholder="Full name" required />
+                </div>
+                <div className="form-field">
+                  <label>Age</label>
+                  <input type="number" min="5" max="25" value={student.age} onChange={(e) => setStudent({ ...student, age: e.target.value })} placeholder="Age" />
+                </div>
+                <div className="form-field">
+                  <label>Phone</label>
+                  <input value={student.phone} onChange={(e) => setStudent({ ...student, phone: e.target.value })} placeholder="Phone" />
+                </div>
+                <div className="form-field">
+                  <label>Email <span className="req">*</span></label>
+                  <input type="email" value={student.email} onChange={(e) => setStudent({ ...student, email: e.target.value })} placeholder="Email" />
+                </div>
+                <EnrollFile
+                  label={`Fayda ID (optional · max ${MAX_DOC_MB} MB)`}
+                  name="studentFayda"
+                  accept="image/*,.pdf,.doc,.docx"
+                  maxMb={MAX_DOC_MB}
+                  file={studentFayda}
+                  onPick={(_, f) => setStudentFayda(f)}
+                />
+                <EnrollFile
+                  label={`Student Photo (optional · max ${MAX_PHOTO_MB} MB)`}
+                  name="studentPhoto"
+                  accept="image/*,.pdf,.doc,.docx"
+                  maxMb={MAX_PHOTO_MB}
+                  file={photo}
+                  onPick={(_, f) => setPhoto(f)}
+                />
+                <EnrollFile
+                  label={`Previous Report Card (optional · max ${MAX_DOC_MB} MB)`}
+                  name="reportCard"
+                  accept="image/*,.pdf,.doc,.docx"
+                  maxMb={MAX_DOC_MB}
+                  file={reportCard}
+                  onPick={(_, f) => setReportCard(f)}
+                />
+              </div>
+            </EnrollSection>
+
+            <EnrollSection
+              id="sec-parent"
+              icon="users"
+              title="Parent / Guardian"
+              subtitle="The family account is created from this and linked to the student."
+            >
+              <div className="form-grid">
+                <div className="form-field">
+                  <label>Full Name <span className="req">*</span></label>
+                  <input value={parent.fullName} onChange={(e) => setParent({ ...parent, fullName: e.target.value })} placeholder="Full name" required />
+                </div>
+                <div className="form-field">
+                  <label>Phone</label>
+                  <input value={parent.phone} onChange={(e) => setParent({ ...parent, phone: e.target.value })} placeholder="Phone" />
+                </div>
+                <div className="form-field">
+                  <label>Age</label>
+                  <input type="number" min="18" max="100" value={parent.age} onChange={(e) => setParent({ ...parent, age: e.target.value })} placeholder="Age" />
+                </div>
+                <div className="form-field">
+                  <label>Email</label>
+                  <input type="email" value={parent.email} onChange={(e) => setParent({ ...parent, email: e.target.value })} placeholder="Email" />
+                </div>
+                <div className="form-field">
+                  <label>Occupation (optional)</label>
+                  <input value={parent.occupation} onChange={(e) => setParent({ ...parent, occupation: e.target.value })} placeholder="Occupation" />
+                </div>
+                <EnrollFile
+                  label={`Fayda ID (optional · max ${MAX_DOC_MB} MB)`}
+                  name="parentFayda"
+                  accept="image/*,.pdf,.doc,.docx"
+                  maxMb={MAX_DOC_MB}
+                  file={parentFayda}
+                  onPick={(_, f) => setParentFayda(f)}
+                />
+                <EnrollFile
+                  label={`Parent Photo (optional · max ${MAX_PHOTO_MB} MB)`}
+                  name="parentPhoto"
+                  accept="image/*,.pdf,.doc,.docx"
+                  maxMb={MAX_PHOTO_MB}
+                  file={parentPhoto}
+                  onPick={(_, f) => setParentPhoto(f)}
+                />
+              </div>
+            </EnrollSection>
+
+            <EnrollSection
+              id="sec-grade"
+              icon="grad"
+              title="Grade, Section & Stream"
+              subtitle="Where the student will be placed for the academic year."
+            >
+              <div className="form-grid">
+                <div className="form-field">
+                  <label>Grade (9–12)</label>
+                  <select value={gradeForm.grade} onChange={(e) => setGradeForm({ ...gradeForm, grade: Number(e.target.value) })}>
+                    {[9, 10, 11, 12].map(g => <option key={g} value={g}>{g}</option>)}
+                  </select>
+                </div>
+                <div className="form-field">
+                  <label>Section</label>
+                  <input value={gradeForm.section} onChange={(e) => setGradeForm({ ...gradeForm, section: e.target.value })} placeholder="e.g. A" />
+                </div>
+                {showStream && (
+                  <div className="form-field">
+                    <label>Stream <span className="req">*</span></label>
+                    <select value={gradeForm.stream} onChange={(e) => setGradeForm({ ...gradeForm, stream: e.target.value })}>
+                      <option value="Natural Science">Natural Science</option>
+                      <option value="Social Science">Social Science</option>
+                    </select>
+                  </div>
+                )}
+                <div className="form-field">
+                  <label>Academic Year</label>
+                  <input value={gradeForm.academicYear} onChange={(e) => setGradeForm({ ...gradeForm, academicYear: e.target.value })} />
+                </div>
+              </div>
+            </EnrollSection>
+
+            {payShown && (
+              <EnrollSection
+                id="sec-payment"
+                icon="wallet"
+                title={`Payment${paymentRequired ? ' (Required)' : ' (Optional)'}`}
+                subtitle={paymentRequired
+                  ? `This school requires a verified payment receipt to complete registration.${settings && settings.amount ? ` Amount: ${settings.amount} ${settings.currency || 'ETB'}.` : ''}`
+                  : 'Only complete this step if your school requires payment. You can skip it otherwise.'}
+                tag={paymentRequired
+                  ? <span className="tag tag-red">Required</span>
+                  : <span className="tag tag-amber">Optional</span>}
+              >
+                <div className="form-grid">
+                  <div className="form-field">
+                    <label>Payment Method</label>
+                    <select value={payMethod} onChange={(e) => setPayMethod(e.target.value)}>
+                      {PAY_METHODS.map(m => <option key={m} value={m}>{m}</option>)}
+                    </select>
+                  </div>
+                  <div className="form-field">
+                    <label>Reference (optional)</label>
+                    <input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Receipt reference number" />
+                  </div>
+                  <div className="form-field">
+                    <label>Amount Paid (optional)</label>
+                    <input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Amount" />
+                  </div>
+                  <EnrollFile
+                    label={`Receipt Image / PDF (max ${MAX_DOC_MB} MB)`}
+                    name="receipt"
+                    accept="image/*,.pdf"
+                    maxMb={MAX_DOC_MB}
+                    file={receiptFile}
+                    onPick={(_, f) => setReceiptFile(f)}
+                    wide
+                    hint={paymentRequired ? 'Required to complete registration.' : 'Optional.'}
+                  />
+                </div>
+                {needsText && (
+                  <div className="form-field" style={{ marginTop: 14 }}>
+                    <label>Receipt Text</label>
+                    <textarea rows={4} value={rawText} onChange={(e) => setRawText(e.target.value)} placeholder="Paste the amount + reference text from the receipt" />
+                  </div>
+                )}
+              </EnrollSection>
+            )}
+
+            <EnrollSection
+              id="sec-review"
+              icon="checkCircle"
+              title="Review & Submit"
+              subtitle="Check everything is right, then send your application to the school."
+            >
+              <div className="enroll-summary">
+                <div className="enroll-summary-item">
+                  <span>School</span>
+                  <strong>{schools.find(s => s._id === schoolId)?.name || '—'}</strong>
+                </div>
+                <div className="enroll-summary-item">
+                  <span>Student</span>
+                  <strong>{student.fullName || '—'}</strong>
+                </div>
+                <div className="enroll-summary-item">
+                  <span>Parent / Guardian</span>
+                  <strong>{parent.fullName || '—'}</strong>
+                </div>
+                <div className="enroll-summary-item">
+                  <span>Grade</span>
+                  <strong>
+                    Grade {gradeForm.grade}{gradeForm.grade > 10 ? ` · ${gradeForm.stream}` : ` · Section ${gradeForm.section}`}
+                  </strong>
+                </div>
+                <div className="enroll-summary-item">
+                  <span>Academic Year</span>
+                  <strong>{gradeForm.academicYear || '—'}</strong>
+                </div>
+                {payShown && (
+                  <div className="enroll-summary-item">
+                    <span>Payment</span>
+                    <strong>
+                      {paid ? `Receipt attached${reference ? ` · ${reference}` : ''}` : paymentRequired ? 'Missing — required' : 'Optional / skipped'}
+                    </strong>
+                  </div>
+                )}
+              </div>
+              {error && <div className="alert alert-error" role="alert" style={{ marginTop: 16 }}>{error}</div>}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 18 }}>
+                <button type="submit" className="btn btn-primary btn-lg" disabled={submitting}>
+                  {submitting ? 'Submitting...' : needsText ? 'Verify & Submit' : 'Submit Registration'}
+                </button>
+              </div>
+            </EnrollSection>
+
+            <div className="enroll-actions">
+              <span className="enroll-actions-note">
+                {progress.done === progress.total
+                  ? 'Ready to submit.'
+                  : `${progress.total - progress.done} required field${progress.total - progress.done === 1 ? '' : 's'} left.`}
+              </span>
+              <Link to="/welcome" className="btn btn-ghost">Cancel</Link>
+              <button type="submit" className="btn btn-primary" disabled={submitting}>
+                {submitting ? 'Submitting...' : 'Submit Registration'}
               </button>
             </div>
-          </div>
-        </form>
-      )}
-
-      {pg === 6 && (
-        <form className="glass panel" onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <h2 className="panel-title">Step 6 · Review & Submit</h2>
-          <p className="text-muted" style={{ fontSize: 13 }}>
-            Review your details before submitting. Once submitted, the school will review and email your credentials.
-          </p>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 14 }}>
-            <div><strong>School:</strong> {schools.find(s => s._id === schoolId)?.name || schoolId}</div>
-            <div><strong>Student:</strong> {student.fullName || '—'} <span className="text-muted">(Grade {gradeForm.grade}</span>{gradeForm.grade > 10 ? `, ${gradeForm.stream})` : `, ${gradeForm.section})`}</div>
-            <div><strong>Parent:</strong> {parent.fullName || '—'}</div>
-            <div><strong>Academic Year:</strong> {gradeForm.academicYear}</div>
-            {paymentMode && (
-              <div>
-                <strong>Payment:</strong> {paid ? `Verified receipt${reference ? ` · Ref: ${reference}` : ''}` : paymentRequired ? 'Missing — will be blocked' : 'Skipped / optional'}
-              </div>
-            )}
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-            <button type="button" className="btn btn-ghost" onClick={() => setPg(5)}>← Back</button>
-            <button type="submit" className="btn btn-success" disabled={submitting}>
-              {submitting ? 'Submitting...' : 'Submit Registration'}
-            </button>
-          </div>
-        </form>
-      )}
+          </form>
+        </div>
+      </div>
     </div>
   );
 }
