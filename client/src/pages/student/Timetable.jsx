@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import api from '../../api';
 import Icon from '../../components/Icon';
 import ExamScheduleSection from '../../components/exam/ExamScheduleSection';
@@ -42,10 +43,15 @@ function ExamStat({ label, value, foot, icon, tone }) {
 }
 
 export default function Timetable() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [day, setDay] = useState(0);
-  const [tab, setTab] = useState('week');
+  const tab = searchParams.get('tab') === 'exam' ? 'exam' : 'week';
+  const setTab = (next) => {
+    if (next === 'exam') setSearchParams({ tab: 'exam' }, { replace: true });
+    else setSearchParams({}, { replace: true });
+  };
 
   const [schedule, setSchedule] = useState([]);
   const [scheduleMeta, setScheduleMeta] = useState({});

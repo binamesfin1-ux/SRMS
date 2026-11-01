@@ -10,6 +10,7 @@
 // by restarting so the derived env keys refresh).
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const FILE = process.env.PUBLIC_URL_FILE ||
@@ -17,6 +18,44 @@ const FILE = process.env.PUBLIC_URL_FILE ||
 
 // Dev origins keep `npm run dev` (Vite on :5173 against the API on :8080) working.
 const DEV_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173'];
+
+// The app is also served to phones and other machines on the same Wi-Fi/LAN.
+// Those clients see this machine by its current IPv4 address, so the browser
+// Origin is http://192.168.x.x:5173 (dev) or :8080 (single-port build). The
+// address is discovered at boot and on every CORS check; binding to 0.0.0.0
+// means a DHCP change does not require a code edit.
+function localNetworkAddresses() {
+  const addresses = [];
+  for (const iface of Object.values(os.networkInterfaces())) {
+    for (const entry of iface || []) {
+      if (entry.family === 'IPv4' && !entry.internal) addresses.push(entry.address);
+    }
+  }
+  return [...new Set(addresses)];
+}
+
+function localNetworkOrigins() {
+  const ports = [...new Set([
+    String(process.env.PORT || 8080),
+    String(process.env.VITE_PORT || 5173)
+  ])];
+  const origins = [];
+  for (const address of localNetworkAddresses()) {
+    for (const port of ports) origins.push(`http://${address}:${port}`);
+  }
+  // Friendly hostname / mDNS names are optional but commonly used on a LAN.
+  const hostname = os.hostname();
+  if (hostname) {
+    for (const port of ports) {
+      origins.push(`http://${hostname}:${port}`, `http://${hostname}.local:${port}`);
+    }
+  }
+  return origins;
+}
+
+function localNetworkUrls(port = process.env.PORT || 8080) {
+  return localNetworkAddresses().map((address) => `http://${address}:${port}`);
+}
 
 // A tunnel (ngrok) may front the Vite dev server rather than the API server.
 // When it does, the browser is same-origin with Vite and CORS is not needed, but
@@ -76,9 +115,11 @@ function applyPublicUrl() {
 
 function allowedOrigins() {
   const url = getPublicUrl();
-  const origins = [...DEV_ORIGINS, ...tunnelOrigins()];
+  const origins = [...DEV_ORIGINS, ...localNetworkOrigins(), ...tunnelOrigins()];
   if (url) origins.push(url);
   return [...new Set(origins)];
 }
 
-module.exports = { getPublicUrl, applyPublicUrl, allowedOrigins, FILE };
+module.exports = {
+  getPublicUrl, applyPublicUrl, allowedOrigins, localNetworkAddresses, localNetworkUrls, FILE
+};

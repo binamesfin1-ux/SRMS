@@ -293,3 +293,71 @@ test('marks sheet reports which subjects auto-calculate', async () => {
   assert.ok(info);
   assert.equal(info.autoCalculated, false, 'an informational exam does not auto-calculate');
 });
+
+// The marks grid must never mix grades or streams: the page opens the class
+// picker first, and a section that is split by stream asks which stream before
+// showing a roster or subject columns.
+test('marks sheet is scoped to one grade, section and stream', async () => {
+  const { Student } = require('../src/models');
+  await Student.create([
+    { schoolId: ctx.seeded.schoolId, studentId: 'STU9001', firstName: 'Ten', lastName: 'General', grade: 10, section: 'A', stream: null },
+    { schoolId: ctx.seeded.schoolId, studentId: 'STU9002', firstName: 'Eleven', lastName: 'Natural', grade: 11, section: 'A', stream: 'Natural Science' },
+    { schoolId: ctx.seeded.schoolId, studentId: 'STU9003', firstName: 'Eleven', lastName: 'Social', grade: 11, section: 'A', stream: 'Social Science' }
+  ]);
+
+  const makeSubjectFor = async (name, gradeLevel, stream) => {
+    const res = await request('POST', '/api/admin/subjects', {
+      cookie: academics.cookie,
+      body: { name, gradeLevel, stream }
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+  };
+  await makeSubjectFor('Grade10 General', 10, '');
+  await makeSubjectFor('Grade11 Natural Only', 11, 'Natural Science');
+  await makeSubjectFor('Grade11 Social Only', 11, 'Social Science');
+
+  // No class chosen yet: the catalogue comes back without any roster or
+  // subject columns from other grades.
+  const catalogue = await request('GET', '/api/admin/marks-entry/sheet?semester=1&academicYear=2026', {
+    cookie: academics.cookie
+  });
+  assert.equal(catalogue.status, 200, JSON.stringify(catalogue.data));
+  assert.deepEqual(catalogue.data.students, []);
+  assert.deepEqual(catalogue.data.subjects, []);
+  assert.equal(catalogue.data.requireSelection, true);
+  assert.ok(catalogue.data.classOptions.some((c) => c.grade === 10 && c.section === 'A'));
+
+  // Grade 10 has no stream, so its sheet only carries grade 10 subjects.
+  const grade10 = await request('GET', '/api/admin/marks-entry/sheet?grade=10&section=A&stream=&semester=1&academicYear=2026', {
+    cookie: academics.cookie
+  });
+  assert.equal(grade10.status, 200, JSON.stringify(grade10.data));
+  assert.ok(grade10.data.students.every((s) => s.grade === 10));
+  assert.ok(grade10.data.subjects.some((s) => s.name === 'Grade10 General'));
+  assert.ok(!grade10.data.subjects.some((s) => s.name === 'Grade11 Natural Only'));
+
+  // 11-A is split by stream; without a choice the server refuses to guess.
+  const ambiguous = await request('GET', '/api/admin/marks-entry/sheet?grade=11&section=A&semester=1&academicYear=2026', {
+    cookie: academics.cookie
+  });
+  assert.equal(ambiguous.status, 200, JSON.stringify(ambiguous.data));
+  assert.equal(ambiguous.data.requireSelection, true);
+  assert.deepEqual(ambiguous.data.students, []);
+
+  const natural = await request('GET', '/api/admin/marks-entry/sheet?grade=11&section=A&stream=Natural%20Science&semester=1&academicYear=2026', {
+    cookie: academics.cookie
+  });
+  assert.equal(natural.status, 200, JSON.stringify(natural.data));
+  assert.ok(natural.data.students.length > 0);
+  assert.ok(natural.data.students.every((s) => s.stream === 'Natural Science'));
+  assert.ok(natural.data.subjects.some((s) => s.name === 'Grade11 Natural Only'));
+  assert.ok(!natural.data.subjects.some((s) => s.name === 'Grade11 Social Only'));
+
+  const social = await request('GET', '/api/admin/marks-entry/sheet?grade=11&section=A&stream=Social%20Science&semester=1&academicYear=2026', {
+    cookie: academics.cookie
+  });
+  assert.equal(social.status, 200, JSON.stringify(social.data));
+  assert.ok(social.data.students.every((s) => s.stream === 'Social Science'));
+  assert.ok(social.data.subjects.some((s) => s.name === 'Grade11 Social Only'));
+  assert.ok(!social.data.subjects.some((s) => s.name === 'Grade11 Natural Only'));
+});

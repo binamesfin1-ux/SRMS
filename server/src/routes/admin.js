@@ -9,7 +9,8 @@ const {
   Report, Message, Notification, LearningResource, AuditLog,
   StudentVerification, SchoolPaymentSettings, Registration, Payment, StaffCategory,
   Attendance, AbsenceRequest, TransferRequest, ReportCardPrintRequest,
-  Class, Department, HomeroomAssignment, PracticeQuizAssignment, ExamSchedule
+  Class, Department, HomeroomAssignment, PracticeQuizAssignment, ExamSchedule,
+  PlatformAnnouncement
 } = require('../models');
 const { requireAdmin, requirePermission, isDirector, isRegistrar, isAcademic, isHomeroomTeacher, isSubjectTeacher } = require('../middleware/auth');
 const { PERMISSIONS } = require('../auth/permissions');
@@ -25,6 +26,9 @@ const { extractFromText } = require('../services/receiptExtractor');
 const { DOC_MB, PHOTO_MB, describeUploadError } = require('../utils/uploadLimits');
 const { logAudit } = require('../services/audit');
 const { DEFAULT_PASS_RULES } = require('../services/passMark');
+const {
+  getCurrentAcademicYear, getRegistrationAcademicYear, registrationClosedMessage, ensureStudentEnrollment
+} = require('../services/academicYear');
 const {
   ACTOR_TYPE_LABELS, CATEGORY_LABELS, ROLE_LABELS, STAFF_ACTOR_TYPES,
   categoryCondition, classificationCondition, describeAction,
@@ -53,6 +57,20 @@ function escapeRegex(value) {
 function ensureDirectorsOnly(req, res, next) {
   if (!isDirector(req.session)) return res.status(403).json({ error: 'Forbidden' });
   next();
+}
+
+// Owner notices a director may see: published, aimed at directors/staff (or
+// everyone), scoped either globally or to this school, and not expired.
+function platformNoticeQuery(session) {
+  const now = new Date();
+  return {
+    status: 'published',
+    audience: { $in: ['all_schools', 'directors', 'staff'] },
+    $and: [
+      { $or: [{ schoolId: null }, { schoolId: session.school_id }] },
+      { $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }] }
+    ]
+  };
 }
 
 // The academic coordinator owns the curriculum: they are the only account that
@@ -518,8 +536,11 @@ router.get('/dashboard', requireAdmin, async (req, res) => {
     const marks = await Mark.countDocuments({ schoolId: school_id });
     const exams = await Exam.countDocuments({ schoolId: school_id });
 
-    const yearRows = await Student.distinct('academicYear', { schoolId: school_id, academicYear: { $ne: '' } });
-    const academicYear = yearRows.sort().pop() || '';
+    // The current academic year is authoritative, not the newest year string on
+    // a student row. If no year is active the dashboard does not silently borrow
+    // a historical label from whichever student sorted last.
+    const currentYear = await getCurrentAcademicYear(school_id);
+    const academicYear = currentYear ? currentYear.name : '';
 
     // The overview queries do not depend on the marks analysis, so run both at
     // once. A failure in the director-only block is logged and degrades to the
@@ -1028,6 +1049,22 @@ router.post('/students', requireAdmin, admissionsOnly, ENROLLMENT_UPLOAD, async 
       return res.status(400).json({ error: 'Admission date is not a valid date.' });
     }
 
+    // Every new enrollment must belong to the one current academic year. This is
+    // checked here, not just in the form, because the endpoint is also reachable
+    // from API clients and the registrar's upload path.
+    const enrollmentYear = await getRegistrationAcademicYear(school_id);
+    if (!enrollmentYear) {
+      return res.status(409).json({ error: registrationClosedMessage(), code: 'no_current_academic_year' });
+    }
+    const postedAcademicYear = String(academicYear || '').trim();
+    if (postedAcademicYear && postedAcademicYear !== enrollmentYear.name) {
+      return res.status(409).json({
+        error: `The submitted academic year (${postedAcademicYear}) is not the current year (${enrollmentYear.name}). Refresh the form and try again.`,
+        code: 'stale_academic_year',
+        currentAcademicYear: enrollmentYear.name
+      });
+    }
+
     // Payment follows the school's own settings, the same rules the public wizard
     // enforces, so a student cannot enter by the front desk more cheaply than by
     // the website. Checked before anything is written: a rejected enrolment must
@@ -1102,7 +1139,7 @@ const student = await Student.create({
       grade: parseInt(grade),
       section: section || 'A',
       stream: parseInt(grade) > 10 ? (stream || null) : null,
-      academicYear: academicYear || String(new Date().getFullYear()),
+      academicYear: enrollmentYear.name,
       email: email || '',
       phone: String(phone || '').trim(),
       sex: sex || 'M',
@@ -1129,6 +1166,14 @@ const student = await Student.create({
       academicHistory: [{ type: 'enrollment', toGrade: parseInt(grade), reason: 'Enrolled', date: new Date() }],
       statusHistory: [{ status: 'active', reason: 'Enrolled', date: new Date(), changedBy: String(req.session.full_name || req.session.username || req.session.admin_id) }],
       isVerified: true
+    });
+
+    await ensureStudentEnrollment({
+      schoolId: school_id,
+      student,
+      year: enrollmentYear,
+      source: 'registration',
+      notes: 'Created from the registrar student form.'
     });
 
     // The previous report card is a document on the student record, exactly as
@@ -1571,6 +1616,20 @@ router.post('/students/import', requireAdmin, admissionsOnly, CSV_IMPORT_UPLOAD,
     // Excel/our own export prepends a BOM; trim() removes it, but strip it
     // explicitly so a header cell is never compared with the byte attached.
     const header = rows[0].map((h) => stripBom(String(h || '')).trim());
+    // Bulk import is a registration path. It must be blocked for the whole file
+    // when no year is active, not used as a loophole around the form guard.
+    const importYear = await getRegistrationAcademicYear(school_id);
+    if (!importYear) {
+      return res.status(409).json({ error: registrationClosedMessage(), code: 'no_current_academic_year' });
+    }
+    const postedDefaultYear = String(req.body.academicYear || '').trim();
+    if (postedDefaultYear && postedDefaultYear !== importYear.name) {
+      return res.status(409).json({
+        error: `The submitted academic year (${postedDefaultYear}) is not the current year (${importYear.name}).`,
+        code: 'stale_academic_year',
+        currentAcademicYear: importYear.name
+      });
+    }
     const defaultGrade = parseInt(req.body.grade);
     const defaultSection = String(req.body.section || 'A').trim();
     const defaultStream = String(req.body.stream || '');
@@ -1610,7 +1669,12 @@ router.post('/students/import', requireAdmin, admissionsOnly, CSV_IMPORT_UPLOAD,
           // record that never had a stream is not forced to invent one here.
           if (f.stream) patch.stream = String(f.stream).trim();
           else if (f.grade && grade <= 10) patch.stream = null;
-          if (f.academicYear) patch.academicYear = String(f.academicYear).trim();
+          // A CSV correction must not move an existing enrollment into another
+          // academic year. A legacy record with no year is repaired to current.
+          if (!existing.academicYear) patch.academicYear = importYear.name;
+          if (f.academicYear && String(f.academicYear).trim() !== importYear.name) {
+            throw new Error(`Academic year "${f.academicYear}" is not the current year (${importYear.name}).`);
+          }
           if (f.sex) patch.sex = String(f.sex).trim();
           if (f.age) patch.age = parseInt(f.age, 10);
           if (faydaId) patch.faydaId = faydaId;
@@ -1625,6 +1689,16 @@ router.post('/students/import', requireAdmin, admissionsOnly, CSV_IMPORT_UPLOAD,
             update.$push = { academicHistory: { type: 'enrollment', toGrade: patch.grade, reason: 'Updated from CSV import', date: new Date() } };
           }
           await Student.updateOne({ _id: existing._id }, update, { runValidators: true });
+          const placement = { ...existing.toObject(), ...patch };
+          if (placement.academicYear === importYear.name) {
+            await ensureStudentEnrollment({
+              schoolId: school_id,
+              student: placement,
+              year: importYear,
+              source: 'import',
+              notes: 'Refreshed from CSV import.'
+            });
+          }
           results.updated += 1;
           continue;
         }
@@ -1648,13 +1722,16 @@ router.post('/students/import', requireAdmin, admissionsOnly, CSV_IMPORT_UPLOAD,
           results.errors.push({ row: rowNo, message: 'Duplicate: a student with this name and contact already exists.' });
           continue;
         }
-        const academicYear = String(f.academicYear || defaultYear || '');
+        const rowAcademicYear = String(f.academicYear || defaultYear || '').trim();
+        if (rowAcademicYear && rowAcademicYear !== importYear.name) {
+          throw new Error(`Academic year "${rowAcademicYear}" is not the current year (${importYear.name}).`);
+        }
         // Adopt the ID from the file only when nothing here (or anywhere) holds
         // it yet, so a re-import after a deletion keeps the original identifier.
         const adopted = providedId ? !(await Student.exists({ studentId: providedId })) : false;
         const studentId = adopted ? providedId : await generateStudentId(school_id);
         const importedEmail = String(f.email || '').trim();
-        await Student.create({
+        const importedStudent = await Student.create({
           schoolId: school_id,
           studentId,
           firstName,
@@ -1662,7 +1739,7 @@ router.post('/students/import', requireAdmin, admissionsOnly, CSV_IMPORT_UPLOAD,
           grade,
           section: String(f.section || defaultSection || 'A').trim(),
           stream,
-          academicYear: academicYear || String(new Date().getFullYear()),
+          academicYear: importYear.name,
           email: importedEmail,
           sex: String(f.sex || 'M').trim(),
           age: f.age ? parseInt(f.age, 10) : null,
@@ -1675,6 +1752,13 @@ router.post('/students/import', requireAdmin, admissionsOnly, CSV_IMPORT_UPLOAD,
           academicHistory: [{ type: 'enrollment', toGrade: grade, reason: 'Bulk import', date: new Date() }],
           statusHistory: [{ status: 'active', reason: 'Imported from CSV', date: new Date(), changedBy: String(req.session.full_name || req.session.username || req.session.admin_id) }],
           isVerified: true
+        });
+        await ensureStudentEnrollment({
+          schoolId: school_id,
+          student: importedStudent,
+          year: importYear,
+          source: 'import',
+          notes: 'Created by CSV import.'
         });
         // Every imported row uses the school default password, so tell the ones
         // that supplied an address how to sign in. Fire-and-forget: the import
@@ -1715,7 +1799,8 @@ const student = await Student.findOne({ _id: req.params.id, schoolId: school_id 
       const inClass = allowedPairs.some(p => p.grade === student.grade && p.section === student.section);
       if (!inClass) return res.status(403).json({ error: 'You can only view marks for your assigned class.' });
     }
-    const academicYearParam = req.query.academicYear || student.academicYear || new Date().getFullYear().toString();
+    const currentYear = await getCurrentAcademicYear(school_id);
+    const academicYearParam = req.query.academicYear || student.academicYear || (currentYear ? currentYear.name : '');
     const subjects = await Subject.find({ schoolId: school_id, gradeLevel: student.grade, $or: [{ stream: null }, { stream: student.stream || '' }] });
     const marks = await Mark.find({ schoolId: school_id, studentId: student.studentId });
     // This view spans both semesters, so report auto status per semester.
@@ -1937,23 +2022,55 @@ async function loadHomeroomClasses(session) {
 
 router.get('/marks-entry/sheet', requireAdmin, academicDataOnly, async (req, res) => {
   const { school_id } = req.session;
-  const { grade, section, stream, semester, academicYear } = req.query;
+  const { grade, section, semester, academicYear } = req.query;
   try {
     let gradeFilter = grade ? parseInt(grade) : null;
     let sectionFilter = section || null;
-    const streamFilter = stream || null;
+    // An absent `stream` means "infer it from the class"; an explicitly empty
+    // one means the general (no-stream) class. Keeping the two apart is what
+    // lets a section that offers both a general and a streamed class load the
+    // right roster instead of silently falling back to the first row.
+    const hasStreamParam = Object.prototype.hasOwnProperty.call(req.query, 'stream');
+    const streamFilter = hasStreamParam ? String(req.query.stream || '') : null;
 
     const isHroom = isHomeroomTeacher(req.session);
     const isSubj = isSubjectTeacher(req.session);
     const subjectIds = isSubj ? await loadSubjectAssignments(req.session) : [];
 
+    // The class catalogue is what the grid uses to group students by grade and
+    // section. It is returned even before a class is chosen so the picker never
+    // has to guess at grades from an empty roster.
+    const classRows = await Student.aggregate([
+      { $match: { schoolId: new mongoose.Types.ObjectId(String(school_id)) } },
+      {
+        $group: {
+          _id: { grade: '$grade', section: '$section', stream: '$stream' },
+          studentCount: { $sum: 1 }
+        }
+      },
+      { $sort: { '_id.grade': 1, '_id.section': 1, '_id.stream': 1 } }
+    ]);
+    let classOptions = classRows
+      .filter((row) => row._id.grade !== null && row._id.grade !== undefined)
+      .map((row) => ({
+        grade: Number(row._id.grade),
+        section: row._id.section || '',
+        stream: row._id.stream || '',
+        studentCount: row.studentCount || 0
+      }));
+
     // Homeroom teachers (homeroom primary role): constrain to assigned class(es).
+    let allowedPairs = null;
     if (isHroom) {
-      const allowedPairs = await loadHomeroomClasses(req.session);
-      if (allowedPairs.length === 0) return res.json({ students: [], subjects: [], allowedClasses: [] });
+      allowedPairs = await loadHomeroomClasses(req.session);
+      const allowedKeys = new Set(allowedPairs.map(a => `${a.grade}|${a.section}`));
+      classOptions = classOptions.filter((row) => allowedKeys.has(`${row.grade}|${row.section}`));
+      if (allowedPairs.length === 0) {
+        return res.json({ students: [], subjects: [], allowedClasses: [], classOptions, requireSelection: true });
+      }
       if (allowedPairs.length > 1) {
         if (!gradeFilter || !sectionFilter) {
-          return res.json({ students: [], subjects: [], allowedClasses: allowedPairs, requireSelection: true });
+          return res.json({ students: [], subjects: [], allowedClasses: allowedPairs, classOptions, requireSelection: true });
         }
         const match = allowedPairs.some(a => a.grade === gradeFilter && a.section === sectionFilter);
         if (!match) return res.status(403).json({ error: 'You can only enter marks for your assigned class.' });
@@ -1963,14 +2080,74 @@ router.get('/marks-entry/sheet', requireAdmin, academicDataOnly, async (req, res
       }
     }
 
-    const studentFilter = { schoolId: school_id };
-    if (gradeFilter) studentFilter.grade = gradeFilter;
-    if (sectionFilter) studentFilter.section = sectionFilter;
-    if (streamFilter) studentFilter.stream = streamFilter;
+    // A grade and section are required before marks load. This keeps the
+    // subject columns scoped to the selected grade instead of mixing every
+    // grade's subjects into one sheet.
+    if (!gradeFilter || !sectionFilter) {
+      return res.json({
+        students: [],
+        subjects: [],
+        marks: {},
+        autoStatus: [],
+        allowedClasses: allowedPairs || [],
+        classOptions,
+        requireSelection: true
+      });
+    }
+
+    // A section can hold more than one class when streams split it (for example
+    // 11-A Natural Science and 11-A Social Science). Never default to one of
+    // them: the caller has to say which stream before a sheet is opened.
+    const classMatches = classOptions.filter((row) => (
+      row.grade === gradeFilter && String(row.section) === String(sectionFilter)
+    ));
+    if (!classMatches.length) {
+      return res.json({
+        students: [],
+        subjects: [],
+        marks: {},
+        autoStatus: [],
+        allowedClasses: allowedPairs || [],
+        classOptions,
+        requireSelection: true
+      });
+    }
+    const streamChoices = [...new Set(classMatches.map((row) => row.stream || ''))];
+    let effectiveStream = '';
+    if (streamFilter !== null) {
+      const match = classMatches.find(
+        (row) => String(row.stream || '').toLowerCase() === streamFilter.toLowerCase()
+      );
+      if (!match) return res.status(400).json({ error: 'That stream is not offered in this class.' });
+      effectiveStream = match.stream || '';
+    } else if (streamChoices.length === 1) {
+      effectiveStream = streamChoices[0];
+    } else {
+      return res.json({
+        students: [],
+        subjects: [],
+        marks: {},
+        autoStatus: [],
+        allowedClasses: allowedPairs || [],
+        classOptions,
+        requireSelection: true
+      });
+    }
+
+    const studentFilter = { schoolId: school_id, grade: gradeFilter, section: sectionFilter };
+    if (effectiveStream) studentFilter.stream = effectiveStream;
 
     const students = await Student.find(studentFilter).sort({ studentId: 1 }).select(SENSITIVE_EXCLUDE);
-    const subjectFilter = { schoolId: school_id };
-    if (gradeFilter) subjectFilter.gradeLevel = gradeFilter;
+    // General subjects apply to every class; streamed subjects only to their
+    // own stream. The old filter skipped this entirely when the class had no
+    // stream, which pulled every stream's subjects into a general class.
+    const subjectFilter = { schoolId: school_id, gradeLevel: gradeFilter };
+    subjectFilter.$or = [{ stream: '' }, { stream: null }];
+    if (effectiveStream) {
+      subjectFilter.$or.push({
+        stream: { $regex: `^${escapeRegex(effectiveStream)}$`, $options: 'i' }
+      });
+    }
     // Subject teachers only see/enter their assigned subjects, but a homeroom
     // teacher with subject assignments sees all subjects within their class.
     if (isSubj && !isHroom) subjectFilter._id = { $in: subjectIds.length ? subjectIds : ['000000000000000000000000'] };
@@ -2017,7 +2194,9 @@ autoStatus = await autoMarkStatus({
       subjects,
       marks: marksMap,
       autoStatus,
-      allowedClasses: gradeFilter && sectionFilter ? [{ grade: gradeFilter, section: sectionFilter }] : []
+      allowedClasses: allowedPairs || [{ grade: gradeFilter, section: sectionFilter }],
+      classOptions,
+      requireSelection: false
     });
   } catch (err) {
     console.error('[admin.js] sheet error:', err);
@@ -3592,6 +3771,7 @@ router.post('/exams', requireAdmin, examAuthorOnly, async (req, res) => {
         return res.status(403).json({ error: 'You can only create exams for subjects assigned to you.' });
       }
     }
+    const currentExamYear = await getCurrentAcademicYear(req.session.school_id);
     const exam = new Exam({
       schoolId: req.session.school_id,
       title,
@@ -3605,7 +3785,7 @@ router.post('/exams', requireAdmin, examAuthorOnly, async (req, res) => {
       includeInFinalMark: req.body.includeInFinalMark === false ? false : true,
       proctorEnabled: req.body.proctorEnabled === false ? false : true,
       requireProctorExtension: req.body.requireProctorExtension === true,
-      academicYear: req.body.academicYear || ''
+      academicYear: req.body.academicYear || (currentExamYear ? currentExamYear.name : '')
     });
     // A new exam can be scheduled straight away. Validate before saving so a
     // malformed date is a 400 rather than a paper that never opens.
@@ -4570,6 +4750,11 @@ router.post('/send-warning', requireAdmin, async (req, res) => {
         issuedBy: String(req.session.admin_id),
         issuedByName: req.session.full_name || req.session.username || 'Admin'
       });
+      const staffBase = staff.role === 'academics'
+        ? '/academics'
+        : staff.role === 'registrar'
+          ? '/registrar'
+          : staff.role === 'cafeteria_manager' ? '/cafeteria' : '/admin';
       await notifyUser({
         schoolId: req.session.school_id,
         userType: 'admin',
@@ -4579,7 +4764,7 @@ router.post('/send-warning', requireAdmin, async (req, res) => {
         type: 'warning',
         title: 'New warning',
         content: message || 'You have received a new warning.',
-        link: '/admin/profile'
+        link: `${staffBase}/profile`
       });
       await logAudit({ schoolId: req.session.school_id, actorType: 'admin', actorId: req.session.admin_id, action: 'send_warning', targetType: 'staff', targetId: String(staff._id), details: { level } });
       return res.json({ warning, targetType: 'staff' });
@@ -5484,6 +5669,53 @@ router.get('/export/history', requireAdmin, ensureDirectorsOnly, async (req, res
     });
 
     res.json({ entries: records, total, page, limit, pages, generatedAt: new Date().toISOString() });
+  } catch (err) {
+    console.error('[admin.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// ---------- Platform announcements (read + reply) ----------
+// The owner broadcast API lives in superadmin.js. Directors read the published
+// notices that apply to their school here and answer on the same thread.
+router.get('/platform-announcements', requireAdmin, ensureDirectorsOnly, async (req, res) => {
+  try {
+    const announcements = await PlatformAnnouncement.find(platformNoticeQuery(req.session))
+      .sort({ pinned: -1, publishedAt: -1, createdAt: -1 })
+      .limit(100)
+      .lean();
+    const adminId = String(req.session.admin_id);
+    announcements.forEach((a) => { a.isRead = (a.readBy || []).includes(adminId); delete a.readBy; });
+    res.json({ announcements });
+  } catch (err) {
+    console.error('[admin.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.post('/platform-announcements/:id/reply', requireAdmin, ensureDirectorsOnly, async (req, res) => {
+  const body = String(req.body?.body || '').trim();
+  if (!body) return res.status(400).json({ error: 'Reply required.' });
+  if (body.length > 4000) return res.status(400).json({ error: 'Reply is too long (max 4000 characters).' });
+  try {
+    const announcement = await PlatformAnnouncement.findOne({
+      _id: req.params.id,
+      ...platformNoticeQuery(req.session)
+    });
+    if (!announcement) return res.status(404).json({ error: 'Not found' });
+    const school = await School.findById(req.session.school_id).select('name').lean();
+    announcement.replies.push({
+      authorId: String(req.session.admin_id),
+      authorName: req.session.full_name || req.session.username || 'Director',
+      authorRole: req.session.liveRole || req.session.role || 'director',
+      schoolId: req.session.school_id || null,
+      schoolName: school ? school.name : '',
+      body
+    });
+    announcement.updatedAt = new Date();
+    await announcement.save();
+    const reply = announcement.replies[announcement.replies.length - 1];
+    res.json({ reply, replies: announcement.replies });
   } catch (err) {
     console.error('[admin.js]', req.method, req.originalUrl, err);
     res.status(500).json({ error: 'Server error' });

@@ -65,7 +65,7 @@ test('enrollment persists address, emergency contacts and admission details', as
     cookie: registrar.cookie,
     body: {
       firstName: 'Amara', lastName: 'Wolde', grade: 11, section: 'A', sex: 'F', age: 16,
-      stream: 'Natural Science', academicYear: '2025-26',
+      stream: 'Natural Science', academicYear: ctx.seeded.currentYearName,
       phone: '0912345678',
       address: JSON.stringify({ country: 'Ethiopia', region: 'Addis Ababa', city: 'Addis Ababa', subCity: 'Bole', woreda: '02', kebele: '07' }),
       emergencyContacts: JSON.stringify([
@@ -156,7 +156,7 @@ test('status history records suspensions and restores', async () => {
   assert.ok(history.some((h) => h.status === 'suspended' && h.reason === 'Fee dispute'));
 });
 
-test('the lifecycle routes append to the student timeline', async () => {
+test('the lifecycle routes refuse individual promotion and append status changes', async () => {
   const studentsBefore = await roster();
   const s = byStudentId(studentsBefore, 'STU1001');
   assert.ok(s);
@@ -164,9 +164,9 @@ test('the lifecycle routes append to the student timeline', async () => {
   const promote = await request('POST', '/api/admin/lifecycle/STU1001/promote', {
     cookie: director.cookie, body: { reason: 'Completing Grade 11' }
   });
-  assert.equal(promote.status, 200, JSON.stringify(promote.data));
+  assert.equal(promote.status, 409, JSON.stringify(promote.data));
+  assert.equal(promote.data.code, 'year_end_required');
 
-  // Step back down so later assertions about grade 11 hold for other tests.
   const transfer = await request('POST', '/api/admin/lifecycle/STU1001/transfer', {
     cookie: director.cookie, body: { transferredTo: 'Kotebe Secondary' }
   });
@@ -179,7 +179,7 @@ test('the lifecycle routes append to the student timeline', async () => {
   const students = await roster();
   const fresh = byStudentId(students, 'STU1001');
   const types = (fresh.academicHistory || []).map((h) => h.type);
-  for (const want of ['promotion', 'transfer', 'reactivation']) {
+  for (const want of ['transfer', 'reactivation']) {
     assert.ok(types.includes(want), `academicHistory contains ${want}: ${types.join(',')}`);
   }
   const statuses = (fresh.statusHistory || []).map((h) => h.status);
@@ -247,9 +247,9 @@ test('documents and import are gated behind the students.documents/import permis
 test('bulk CSV import creates the valid rows and reports the invalid ones', async () => {
   const csv = [
     'firstName,lastName,sex,age,grade,section,academicYear',
-    'Even,More,F,15,9,A,2025-26',
+    `Even,More,F,15,9,A,${ctx.seeded.currentYearName}`,
     'OnlyNine,,M,,9,',
-    'Ten,Row,M,16,10,A,2025-26'
+    `Ten,Row,M,16,10,A,${ctx.seeded.currentYearName}`
   ].join('\n');
   const res = await multipart('/api/admin/students/import', {
     cookie: registrar.cookie,
@@ -333,7 +333,7 @@ test('the exported roster re-imports and updates the records it names', async ()
   // the file's identifier is kept only because nothing else holds it yet.
   const ghost = String.fromCharCode(0xfeff) + [
     lines[0],
-    'STU-NEW-9999,Ghost,Rower,9,A,,2025-26,'
+    `STU-NEW-9999,Ghost,Rower,9,A,,${ctx.seeded.currentYearName},`
   ].join('\r\n') + '\r\n';
   const ghostRes = await multipart('/api/admin/students/import', {
     cookie: registrar.cookie,

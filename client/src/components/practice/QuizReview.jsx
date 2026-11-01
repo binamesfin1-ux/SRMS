@@ -70,7 +70,7 @@ export default function QuizReview({
 
   return (
     <div className="pa-result">
-      <div className="pa-result-hero">
+      <section className="pa-result-hero">
         <div
           className="pa-result-ring"
           style={{
@@ -82,32 +82,37 @@ export default function QuizReview({
           {percentage}%
         </div>
         <div className="pa-result-copy">
-          <div className="pa-eyebrow">{eyebrow}</div>
+          <div className="pa-eyebrow"><Icon name="award" size={13} /> {eyebrow}</div>
           <h2>{quiz?.title || `${quiz?.subject} — ${quiz?.topic}`}</h2>
           <p>{verdict(percentage)}</p>
           <div className="pa-result-meta">
-            <span>{quiz?.score ?? correctCount} of {quiz?.totalPoints ?? rows.length} points</span>
+            <span><Icon name="checkCircle" size={13} /> {quiz?.score ?? correctCount} of {quiz?.totalPoints ?? rows.length} points</span>
             {timeSpentSeconds > 0 && <span><Icon name="clock" size={13} /> {formatDuration(timeSpentSeconds)}</span>}
             {quiz?.requestedCount > questions.length && <span>Generated {questions.length} of {quiz.requestedCount} requested</span>}
             {quiz?.completedAt && <span>{new Date(quiz.completedAt).toLocaleString()}</span>}
           </div>
         </div>
-      </div>
+        <div className="pa-result-bar" aria-hidden="true">
+          <i className="is-correct" style={{ width: `${rows.length ? (correctCount / rows.length) * 100 : 0}%` }} />
+          <i className="is-wrong" style={{ width: `${rows.length ? (incorrectCount / rows.length) * 100 : 0}%` }} />
+          <i className="is-empty" style={{ width: `${rows.length ? (unansweredCount / rows.length) * 100 : 0}%` }} />
+        </div>
+      </section>
 
       <div className="pa-result-stats">
-        <div className="pa-result-stat is-good"><strong>{correctCount}</strong><span>Correct</span></div>
-        <div className="pa-result-stat is-bad"><strong>{incorrectCount}</strong><span>Incorrect</span></div>
-        <div className="pa-result-stat"><strong>{unansweredCount}</strong><span>Unanswered</span></div>
+        <div className="pa-result-stat is-good"><Icon name="checkCircle" size={16} /><strong>{correctCount}</strong><span>Correct</span></div>
+        <div className="pa-result-stat is-bad"><Icon name="x" size={16} /><strong>{incorrectCount}</strong><span>Incorrect</span></div>
+        <div className="pa-result-stat"><Icon name="helpCircle" size={16} /><strong>{unansweredCount}</strong><span>Unanswered</span></div>
       </div>
 
       <div className="pa-result-actions">
-        <button type="button" className="btn btn-outline" onClick={() => scrollToReview(reviewRef.current)}><Icon name="bookOpen" size={15} /> Review answers</button>
-        {onRetry && <button type="button" className="btn btn-primary" onClick={onRetry}><Icon name="refresh" size={15} /> {retryLabel}</button>}
+        <button type="button" className="btn btn-primary" onClick={() => scrollToReview(reviewRef.current)}><Icon name="bookOpen" size={15} /> Review answers</button>
+        {onRetry && <button type="button" className="btn btn-outline" onClick={onRetry}><Icon name="refresh" size={15} /> {retryLabel}</button>}
         {onPracticeMissed && (incorrectCount + unansweredCount) > 0 && (
-          <button type="button" className="btn btn-outline" onClick={onPracticeMissed}><Icon name="zap" size={15} /> Practice missed questions</button>
+          <button type="button" className="btn btn-outline" onClick={onPracticeMissed}><Icon name="zap" size={15} /> Practice missed</button>
         )}
-        {onSimilar && <button type="button" className="btn btn-ghost" onClick={onSimilar}><Icon name="sparkles" size={15} /> Generate a similar quiz</button>}
-        {onTutor && <button type="button" className="btn btn-ghost" onClick={onTutor}><Icon name="bot" size={15} /> Review topic with BnexusAI</button>}
+        {onSimilar && <button type="button" className="btn btn-ghost" onClick={onSimilar}><Icon name="sparkles" size={15} /> Similar quiz</button>}
+        {onTutor && <button type="button" className="btn btn-ghost" onClick={onTutor}><Icon name="bot" size={15} /> Review with BnexusAI</button>}
         {onBack && <button type="button" className="btn btn-ghost" onClick={onBack}><Icon name="chevronLeft" size={15} /> {backLabel}</button>}
       </div>
 

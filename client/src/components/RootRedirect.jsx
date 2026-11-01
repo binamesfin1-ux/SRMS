@@ -35,6 +35,8 @@ export default function RootRedirect() {
       else navigate(session.must_change_password ? '/student/change-password' : '/student/dashboard');
     } else if (session.portal === 'parent') {
       navigate(session.must_change_password ? '/parent/change-password' : '/parent/dashboard');
+    } else if (session.portal === 'applicant') {
+      navigate('/applicant');
     } else if (session.portal === 'superadmin') {
       navigate(session.must_change_password ? '/superadmin/change-password' : '/superadmin/dashboard');
     }

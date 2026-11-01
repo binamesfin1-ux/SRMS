@@ -1,9 +1,13 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import api from '../../api';
 import { useAuth } from '../../context/AuthContext';
+import Icon from '../../components/Icon';
 import ModelSelector from '../../components/ModelSelector';
 import RowMenu from '../../components/ui/RowMenu';
+import Modal from '../../components/ui/Modal';
 import '../pages.css';
+import '../../components/premium.css';
+import '../student/practiceQuiz.css';
 
 const emptyQuestion = () => ({ questionText: '', options: ['', '', '', ''], correctIndex: 0, explanation: '' });
 const emptyForm = () => ({
@@ -11,7 +15,26 @@ const emptyForm = () => ({
   dueAt: '', questions: [emptyQuestion(), emptyQuestion()]
 });
 
-const STATUS_TAG = { draft: 'tag-amber', published: 'tag-green', closed: 'tag-red', generating: 'tag-blue' };
+const STATUS_TONE = { draft: 'amber', published: 'green', closed: 'red', generating: 'blue' };
+const OPTION_KEYS = ['A', 'B', 'C', 'D', 'E', 'F'];
+
+function formatDue(value) {
+  if (!value) return '';
+  return new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function Stat({ icon, tone, label, value, hint }) {
+  return (
+    <article className={`pm-stat pm-tone-${tone}`}>
+      <span className="pm-stat-icon" aria-hidden="true"><Icon name={icon} size={18} /></span>
+      <div className="pm-stat-body">
+        <span className="pm-stat-value">{value}</span>
+        <span className="pm-stat-label">{label}</span>
+        {hint && <span className="pm-stat-hint">{hint}</span>}
+      </div>
+    </article>
+  );
+}
 
 export default function PracticeQuizzes() {
   const { session } = useAuth();
@@ -27,7 +50,10 @@ export default function PracticeQuizzes() {
   const [genModel, setGenModel] = useState('');
   const [attemptsFor, setAttemptsFor] = useState(null);
   const [attempts, setAttempts] = useState([]);
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
   const pollRef = useRef(null);
+  const editorRef = useRef(null);
 
   const load = useCallback(async () => {
     try {
@@ -43,7 +69,17 @@ export default function PracticeQuizzes() {
   useEffect(() => { load(); }, [load]);
   useEffect(() => () => { if (pollRef.current) clearInterval(pollRef.current); }, []);
 
+  const scrollToEditor = () => {
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    editorRef.current?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+  };
+
   const resetForm = () => { setEditingId(null); setForm(emptyForm()); setError(''); };
+
+  const beginNew = () => {
+    resetForm();
+    window.setTimeout(scrollToEditor, 40);
+  };
 
   const save = async (e) => {
     e.preventDefault();
@@ -88,7 +124,7 @@ export default function PracticeQuizzes() {
           questionText: qq.questionText, options: [...qq.options], correctIndex: qq.correctIndex, explanation: qq.explanation || ''
         })) : [emptyQuestion()]
       });
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      window.setTimeout(scrollToEditor, 40);
     } catch (err) {
       setError(err.response?.data?.error || 'Could not open that quiz.');
     }
@@ -178,203 +214,342 @@ export default function PracticeQuizzes() {
     }
   };
 
+  const published = quizzes.filter((q) => q.status === 'published').length;
+  const drafts = quizzes.filter((q) => q.status === 'draft').length;
+  const totalQuestions = quizzes.reduce((sum, q) => sum + (q.questionCount || 0), 0);
+  const dueSoon = quizzes.filter((q) => q.dueAt && new Date(q.dueAt).getTime() > Date.now()).length;
+  const statuses = [...new Set(quizzes.map((q) => q.status))];
+  const filteredQuizzes = quizzes.filter((quiz) => {
+    if (statusFilter !== 'all' && quiz.status !== statusFilter) return false;
+    const term = query.trim().toLowerCase();
+    if (!term) return true;
+    return `${quiz.title} ${quiz.subject} ${quiz.topic || ''} ${quiz.gradeLevel} ${quiz.section || ''}`.toLowerCase().includes(term);
+  });
+  const attemptAverage = attempts.length
+    ? Math.round(attempts.reduce((sum, a) => sum + (a.percentage || 0), 0) / attempts.length)
+    : null;
+
   return (
-    <div className="page fade-in">
-      <div className="page-head">
-        <h2 className="page-title" style={{ marginBottom: 0 }}>Practice Quizzes</h2>
-        {!canAuthor && <span className="tag tag-blue">Read Only</span>}
-      </div>
-      <p className="text-muted" style={{ marginTop: -8, marginBottom: 16 }}>
-        Practice only — results never affect a student&rsquo;s official marks.
-      </p>
+    <div className="pm-page page fade-in pqa-page">
+      <header className="pm-hero pqa-hero">
+        <div className="pm-hero-copy">
+          <span className="pm-kicker"><span className="pm-kicker-dot" aria-hidden="true" /> Academic practice studio</span>
+          <h1 className="pm-title">Practice quizzes</h1>
+          <p className="pm-subtitle">
+            Build focused practice sets, enrich them with BnexusAI, then publish them to the right
+            grade and section. Results stay separate from official marks.
+          </p>
+          <div className="pm-chips">
+            <span className="pm-chip"><Icon name="layers" size={13} /> {quizzes.length} quizzes</span>
+            <span className="pm-chip is-ok"><Icon name="checkCircle" size={13} /> {published} published</span>
+            <span className="pm-chip is-accent"><Icon name="sparkles" size={13} /> {totalQuestions} questions</span>
+            {!canAuthor && <span className="pm-chip is-warning"><Icon name="lock" size={13} /> Read only</span>}
+          </div>
+        </div>
+        {canAuthor && (
+          <div className="pm-hero-actions">
+            <button type="button" className="btn btn-primary" onClick={beginNew}>
+              <Icon name="plus" size={16} /> New practice quiz
+            </button>
+          </div>
+        )}
+      </header>
 
-      {canAuthor && (
-        <div className="glass panel mb-4">
-          <div className="panel-title">{editingId ? 'Edit practice quiz' : 'New practice quiz'}</div>
-          <form onSubmit={save} className="flex flex-col gap-3">
-            <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+      <section className="pm-stat-grid" aria-label="Practice quiz summary">
+        <Stat icon="clipboardList" tone="blue" label="All quizzes" value={quizzes.length} hint="Across every grade" />
+        <Stat icon="checkCircle" tone="green" label="Published" value={published} hint="Visible to students" />
+        <Stat icon="edit" tone="amber" label="Drafts" value={drafts} hint="Waiting for review" />
+        <Stat icon="calendar" tone="violet" label="Upcoming due" value={dueSoon} hint="Scheduled assessments" />
+      </section>
+
+      {error && (
+        <div className="pm-alert" role="alert">
+          <Icon name="alertCircle" size={16} />
+          <span>{error}</span>
+        </div>
+      )}
+
+      <div className={`pm-grid ${canAuthor ? 'ratio-1-2' : ''}`}>
+        {canAuthor && (
+          <section ref={editorRef} className="pm-panel pqa-editor" aria-label="Practice quiz editor">
+            <div className="pm-panel-head">
               <div>
-                <label className="lb">Title</label>
-                <input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} required />
+                <span className="pm-panel-kicker">{editingId ? 'Editing quiz' : 'Question builder'}</span>
+                <h2 className="pm-panel-title">{editingId ? 'Refine this practice set' : 'Create a new practice set'}</h2>
+                <p className="pm-panel-sub">Save a draft, write questions by hand, or let BnexusAI add a batch.</p>
               </div>
-              <div>
-                <label className="lb">Subject</label>
-                <input value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} required />
-              </div>
-            </div>
-            <div className="grid" style={{ gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 14 }}>
-              <div>
-                <label className="lb">Topic</label>
-                <input value={form.topic} onChange={(e) => setForm({ ...form, topic: e.target.value })} />
-              </div>
-              <div>
-                <label className="lb">Grade</label>
-                <select value={form.gradeLevel} onChange={(e) => setForm({ ...form, gradeLevel: e.target.value })} required>
-                  <option value="">Select</option>
-                  {[7, 8, 9, 10, 11, 12].map(g => <option key={g} value={g}>Grade {g}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="lb">Section</label>
-                <input value={form.section} onChange={(e) => setForm({ ...form, section: e.target.value })} placeholder="All" />
-              </div>
-              <div>
-                <label className="lb">Difficulty</label>
-                <select value={form.difficulty} onChange={(e) => setForm({ ...form, difficulty: e.target.value })}>
-                  <option value="easy">Easy</option>
-                  <option value="medium">Medium</option>
-                  <option value="hard">Hard</option>
-                </select>
-              </div>
-            </div>
-            <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 14 }}>
-              <div>
-                <label className="lb">Due date (optional)</label>
-                <input type="date" value={form.dueAt} onChange={(e) => setForm({ ...form, dueAt: e.target.value })} />
-              </div>
+              {editingId && <span className="pm-badge blue">Saved draft</span>}
             </div>
 
-            <div className="panel-title" style={{ marginTop: 6 }}>Questions ({form.questions.length})</div>
-            {form.questions.map((q, qi) => (
-              <div key={qi} className="glass panel" style={{ padding: 12 }}>
-                <div className="flex items-center gap-2 mb-2">
-                  <span className="text-muted" style={{ fontSize: 13 }}>Q{qi + 1}</span>
-                  <button type="button" className="btn btn-danger btn-sm" style={{ marginLeft: 'auto' }} onClick={() => removeQuestion(qi)}>Remove</button>
+            <form onSubmit={save} className="pm-form-card">
+              <div className="pm-field">
+                <label htmlFor="pqa-title">Quiz title</label>
+                <input id="pqa-title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="e.g. Algebra essentials" required />
+              </div>
+
+              <div className="pm-form-grid">
+                <div className="pm-field">
+                  <label htmlFor="pqa-subject">Subject</label>
+                  <input id="pqa-subject" value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} placeholder="e.g. Mathematics" required />
                 </div>
-                <input
-                  value={q.questionText}
-                  onChange={(e) => setQuestion(qi, { questionText: e.target.value })}
-                  placeholder="Question text"
-                  style={{ marginBottom: 8 }}
-                />
-                <div className="grid" style={{ gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  {q.options.map((o, oi) => (
-                    <label key={oi} className="flex items-center gap-2">
-                      <input
-                        type="radio"
-                        name={`correct-${qi}`}
-                        checked={q.correctIndex === oi}
-                        onChange={() => setQuestion(qi, { correctIndex: oi })}
-                        style={{ width: 'auto' }}
+                <div className="pm-field">
+                  <label htmlFor="pqa-topic">Topic</label>
+                  <input id="pqa-topic" value={form.topic} onChange={(e) => setForm({ ...form, topic: e.target.value })} placeholder="e.g. Linear equations" />
+                </div>
+              </div>
+
+              <div className="pm-form-grid">
+                <div className="pm-field">
+                  <label htmlFor="pqa-grade">Grade</label>
+                  <select id="pqa-grade" value={form.gradeLevel} onChange={(e) => setForm({ ...form, gradeLevel: e.target.value })} required>
+                    <option value="">Select grade</option>
+                    {[7, 8, 9, 10, 11, 12].map(g => <option key={g} value={g}>Grade {g}</option>)}
+                  </select>
+                </div>
+                <div className="pm-field">
+                  <label htmlFor="pqa-section">Section</label>
+                  <input id="pqa-section" value={form.section} onChange={(e) => setForm({ ...form, section: e.target.value })} placeholder="All" />
+                </div>
+                <div className="pm-field">
+                  <label htmlFor="pqa-difficulty">Difficulty</label>
+                  <select id="pqa-difficulty" value={form.difficulty} onChange={(e) => setForm({ ...form, difficulty: e.target.value })}>
+                    <option value="easy">Easy</option>
+                    <option value="medium">Medium</option>
+                    <option value="hard">Hard</option>
+                  </select>
+                </div>
+                <div className="pm-field">
+                  <label htmlFor="pqa-due">Due date</label>
+                  <input id="pqa-due" type="date" value={form.dueAt} onChange={(e) => setForm({ ...form, dueAt: e.target.value })} />
+                </div>
+              </div>
+
+              <div className="pqa-section-head">
+                <div>
+                  <span className="pm-panel-kicker">Question set</span>
+                  <h3 className="pm-panel-title">Questions</h3>
+                </div>
+                <span className="pm-count-pill">{form.questions.length} questions</span>
+              </div>
+
+              <div className="pqa-question-stack">
+                {form.questions.map((q, qi) => (
+                  <article key={qi} className="pqa-question">
+                    <div className="pqa-question-head">
+                      <span className="pm-avatar">Q{qi + 1}</span>
+                      <div className="pqa-question-title">
+                        <strong>Question {qi + 1}</strong>
+                        <span>{q.questionText ? `${q.questionText.slice(0, 58)}${q.questionText.length > 58 ? '…' : ''}` : 'Add a prompt and four answer choices'}</span>
+                      </div>
+                      <button type="button" className="pa-icon-btn" onClick={() => removeQuestion(qi)} aria-label={`Remove question ${qi + 1}`}>
+                        <Icon name="trash" size={15} />
+                      </button>
+                    </div>
+
+                    <div className="pm-field">
+                      <label htmlFor={`pqa-question-${qi}`}>Question prompt</label>
+                      <textarea
+                        id={`pqa-question-${qi}`}
+                        rows={2}
+                        value={q.questionText}
+                        onChange={(e) => setQuestion(qi, { questionText: e.target.value })}
+                        placeholder="Write the question students should answer"
                       />
-                      <input value={o} onChange={(e) => setOption(qi, oi, e.target.value)} placeholder={`Option ${oi + 1}`} />
-                    </label>
-                  ))}
-                </div>
-                <input
-                  value={q.explanation}
-                  onChange={(e) => setQuestion(qi, { explanation: e.target.value })}
-                  placeholder="Explanation (shown after submission, optional)"
-                  style={{ marginTop: 8 }}
-                />
+                    </div>
+
+                    <div className="pqa-option-grid">
+                      {q.options.map((o, oi) => (
+                        <label key={oi} className={`pqa-option${q.correctIndex === oi ? ' is-correct' : ''}`}>
+                          <input
+                            type="radio"
+                            name={`correct-${qi}`}
+                            checked={q.correctIndex === oi}
+                            onChange={() => setQuestion(qi, { correctIndex: oi })}
+                          />
+                          <span className="pqa-option-key">{OPTION_KEYS[oi] || oi + 1}</span>
+                          <input
+                            value={o}
+                            onChange={(e) => setOption(qi, oi, e.target.value)}
+                            placeholder={`Option ${oi + 1}`}
+                            aria-label={`Option ${oi + 1}`}
+                          />
+                          {q.correctIndex === oi && <Icon name="checkCircle" size={15} />}
+                        </label>
+                      ))}
+                    </div>
+                    <p className="pqa-option-hint">Select the radio button beside the correct answer.</p>
+
+                    <div className="pm-field">
+                      <label htmlFor={`pqa-explanation-${qi}`}>Explanation <span className="pqa-optional">optional</span></label>
+                      <input
+                        id={`pqa-explanation-${qi}`}
+                        value={q.explanation}
+                        onChange={(e) => setQuestion(qi, { explanation: e.target.value })}
+                        placeholder="Shown to students after they submit"
+                      />
+                    </div>
+                  </article>
+                ))}
               </div>
-            ))}
-            <div className="flex gap-2">
-              <button type="button" className="btn btn-ghost btn-sm" onClick={addQuestion}>+ Add question</button>
-            </div>
 
-            {error && <div className="error-text">{error}</div>}
-
-            <div className="flex gap-2" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
-              <button className="btn btn-success btn-sm" type="submit" disabled={busy}>
-                {editingId ? 'Save changes' : 'Create draft'}
+              <button type="button" className="pqa-add-question" onClick={addQuestion}>
+                <Icon name="plus" size={15} /> Add another question
               </button>
-              {editingId && (
-                <>
+
+              <div className="pqa-ai-panel">
+                <div className="pqa-ai-copy">
+                  <span className="pm-panel-kicker">BnexusAI assist</span>
+                  <strong>Generate more questions</strong>
+                  <p>{editingId ? 'The new batch is appended to this quiz.' : 'Save the draft first to unlock generation.'}</p>
+                </div>
+                <div className="pqa-ai-controls">
                   <input
                     type="number" min="3" max="20" value={genCount}
                     onChange={(e) => setGenCount(e.target.value)}
-                    style={{ width: 70 }}
+                    aria-label="How many AI questions"
                     title="How many AI questions"
                   />
                   <ModelSelector onChange={setGenModel} label="Model" />
-                  <button type="button" className="btn btn-primary btn-sm" onClick={generateAI} disabled={busy}>
-                    {busy ? 'Generating…' : 'Generate with AI (Pro)'}
+                  <button type="button" className="btn btn-outline" onClick={generateAI} disabled={busy || !editingId}>
+                    {busy ? <span className="spinner pa-tiny-spinner" /> : <Icon name="sparkles" size={15} />}
+                    {busy ? 'Generating…' : 'Generate with AI'}
                   </button>
-                </>
-              )}
-              {editingId && <button type="button" className="btn btn-ghost btn-sm" onClick={resetForm}>Close</button>}
+                </div>
+              </div>
+
+              <div className="pm-form-actions pqa-form-actions">
+                <button className="btn btn-primary" type="submit" disabled={busy}>
+                  <Icon name="check" size={16} /> {editingId ? 'Save changes' : 'Create draft'}
+                </button>
+                {editingId && <button type="button" className="btn btn-ghost" onClick={resetForm}>Close editor</button>}
+              </div>
+              <p className="pm-muted">Practice results never affect official marks, averages, rankings or transcripts.</p>
+            </form>
+          </section>
+        )}
+
+        <section className="pm-panel pqa-library" aria-label="Practice quiz library">
+          <div className="pm-panel-head">
+            <div>
+              <span className="pm-panel-kicker">Quiz library</span>
+              <h2 className="pm-panel-title">Published and draft sets</h2>
+              <p className="pm-panel-sub">Every practice quiz in the school, with quick access to attempts.</p>
             </div>
-          </form>
-        </div>
-      )}
-
-      {loading ? (
-        <div className="spinner" />
-      ) : quizzes.length === 0 ? (
-        <div className="glass panel empty">No practice quizzes yet.</div>
-      ) : (
-        <div className="glass panel">
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Title</th>
-                  <th>Subject</th>
-                  <th>Grade</th>
-                  <th>Section</th>
-                  <th>Q</th>
-                  <th>Status</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {quizzes.map((q) => (
-                  <tr key={q._id}>
-                    <td style={{ fontWeight: 600 }}>{q.title}</td>
-                    <td>{q.subject}</td>
-                    <td>{q.gradeLevel}</td>
-                    <td>{q.section || 'All'}</td>
-                    <td>{q.questionCount}</td>
-                    <td><span className={`tag ${STATUS_TAG[q.status] || 'tag-blue'}`}>{q.status}</span></td>
-                      <td>
-                        <RowMenu items={[
-                          { label: 'Attempts', onClick: () => openAttempts(q) },
-                          ...(canAuthor ? [{ label: 'Edit', onClick: () => startEdit(q) }] : []),
-                          ...(canAuthor && q.status !== 'published' ? [{ label: 'Publish', onClick: () => setStatus(q, 'published') }] : []),
-                          ...(canAuthor && q.status === 'published' ? [{ label: 'Close', onClick: () => setStatus(q, 'closed') }] : []),
-                          ...(canAuthor ? [{ label: 'Delete', danger: true, onClick: () => remove(q) }] : []),
-                        ]} />
-                      </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <span className="pm-count-pill">{filteredQuizzes.length} showing</span>
           </div>
-        </div>
-      )}
 
-      {attemptsFor && (
-        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', zIndex: 1000, padding: '32px 16px', overflowY: 'auto' }} onClick={() => setAttemptsFor(null)}>
-          <div className="modal glass" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 620, width: '100%', margin: 'auto' }}>
-            <h3 style={{ marginBottom: 12 }}>{attemptsFor.title} — Attempts</h3>
+          <div className="pqa-toolbar">
+            <label className="pqa-search">
+              <Icon name="search" size={15} />
+              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search title, subject or grade" aria-label="Search practice quizzes" />
+            </label>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Filter by status">
+              <option value="all">All statuses</option>
+              {statuses.map((status) => <option key={status} value={status}>{status}</option>)}
+            </select>
+          </div>
+
+          {loading ? (
+            <div className="pqa-card-grid" aria-busy="true">
+              {[0, 1, 2].map((key) => <div className="pm-skeleton" style={{ height: 178 }} key={key} />)}
+            </div>
+          ) : filteredQuizzes.length === 0 ? (
+            <div className="pm-empty">
+              <span className="pm-empty-icon"><Icon name="clipboardList" size={17} /></span>
+              <div>
+                <strong>{quizzes.length ? 'No quizzes match those filters' : 'No practice quizzes yet'}</strong>
+                <p>{quizzes.length ? 'Try another search term or status.' : 'Create the first practice set to give students a focused way to revise.'}</p>
+              </div>
+            </div>
+          ) : (
+            <div className="pm-card-grid pqa-card-grid">
+              {filteredQuizzes.map((quiz) => (
+                <article className="pm-card pqa-quiz-card" key={quiz._id}>
+                  <div className="pm-card-top">
+                    <span className={`pm-card-icon pqa-tone-${STATUS_TONE[quiz.status] || 'blue'}`}><Icon name="clipboardList" size={17} /></span>
+                    <div className="pm-row-side">
+                      <span className={`pm-badge ${STATUS_TONE[quiz.status] || 'blue'}`}>{quiz.status}</span>
+                      {canAuthor && (
+                        <RowMenu items={[
+                          { label: 'Edit quiz', icon: 'edit', onClick: () => startEdit(quiz._id) },
+                          ...(quiz.status !== 'published' ? [{ label: 'Publish', icon: 'checkCircle', onClick: () => setStatus(quiz, 'published') }] : []),
+                          ...(quiz.status === 'published' ? [{ label: 'Close', icon: 'lock', onClick: () => setStatus(quiz, 'closed') }] : []),
+                          { label: 'Delete', icon: 'trash', danger: true, onClick: () => remove(quiz) }
+                        ]} />
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <h3 className="pm-card-title">{quiz.title}</h3>
+                    <p className="pm-card-sub">{quiz.subject}{quiz.topic ? ` · ${quiz.topic}` : ''}</p>
+                  </div>
+
+                  <div className="pqa-quiz-facts">
+                    <span><Icon name="layers" size={13} /> {quiz.questionCount} questions</span>
+                    <span><Icon name="grad" size={13} /> Grade {quiz.gradeLevel}{quiz.section ? ` · ${quiz.section}` : ''}</span>
+                    <span><Icon name="activity" size={13} /> {quiz.difficulty}</span>
+                  </div>
+
+                  <div className="pm-card-meta">
+                    <button type="button" className="pm-panel-link" onClick={() => openAttempts(quiz)}>
+                      <Icon name="users" size={13} /> View attempts
+                    </button>
+                    <span className={`pqa-due${quiz.dueAt && new Date(quiz.dueAt).getTime() < Date.now() ? ' is-past' : ''}`}>
+                      {quiz.dueAt ? `Due ${formatDue(quiz.dueAt)}` : 'No due date'}
+                    </span>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      <Modal
+        open={Boolean(attemptsFor)}
+        onClose={() => setAttemptsFor(null)}
+        title={attemptsFor ? `${attemptsFor.title} · attempts` : 'Attempts'}
+        maxWidth={720}
+        footer={<button type="button" className="btn btn-ghost" onClick={() => setAttemptsFor(null)}>Close</button>}
+      >
+        {attemptsFor && (
+          <div className="pqa-attempts">
+            <div className="pqa-attempt-summary">
+              <div><span>Submitted</span><strong>{attempts.length}</strong></div>
+              <div><span>Average</span><strong>{attemptAverage == null ? '—' : `${attemptAverage}%`}</strong></div>
+              <div><span>Grade</span><strong>{attemptsFor.gradeLevel}{attemptsFor.section ? ` · ${attemptsFor.section}` : ''}</strong></div>
+            </div>
             {attempts.length === 0 ? (
-              <p className="text-muted">No attempts yet.</p>
+              <div className="pm-empty">
+                <span className="pm-empty-icon"><Icon name="users" size={17} /></span>
+                <div>
+                  <strong>No attempts yet</strong>
+                  <p>Results appear here once students submit this practice set.</p>
+                </div>
+              </div>
             ) : (
               <div className="table-wrap">
                 <table className="data-table">
                   <thead>
-                    <tr><th>Student</th><th>Score</th><th>%</th><th>Completed</th></tr>
+                    <tr><th>Student</th><th>Score</th><th>Percent</th><th>Completed</th></tr>
                   </thead>
                   <tbody>
-                    {attempts.map((a) => (
-                      <tr key={a.studentId}>
-                        <td>{a.name}</td>
-                        <td>{a.score}/{a.totalPoints}</td>
-                        <td>{a.percentage}%</td>
-                        <td>{a.completedAt ? new Date(a.completedAt).toLocaleString() : '-'}</td>
+                    {attempts.map((attempt) => (
+                      <tr key={attempt.studentId}>
+                        <td style={{ fontWeight: 600 }}>{attempt.name}</td>
+                        <td>{attempt.score}/{attempt.totalPoints}</td>
+                        <td><span className={`pqa-percent${attempt.percentage >= 50 ? ' is-good' : ' is-low'}`}>{attempt.percentage}%</span></td>
+                        <td>{attempt.completedAt ? new Date(attempt.completedAt).toLocaleString() : '—'}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
             )}
-            <div className="flex" style={{ justifyContent: 'flex-end', marginTop: 16 }}>
-              <button className="btn btn-ghost" onClick={() => setAttemptsFor(null)}>Close</button>
-            </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </div>
   );
 }

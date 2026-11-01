@@ -48,7 +48,7 @@ test('the cafeteria manager signs in to the cafeteria workspace', async () => {
 test('the academic coordinator can read the academic overview', async () => {
   const res = await request('GET', '/api/academics/overview', { cookie: academics.cookie });
   assert.equal(res.status, 200, JSON.stringify(res.data));
-  assert.equal(res.data.academicYear, null);
+  assert.equal(res.data.academicYear?.name, '2026/2027');
   assert.equal(res.data.counts.students, 1);
   assert.equal(res.data.counts.teachers, 2); // the coordinator and the homeroom teacher
   assert.ok(Array.isArray(res.data.missingGradeScales === undefined ? [] : []));
@@ -88,7 +88,7 @@ test('the director is read-only in the academic workspace', async () => {
     cookie: academics.cookie,
     body: { name: '2027-28', startDate: '2027-09-01', endDate: '2028-08-31' }
   });
-  assert.equal(year.status, 200, JSON.stringify(year.data));
+  assert.equal(year.status, 201, JSON.stringify(year.data));
 
   const blocked = [
     ['POST', '/api/academic/years', { name: 'X', startDate: '2028-01-01', endDate: '2028-12-31' }],
@@ -109,7 +109,7 @@ test('the director is read-only in the academic workspace', async () => {
   const scale = await request('POST', '/api/academic/grade-scales', {
     cookie: academics.cookie, body: { gradeLevel: 9, gradeLetter: 'A', minScore: 90, maxScore: 100 }
   });
-  assert.equal(scale.status, 200, JSON.stringify(scale.data));
+  assert.equal(scale.status, 201, JSON.stringify(scale.data));
 });
 
 test('the director is read-only in the registrar workspace', async () => {
@@ -182,9 +182,9 @@ test('the academic coordinator cannot read the admissions queue', async () => {
 test('only the academic coordinator can change the academic structure', async () => {
   const byAcademic = await request('POST', '/api/academic/years', {
     cookie: academics.cookie,
-    body: { name: '2026-27', startDate: '2026-09-01', endDate: '2027-08-31', isCurrent: true }
+    body: { name: '2035-36', startDate: '2035-09-01', endDate: '2036-08-31' }
   });
-  assert.equal(byAcademic.status, 200, JSON.stringify(byAcademic.data));
+  assert.equal(byAcademic.status, 201, JSON.stringify(byAcademic.data));
 
   const refused = [
     [director.cookie, 'director'],
@@ -479,4 +479,61 @@ test('reassigning a role clears a stale homeroom and switches the landing page',
   doc.homeroomGrade = 11;
   doc.homeroomSection = 'A';
   await doc.save();
+});
+// Item 8: a family account owns the same personal and emergency-contact fields
+// as staff, so the shared Profile page is not just a name editor for parents.
+test('a parent reads and updates their profile contact fields', async () => {
+  const bcrypt = require('bcryptjs');
+  const { Parent } = require('../src/models');
+  await Parent.create({
+    schoolId: ctx.seeded.schoolId,
+    username: 'parent1',
+    fullName: 'Parent One',
+    passwordHash: await bcrypt.hash('parent123', 10),
+    mustChangePassword: false
+  });
+
+  const signedIn = await request('POST', '/api/auth/login', {
+    body: { schoolId: ctx.seeded.schoolId, username: 'parent1', password: 'parent123' }
+  });
+  assert.equal(signedIn.status, 200, JSON.stringify(signedIn.data));
+  assert.equal(signedIn.data.portal, 'parent');
+
+  const got = await request('GET', '/api/profile', { cookie: signedIn.cookie });
+  assert.equal(got.status, 200, JSON.stringify(got.data));
+  assert.equal(got.data.profile.portal, 'parent');
+  assert.equal(got.data.profile.role, 'parent');
+  assert.equal(got.data.profile.address, '');
+  assert.deepEqual(got.data.profile.emergencyContacts, []);
+
+  const updated = await request('PUT', '/api/profile', {
+    cookie: signedIn.cookie,
+    body: {
+      fullName: 'Parent Updated',
+      email: 'parent@example.com',
+      phone: '+251 911 444 555',
+      address: 'CMC, Addis Ababa',
+      dateOfBirth: '1985-08-20',
+      emergencyContacts: [
+        { name: 'Sara One', relation: 'Daughter', phone: '+251 922 333 444', isPrimary: true }
+      ]
+    }
+  });
+  assert.equal(updated.status, 200, JSON.stringify(updated.data));
+  assert.equal(updated.data.profile.fullName, 'Parent Updated');
+  assert.equal(updated.data.profile.email, 'parent@example.com');
+  assert.equal(updated.data.profile.phone, '+251 911 444 555');
+  assert.equal(updated.data.profile.address, 'CMC, Addis Ababa');
+  assert.equal(String(updated.data.profile.dateOfBirth).slice(0, 10), '1985-08-20');
+  assert.equal(updated.data.profile.emergencyContacts.length, 1);
+  assert.equal(updated.data.profile.emergencyContacts[0].name, 'Sara One');
+
+  const partial = await request('PUT', '/api/profile', {
+    cookie: signedIn.cookie,
+    body: { fullName: 'Parent Updated', phone: '+251 911 777 888' }
+  });
+  assert.equal(partial.status, 200, JSON.stringify(partial.data));
+  assert.equal(partial.data.profile.address, 'CMC, Addis Ababa', 'address survived a partial update');
+  assert.equal(partial.data.profile.emergencyContacts[0].name, 'Sara One', 'contacts survived a partial update');
+  assert.equal(partial.data.profile.phone, '+251 911 777 888');
 });

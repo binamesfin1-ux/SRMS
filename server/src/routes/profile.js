@@ -54,6 +54,18 @@ function profileBody(account) {
     return { ...base, firstName: doc.firstName, lastName: doc.lastName, studentId: doc.studentId, grade: doc.grade, section: doc.section, role: 'student' };
   }
   if (portal === 'superadmin') return { ...base, fullName: doc.fullName || '', role: 'superadmin' };
+  if (portal === 'parent') {
+    return {
+      ...base,
+      fullName: doc.fullName || '',
+      role: 'parent',
+      email: doc.email || '',
+      phone: doc.phone || '',
+      address: doc.address || '',
+      dateOfBirth: doc.dateOfBirth || null,
+      emergencyContacts: doc.emergencyContacts || []
+    };
+  }
   // Staff carry the same contact fields on their Admin document, so the Profile
   // page and the staff screen see the same picture of the person.
   return {

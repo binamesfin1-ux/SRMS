@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
-const { School, Admin, Student, SuperAdmin, Parent, BehaviorEvent } = require('../models');
+const { School, Admin, Student, SuperAdmin, Parent, BehaviorEvent, Registration } = require('../models');
 const { signToken, requireSuperAdmin } = require('../middleware/auth');
 const { requireStudentActive, requireParent, getToken, verifyToken } = require('../middleware/auth');
 const { generateWsToken } = require('../utils/tokens');
@@ -329,8 +329,14 @@ router.post('/login', loginLimiter, async (req, res) => {
       });
     }
 
-    // ---- Student (username = Student ID) ----
-    const student = await Student.findOne({ schoolId, studentId: username });
+    // ---- Student (username = Student ID or a chosen login username) ----
+    // The student ID is immutable and remains accepted forever; loginUsername is
+    // only an additional sign-in alias, so changing it never re-keys marks,
+    // attendance, report cards or family links.
+    const student = await Student.findOne({
+      schoolId,
+      $or: [{ studentId: username }, { loginUsername: username }]
+    });
     if (student && student.passwordHash && (await bcrypt.compare(password, student.passwordHash))) {
       if (school.suspended) {
         return res.status(403).json({
@@ -403,6 +409,85 @@ router.post('/login', loginLimiter, async (req, res) => {
       });
     }
 
+    // ---- Applicant (pending or approved registration) ----
+    // The account is created when the application is submitted and is not
+    // destroyed on approval: the same credentials keep working, and once the
+    // application is approved they open the full student workspace.
+    const applicant = await Registration.findOne({
+      schoolId,
+      applicantUsername: username,
+      submittedAt: { $ne: null }
+    });
+    if (applicant && applicant.passwordHash && (await bcrypt.compare(password, applicant.passwordHash))) {
+      if (school.suspended) {
+        return res.status(403).json({
+          schoolSuspended: true,
+          reason: school.suspensionReason || 'This school is currently suspended. Please contact your administrator.'
+        });
+      }
+      if (applicant.status === 'approved') {
+        const promoted = await Student.findOne({
+          schoolId,
+          $or: [{ studentId: applicant.generated && applicant.generated.studentId }, { registrationId: applicant._id }]
+        });
+        if (promoted) {
+          if (promoted.isSuspended) {
+            return res.status(403).json({ suspended: true, reason: promoted.suspensionReason });
+          }
+          const wsToken = generateWsToken();
+          promoted.isOnline = true;
+          promoted.lastSeen = new Date();
+          await promoted.save();
+          const token = signToken({
+            portal: 'student', school_id: schoolId, student_id: promoted.studentId,
+            first_name: promoted.firstName, last_name: promoted.lastName,
+            ws_token: wsToken, is_suspended: promoted.isSuspended,
+            must_change_password: false
+          });
+          setTokenCookie(res, token);
+          const resumeExamId = await getResumeExamId(schoolId, promoted.studentId);
+          return res.json({
+            login: true, portal: 'student', token, ws_token: wsToken,
+            must_change_password: false,
+            promotedFromApplicant: true,
+            student: {
+              school_id: schoolId, student_id: promoted.studentId,
+              first_name: promoted.firstName, last_name: promoted.lastName,
+              school_logo: school.logo || ''
+            },
+            resumeExamId,
+            redirect: resumeExamId ? `/student/exam-session/${resumeExamId}` : '/student/dashboard'
+          });
+        }
+        // Approved but the student row is missing (legacy data): keep the
+        // applicant session so they can still see the application state.
+      }
+      const token = signToken({
+        portal: 'applicant',
+        school_id: schoolId,
+        registration_id: applicant._id,
+        applicant_username: applicant.applicantUsername,
+        must_change_password: false
+      });
+      setTokenCookie(res, token);
+      return res.json({
+        login: true,
+        portal: 'applicant',
+        token,
+        must_change_password: false,
+        applicant: {
+          school_id: schoolId,
+          registration_id: applicant._id,
+          username: applicant.applicantUsername,
+          application_number: applicant.applicationNumber || '',
+          full_name: applicant.studentInfo ? applicant.studentInfo.fullName : '',
+          status: applicant.status,
+          school_logo: school.logo || ''
+        },
+        redirect: '/applicant'
+      });
+    }
+
     return res.status(400).json({ error: 'Invalid credentials. Check the school, username, and password, then try again.' });
   } catch (err) {
     console.error('[auth.js] unified login error:', err);
@@ -444,7 +529,7 @@ router.get('/me', async (req, res) => {
   // For students, reflect the CURRENT suspension state (not the stale JWT) so
   // a student suspended after logging in is immediately routed to the
   // suspended screen on session restore instead of the dashboard.
-  const session = { ...payload, resumeExamId };
+  let session = { ...payload, resumeExamId };
   // School branding for every portal's shell, read live so a logo change shows
   // up on the next session restore instead of at the next login.
   if (payload.school_id) {
@@ -520,6 +605,45 @@ router.get('/me', async (req, res) => {
       session.must_change_password = parent.mustChangePassword;
       if (parent.fullName) session.full_name = parent.fullName;
       session.profile_image = parent.profileImage || '';
+    } catch  { /* non-fatal */ }
+  }
+  if (payload.portal === 'applicant') {
+    try {
+      const reg = await Registration.findOne({ _id: payload.registration_id, schoolId: payload.school_id });
+      if (!reg) return res.json({ loggedIn: false });
+      session.status = reg.status;
+      session.applicant_username = reg.applicantUsername;
+      session.application_number = reg.applicationNumber || '';
+      session.full_name = reg.studentInfo ? reg.studentInfo.fullName : '';
+      // Once approved, the applicant session upgrades to a real student session
+      // in place. Their credentials do not change; only the portal they land in.
+      if (reg.status === 'approved') {
+        const student = await Student.findOne({
+          schoolId: payload.school_id,
+          $or: [{ studentId: reg.generated && reg.generated.studentId }, { registrationId: reg._id }]
+        });
+        if (student && !student.isSuspended) {
+          const wsToken = generateWsToken();
+          const token = signToken({
+            portal: 'student', school_id: payload.school_id, student_id: student.studentId,
+            first_name: student.firstName, last_name: student.lastName,
+            ws_token: wsToken, is_suspended: false, must_change_password: false
+          });
+          setTokenCookie(res, token);
+          session = {
+            ...session,
+            portal: 'student',
+            student_id: student.studentId,
+            first_name: student.firstName,
+            last_name: student.lastName,
+            ws_token: wsToken,
+            is_suspended: false,
+            must_change_password: false,
+            promotedFromApplicant: true,
+            resumeExamId: await getResumeExamId(payload.school_id, student.studentId)
+          };
+        }
+      }
     } catch  { /* non-fatal */ }
   }
   if (payload.portal === 'superadmin') {

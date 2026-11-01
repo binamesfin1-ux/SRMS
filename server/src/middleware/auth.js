@@ -388,6 +388,37 @@ async function requireStudentOrParent(req, res, next) {
   return res.status(403).json({ error: 'Forbidden. Student or family access required.' });
 }
 
+async function requireApplicant(req, res, next) {
+  const token = getToken(req);
+  const payload = token ? verifyToken(token) : null;
+  if (!payload || payload.portal !== 'applicant') {
+    return res.status(401).json({ error: 'Unauthorized. Applicant login required.' });
+  }
+  try {
+    const { Registration } = require('../models');
+    const reg = await Registration.findOne({ _id: payload.registration_id, schoolId: payload.school_id });
+    if (!reg) return res.status(401).json({ error: 'Application record not found.' });
+    if (reg.accountsDeletedAt || !reg.passwordHash) {
+      return res.status(401).json({ error: 'This applicant account has been deleted.' });
+    }
+    req.session = payload;
+    req.registration = reg;
+    next();
+  } catch {
+    return res.status(500).json({ error: 'Server error' });
+  }
+}
+
+async function requireAnyAuthenticated(req, res, next) {
+  const token = getToken(req);
+  const payload = token ? verifyToken(token) : null;
+  if (!payload) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+  req.session = payload;
+  next();
+}
+
 module.exports = {
   signToken,
   verifyToken,
@@ -395,6 +426,8 @@ module.exports = {
   requireStudent,
   requireStudentActive,
   requireStudentOrParent,
+  requireApplicant,
+  requireAnyAuthenticated,
   requireAdmin,
   requireParent,
   requireDirector,

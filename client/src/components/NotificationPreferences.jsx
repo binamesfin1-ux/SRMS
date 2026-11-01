@@ -1,11 +1,20 @@
 import { useEffect, useState } from 'react';
 import api from '../api';
+import Icon from './Icon';
+import './profile/profilePremium.css';
 
 const CATEGORY_LABELS = {
   resources: 'Learning resources',
   absence: 'Absence & lateness',
   reports: 'Report cards',
   general: 'General announcements'
+};
+
+const CATEGORY_ICONS = {
+  resources: 'bookOpen',
+  absence: 'calendarOff',
+  reports: 'fileText',
+  general: 'megaphone'
 };
 
 // Shared by every portal's profile page. Saves to /profile/notifications, which
@@ -51,51 +60,92 @@ export default function NotificationPreferences() {
 
   if (!prefs) {
     return (
-      <div className="glass card mt-4">
-        <div style={{ fontWeight: 700, fontSize: 15 }}>Notifications</div>
-        {err ? <div className="error-text" style={{ marginTop: 8 }}>{err}</div>
-          : <div className="text-muted" style={{ fontSize: 13, marginTop: 6 }}>Loading…</div>}
-      </div>
+      <section className="pm-panel" id="notifications" aria-label="Notifications">
+        <div className="pm-panel-head">
+          <div>
+            <span className="pm-panel-kicker">Reach &amp; alerts</span>
+            <h2 className="pm-panel-title">Notifications</h2>
+            <p className="pm-panel-sub">Loading your notification preferences…</p>
+          </div>
+        </div>
+        {err
+          ? <div className="pf-alert is-error"><Icon name="alertCircle" size={15} /> {err}</div>
+          : <div className="pf-skel" style={{ height: 96 }} />}
+      </section>
     );
   }
 
   return (
-    <div className="glass card mt-4">
-      <div style={{ fontWeight: 700, fontSize: 15 }}>Notifications</div>
-      <div className="text-muted" style={{ fontSize: 13, marginTop: 2 }}>
-        Choose how the school reaches you. Email is sent to {prefs.email || 'the address on your account'}.
-      </div>
-      {err && <div className="error-text" style={{ marginTop: 8 }}>{err}</div>}
-      {msg && <div className="success-text" style={{ marginTop: 8 }}>{msg}</div>}
-
-      <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
-          <input type="checkbox" checked={prefs.inAppEnabled} onChange={() => toggle('inAppEnabled')} />
-          <span style={{ fontSize: 14 }}>In-app notifications (bell)</span>
-        </label>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
-          <input type="checkbox" checked={prefs.emailEnabled} onChange={() => toggle('emailEnabled')} />
-          <span style={{ fontSize: 14 }}>Email notifications</span>
-        </label>
+    <section className="pm-panel" id="notifications" aria-label="Notifications">
+      <div className="pm-panel-head">
+        <div>
+          <span className="pm-panel-kicker">Reach &amp; alerts</span>
+          <h2 className="pm-panel-title">Notifications</h2>
+          <p className="pm-panel-sub">
+            Choose how the school reaches you. Email is sent to {prefs.email || 'the address on your account'}.
+          </p>
+        </div>
+        <span className="pf-soft-chip">
+          <Icon name="mail" size={12} /> {prefs.email ? 'Email connected' : 'In-app only'}
+        </span>
       </div>
 
-      <div style={{ marginTop: 16, fontWeight: 600, fontSize: 14 }}>Alert me about</div>
-      <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+      {err && <div className="pf-alert is-error"><Icon name="alertCircle" size={15} /> {err}</div>}
+      {msg && <div className="pf-alert is-ok"><Icon name="checkCircle" size={15} /> {msg}</div>}
+
+      <div className="pf-toggle-list" style={{ marginTop: 14 }}>
+        <label className="pf-toggle-row">
+          <span className="pf-toggle-icon"><Icon name="bell" size={15} /></span>
+          <span className="pf-toggle-copy">
+            <strong>In-app notifications</strong>
+            <small>Show alerts in the notification bell inside the portal.</small>
+          </span>
+          <span className="pf-switch">
+            <input type="checkbox" checked={!!prefs.inAppEnabled} onChange={() => toggle('inAppEnabled')} />
+            <span aria-hidden="true" />
+          </span>
+        </label>
+        <label className="pf-toggle-row">
+          <span className="pf-toggle-icon is-green"><Icon name="mail" size={15} /></span>
+          <span className="pf-toggle-copy">
+            <strong>Email notifications</strong>
+            <small>Send a copy of important updates to your email address.</small>
+          </span>
+          <span className="pf-switch">
+            <input type="checkbox" checked={!!prefs.emailEnabled} onChange={() => toggle('emailEnabled')} />
+            <span aria-hidden="true" />
+          </span>
+        </label>
+      </div>
+
+      <div className="pf-subhead" style={{ marginTop: 18 }}>Alert me about</div>
+      <div className="pf-toggle-list" style={{ marginTop: 10 }}>
         {cats.map((key) => (
-          <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={prefs.categories[key] !== false}
-              onChange={() => toggleCat(key)}
-            />
-            <span style={{ fontSize: 14 }}>{CATEGORY_LABELS[key] || key}</span>
+          <label className="pf-toggle-row is-compact" key={key}>
+            <span className={`pf-toggle-icon ${key === 'absence' ? 'is-amber' : key === 'reports' ? 'is-violet' : ''}`}>
+              <Icon name={CATEGORY_ICONS[key] || 'inbox'} size={14} />
+            </span>
+            <span className="pf-toggle-copy">
+              <strong>{CATEGORY_LABELS[key] || key}</strong>
+            </span>
+            <span className="pf-switch">
+              <input
+                type="checkbox"
+                checked={prefs.categories?.[key] !== false}
+                onChange={() => toggleCat(key)}
+              />
+              <span aria-hidden="true" />
+            </span>
           </label>
         ))}
       </div>
 
-      <button className="btn btn-primary btn-sm mt-4" onClick={save} disabled={busy}>
-        {busy ? 'Saving…' : 'Save notification settings'}
-      </button>
-    </div>
+      <div className="pf-form-actions" style={{ marginTop: 16 }}>
+        <span className="pf-help">You can change these settings at any time.</span>
+        <button type="button" className="btn btn-primary btn-sm" onClick={save} disabled={busy}>
+          <Icon name="check" size={14} /> {busy ? 'Saving…' : 'Save notification settings'}
+        </button>
+      </div>
+    </section>
   );
 }

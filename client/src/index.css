@@ -346,3 +346,323 @@ select option { background:var(--surface-navy); color:var(--text-main); }
 @media (max-width:640px) {
   .card { padding:16px; }
 }
+
+/* ==========================================================================
+   Shared premium layer
+
+   The director's command centre (.dd-) and the student directory (.sp-) set
+   the product's visual language: an ambient accent glow, glassy hero headers,
+   tone-coded KPI tiles, soft panels and airy type. Their own scoped sheets
+   keep those pages exact; the rules below lift the shared primitives every
+   other portal page already uses (.page, .page-head, .panel, .stat-card,
+   .data-table, .sa-head) to the same language, so the redesign reaches the
+   whole app without a per-page rewrite.
+
+   Selectors are scoped to .shell-content and carry one extra class so they
+   win over the legacy definitions regardless of stylesheet load order, while
+   page-specific scoped sheets (sp-, dd-, pm-, fp-) still override freely.
+   ========================================================================== */
+
+:where(.shell-content) .page {
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  max-width: 1540px;
+  margin-inline: auto;
+  padding-bottom: 20px;
+}
+
+:where(.shell-content) .page::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: -70px;
+  left: 3%;
+  width: 54%;
+  height: 280px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--primary) 14%, transparent), transparent);
+  pointer-events: none;
+  filter: blur(8px);
+}
+
+/* --------------------------------------------------------------- Page hero */
+
+.shell-content .page-head,
+.shell-content .sa-head {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px 22px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+  padding: 22px 24px;
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-xl);
+  background:
+    radial-gradient(120% 190% at 0% 0%, color-mix(in srgb, var(--primary) 15%, transparent), transparent 58%),
+    radial-gradient(110% 170% at 100% 0%, color-mix(in srgb, var(--secondary) 11%, transparent), transparent 55%),
+    var(--card-bg);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.shell-content .page-head::after,
+.shell-content .sa-head::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: -140px;
+  right: -70px;
+  width: 420px;
+  height: 340px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--primary) 15%, transparent), transparent);
+  pointer-events: none;
+}
+
+.shell-content .page-head > div:first-child,
+.shell-content .sa-head > div:first-child { min-width: 0; }
+
+.shell-content .page-head .page-title,
+.shell-content .page-head > h1,
+.shell-content .page-head > h2,
+.shell-content .page-head > div > h1,
+.shell-content .page-head > div > h2,
+.shell-content .sa-head h1 {
+  margin: 0;
+  font-family: var(--font-head);
+  font-size: clamp(23px, 2.7vw, 33px);
+  font-weight: 750;
+  letter-spacing: -.03em;
+  line-height: 1.08;
+}
+
+.shell-content .page-head p,
+.shell-content .sa-head p {
+  margin: 7px 0 0;
+  max-width: 720px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.shell-content .page-head .page-kicker { margin-bottom: 8px; }
+
+.shell-content .page-head .btn,
+.shell-content .sa-head .btn { min-height: 38px; }
+
+.shell-content .page-title {
+  font-family: var(--font-head);
+  font-size: clamp(22px, 2.4vw, 30px);
+  font-weight: 750;
+  letter-spacing: -.03em;
+  line-height: 1.12;
+}
+
+.shell-content .page > .page-title:first-child { margin-bottom: 18px; }
+
+.shell-content .page-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 8px;
+  color: var(--primary);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+
+/* --------------------------------------------------------------- Panels */
+
+.shell-content .panel,
+.shell-content .card {
+  position: relative;
+  padding: 18px;
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-lg);
+  background:
+    linear-gradient(145deg, color-mix(in srgb, var(--card-bg) 92%, transparent), color-mix(in srgb, var(--surface-raised) 80%, transparent));
+  box-shadow: var(--shadow-sm);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.shell-content .panel-title {
+  font-family: var(--font-head);
+  font-size: 16.5px;
+  font-weight: 750;
+  letter-spacing: -.02em;
+  line-height: 1.2;
+}
+
+.shell-content .panel-sub {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.shell-content .page-section {
+  color: var(--primary);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+
+/* --------------------------------------------------------------- KPI tiles */
+
+.shell-content .stat-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.shell-content .stat-card {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-height: 118px;
+  padding: 16px;
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-lg);
+  background:
+    linear-gradient(145deg, color-mix(in srgb, var(--card-bg) 94%, transparent), color-mix(in srgb, var(--surface-raised) 80%, transparent));
+  box-shadow: var(--shadow-sm);
+}
+
+.shell-content .stat-card::after {
+  content: "";
+  position: absolute;
+  right: -22px;
+  bottom: -34px;
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  background: var(--stat-accent, var(--primary));
+  opacity: .075;
+  pointer-events: none;
+}
+
+.shell-content .stat-card .stat-icon {
+  float: none;
+  order: -1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: flex-start;
+  width: 36px;
+  height: 36px;
+  margin-bottom: 10px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--stat-accent, var(--primary)) 13%, transparent);
+  color: var(--stat-accent, var(--primary));
+}
+
+.shell-content .stat-value {
+  font-family: var(--font-head);
+  font-size: 27px;
+  font-weight: 750;
+  line-height: 1;
+  letter-spacing: -.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.shell-content .stat-label {
+  margin-top: 5px;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 750;
+  letter-spacing: .045em;
+  line-height: 1.35;
+  text-transform: uppercase;
+}
+
+/* --------------------------------------------------------------- Tables */
+
+.shell-content .data-table th {
+  padding: 10px 13px;
+  border-bottom: 1px solid var(--card-border);
+  background: var(--surface-raised);
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.shell-content .data-table td {
+  padding: 10px 13px;
+  border-bottom: 1px solid var(--divider);
+  vertical-align: middle;
+}
+
+.shell-content .data-table tbody tr:hover {
+  background: color-mix(in srgb, var(--surface-raised) 93%, var(--primary) 7%);
+}
+
+.shell-content .data-table tbody tr:last-child td { border-bottom: 0; }
+
+/* --------------------------------------------------------------- Support */
+
+.shell-content .empty {
+  border: 1px dashed var(--card-border);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--surface-hover) 44%, transparent);
+  padding: 34px 24px;
+}
+
+.shell-content .alert {
+  border-radius: var(--radius-md);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.shell-content .filters,
+.shell-content .toolbar { gap: 8px; }
+
+.shell-content .filters input,
+.shell-content .filters select,
+.shell-content .toolbar input,
+.shell-content .toolbar select { height: 38px; border-radius: var(--radius-sm); }
+
+.shell-content .filters .btn,
+.shell-content .toolbar .btn { min-height: 38px; }
+
+@media (max-width: 900px) {
+  .shell-content .stat-cards { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+}
+
+@media (max-width: 720px) {
+  .shell-content .page-head,
+  .shell-content .sa-head {
+    align-items: flex-start;
+    padding: 18px;
+  }
+
+  .shell-content .page-head .page-title,
+  .shell-content .page-head > h1,
+  .shell-content .page-head > h2,
+  .shell-content .page-head > div > h1,
+  .shell-content .page-head > div > h2,
+  .shell-content .sa-head h1 { font-size: clamp(22px, 6vw, 28px); }
+
+  .shell-content .panel { padding: 14px; }
+}
+
+@media (max-width: 520px) {
+  .shell-content .stat-cards { grid-template-columns: minmax(0, 1fr); }
+  .shell-content .stat-card { min-height: 104px; padding: 14px; }
+  .shell-content .stat-value { font-size: 24px; }
+  .shell-content .page-head p,
+  .shell-content .sa-head p { font-size: 12.5px; }
+}

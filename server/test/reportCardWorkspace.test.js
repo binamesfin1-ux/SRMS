@@ -53,13 +53,16 @@ before(async () => {
   director = await login('director', { schoolId: ctx.seeded.schoolId });
   assert.equal(director.status, 200);
 
-  await AcademicYear.create({
-    schoolId: schoolId(),
-    name: YEAR,
-    startDate: new Date('2030-09-01'),
-    endDate: new Date('2031-06-30'),
-    isCurrent: true
-  });
+  await AcademicYear.findOneAndUpdate(
+    { schoolId: schoolId(), isCurrent: true },
+    {
+      $set: {
+        name: YEAR,
+        startDate: new Date('2030-09-01'),
+        endDate: new Date('2031-06-30')
+      }
+    }
+  );
 
   physics = await Subject.create({ schoolId: schoolId(), name: 'Physics', gradeLevel: 9, isEes: true });
   maths = await Subject.create({ schoolId: schoolId(), name: 'Maths', gradeLevel: 9, isEes: false });

@@ -8,6 +8,7 @@ const { requireAdmin, requireStudentOrParent, isDirector } = require('../middlew
 const { buildSchoolAnalytics } = require('../services/schoolAnalytics');
 const { buildInsights } = require('../services/analyticsInsights');
 const { defaultPassMark, passMarkFor } = require('../services/passMark');
+const { getCurrentAcademicYear } = require('../services/academicYear');
 
 // Academic analytics belong to the academic coordinator and the teachers who
 // teach the classes. Directors may read them for oversight; the registrar has
@@ -19,7 +20,10 @@ function academicDataOnly(req, res, next) {
   next();
 }
 
-const CURRENT_YEAR = () => String(new Date().getFullYear());
+async function currentYearName(schoolId) {
+  const year = await getCurrentAcademicYear(schoolId);
+  return year ? year.name : '';
+}
 
 async function getPassRule(schoolId, grade) {
   return passMarkFor(schoolId, grade);
@@ -142,7 +146,7 @@ router.get('/subjects', requireStudentOrParent, async (req, res) => {
 
     res.json({
       student: { studentId: student.studentId, fullName: `${student.firstName} ${student.lastName}`, grade: student.grade, section: student.section, stream: student.stream },
-      year: year || student.academicYear || CURRENT_YEAR(),
+      year: year || student.academicYear || await currentYearName(req.session.school_id),
       subjects: enriched,
       classAverageOverall: overallAvg,
       evaluationAvg,
@@ -166,7 +170,7 @@ router.get('/subjects', requireStudentOrParent, async (req, res) => {
 router.get('/grades', requireAdmin, academicDataOnly, async (req, res) => {
   try {
     const schoolId = req.session.school_id;
-    const year = req.query.year || req.query.academicYear || CURRENT_YEAR();
+    const year = req.query.year || req.query.academicYear || await currentYearName(req.session.school_id);
 
     const students = await Student.find({ schoolId })
       .select('studentId firstName lastName grade section stream isSuspended status sex');
@@ -322,7 +326,7 @@ router.get('/class', requireAdmin, academicDataOnly, async (req, res) => {
   try {
     const grade = parseInt(req.query.grade, 10);
     const section = req.query.section || '';
-    const year = req.query.year || req.query.academicYear || CURRENT_YEAR();
+    const year = req.query.year || req.query.academicYear || await currentYearName(req.session.school_id);
     if (!grade) return res.status(400).json({ error: 'Grade is required.' });
     const gradeFilter = { schoolId: req.session.school_id, grade };
     if (section) gradeFilter.section = section;
@@ -365,7 +369,7 @@ router.get('/class', requireAdmin, academicDataOnly, async (req, res) => {
 // may read academic data, which excludes only the registrar.
 router.get('/school', requireAdmin, academicDataOnly, async (req, res) => {
   try {
-    const year = req.query.year || CURRENT_YEAR();
+    const year = req.query.year || await currentYearName(req.session.school_id);
     const schoolId = req.session.school_id;
     const bundle = await buildSchoolAnalytics(schoolId, { year });
 
@@ -407,7 +411,7 @@ router.get('/school', requireAdmin, academicDataOnly, async (req, res) => {
 // only when the model is reachable, so the panel is never empty.
 router.get('/insights', requireAdmin, academicDataOnly, async (req, res) => {
   try {
-    const year = req.query.year || CURRENT_YEAR();
+    const year = req.query.year || await currentYearName(req.session.school_id);
     const bundle = await buildSchoolAnalytics(req.session.school_id, { year });
     const insights = await buildInsights(bundle, { ai: req.query.ai !== 'false' });
     res.json(insights);
@@ -422,7 +426,7 @@ router.get('/insights', requireAdmin, academicDataOnly, async (req, res) => {
 router.get('/school/legacy', requireAdmin, academicDataOnly, async (req, res) => {
   try {
     if (!isDirector(req.session)) return res.status(403).json({ error: 'Director access required.' });
-    const year = req.query.year || CURRENT_YEAR();
+    const year = req.query.year || await currentYearName(req.session.school_id);
     const schoolId = req.session.school_id;
 
     const students = await Student.find({ schoolId });
@@ -501,7 +505,7 @@ router.get('/school/legacy', requireAdmin, academicDataOnly, async (req, res) =>
 // ---------- Failed-students report (paginated export) ----------
 router.get('/failed-students', requireAdmin, academicDataOnly, async (req, res) => {
   try {
-    const year = req.query.year || CURRENT_YEAR();
+    const year = req.query.year || await currentYearName(req.session.school_id);
     const grade = req.query.grade ? parseInt(req.query.grade, 10) : null;
     const minAvg = req.query.minAvg ? parseFloat(req.query.minAvg) : null;
     const page = Math.max(1, parseInt(req.query.page || '1', 10));

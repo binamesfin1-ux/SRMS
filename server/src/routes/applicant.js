@@ -1,0 +1,185 @@
+const express = require('express');
+const router = express.Router();
+const { requireApplicant } = require('../middleware/auth');
+const { makeUploader } = require('../utils/upload');
+const { DOC_MB, describeUploadError } = require('../utils/uploadLimits');
+const { resolveStoredDocument } = require('../utils/documentStorage');
+const {
+  attachReportCard, ensureReportCardDocument, serializeDocument
+} = require('../services/applicationDocuments');
+const { logAudit } = require('../services/audit');
+const { deleteRejectedRegistrationAccounts } = require('../services/registrationAccounts');
+
+// Staged in the same disposable upload area as the public wizard, then validated
+// and moved into private application storage by attachReportCard.
+const { upload: applicantUpload } = makeUploader(
+  'registrations',
+  ['.pdf', '.jpg', '.jpeg', '.png'],
+  DOC_MB
+);
+
+const CLOSED = new Set(['approved', 'rejected']);
+
+function applicantView(reg, document) {
+  return {
+    id: String(reg._id),
+    applicationNumber: reg.applicationNumber || '',
+    username: reg.applicantUsername || '',
+    status: reg.status,
+    step: reg.step,
+    academicYear: reg.academicYear || '',
+    grade: reg.grade,
+    section: reg.section || '',
+    stream: reg.stream || '',
+    submittedAt: reg.submittedAt,
+    reviewedAt: reg.reviewedAt || null,
+    createdAt: reg.createdAt,
+    updatedAt: reg.updatedAt,
+    student: {
+      fullName: (reg.studentInfo && reg.studentInfo.fullName) || '',
+      email: (reg.studentInfo && reg.studentInfo.email) || '',
+      phone: (reg.studentInfo && reg.studentInfo.phone) || '',
+      age: (reg.studentInfo && reg.studentInfo.age) || null,
+      photoPath: (reg.studentInfo && reg.studentInfo.photoPath) || ''
+    },
+    parent: {
+      fullName: (reg.parentInfo && reg.parentInfo.fullName) || '',
+      email: (reg.parentInfo && reg.parentInfo.email) || '',
+      phone: (reg.parentInfo && reg.parentInfo.phone) || ''
+    },
+    payment: {
+      required: !!(reg.payment && reg.payment.required),
+      paid: !!(reg.payment && reg.payment.paid),
+      verified: !!(reg.payment && reg.payment.verified),
+      hasReceipt: !!(reg.payment && reg.payment.receiptPath)
+    },
+    reportCard: serializeDocument(document),
+    message: reg.admissionsMessageToApplicant || '',
+    outstandingRequirements: reg.outstandingRequirements || [],
+    rejectionReason: reg.status === 'rejected' ? (reg.rejectionReason || '') : '',
+    email: reg.applicantCredentialsEmail || null,
+    studentId: reg.status === 'approved' && reg.generated ? reg.generated.studentId : ''
+  };
+}
+
+router.get('/application', requireApplicant, async (req, res) => {
+  try {
+    const reg = req.registration;
+    const document = await ensureReportCardDocument(reg);
+    res.json({ application: applicantView(reg, document) });
+  } catch (err) {
+    console.error('[applicant.js] application', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// The applicant's own report card is served only to the owner of this
+// application, through the httpOnly session cookie. It has no static URL.
+router.get('/application/report-card', requireApplicant, async (req, res) => {
+  try {
+    const reg = req.registration;
+    const document = await ensureReportCardDocument(reg);
+    if (!document) return res.status(404).json({ error: 'No report card is on file.' });
+    const absolute = resolveStoredDocument(document.storagePath);
+    if (!absolute) return res.status(404).json({ error: 'The stored report card is no longer available.' });
+    const download = String(req.query.download || '') === '1';
+    const safeName = (document.originalFilename || 'report-card').replace(/[^\w.\- ]/g, '_');
+    res.setHeader('Content-Type', document.fileType || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `${download ? 'attachment' : 'inline'}; filename="${safeName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.sendFile(absolute);
+  } catch (err) {
+    console.error('[applicant.js] report-card', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.put('/application/report-card', requireApplicant, applicantUpload.single('reportCard'), async (req, res) => {
+  try {
+    const reg = req.registration;
+    if (CLOSED.has(reg.status)) {
+      return res.status(409).json({ error: 'This application is closed. Contact the school office to change a document.' });
+    }
+    if (!req.file) return res.status(400).json({ error: 'Choose a report card file to upload.' });
+    const existing = await ensureReportCardDocument(reg);
+    if (existing && existing.reviewStatus === 'verified' && reg.status === 'pending') {
+      return res.status(409).json({ error: 'Your report card is already verified. Contact the school office if it needs replacing.' });
+    }
+    const attached = await attachReportCard(reg, req.file, { uploadedBy: 'applicant' });
+    if (attached.error) return res.status(attached.status || 400).json({ error: attached.error });
+    await logAudit({
+      schoolId: reg.schoolId, actorType: 'applicant', actorId: String(reg._id),
+      action: 'application_document_upload', targetType: 'registration', targetId: String(reg._id),
+      details: { category: 'previous_report_card', replacement: !!existing }
+    }).catch(() => {});
+    res.json({ reportCard: serializeDocument(attached.document), status: reg.status });
+  } catch (err) {
+    console.error('[applicant.js] report-card upload', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// After supplying what admissions asked for, the applicant explicitly sends the
+// application back to the queue. Uploading a new file alone does not silently
+// move the status, so staff never see a changed record without a resubmission.
+router.post('/application/resubmit', requireApplicant, async (req, res) => {
+  try {
+    const reg = req.registration;
+    if (reg.status !== 'additional_info_required') {
+      return res.status(409).json({ error: 'This application is not waiting for more information.' });
+    }
+    const document = await ensureReportCardDocument(reg);
+    if (!document) {
+      return res.status(400).json({ error: 'Upload your previous academic year’s report card before resubmitting.', code: 'report_card_required' });
+    }
+    reg.status = 'pending';
+    reg.submittedAt = reg.submittedAt || new Date();
+    reg.admissionsMessageToApplicant = '';
+    reg.outstandingRequirements = [];
+    reg.reviewedAt = null;
+    reg.updatedAt = new Date();
+    await reg.save();
+    const { notifyAdmins } = require('../ws');
+    notifyAdmins?.(reg.schoolId, {
+      type: 'registration',
+      message: `${reg.studentInfo.fullName} resubmitted their application`,
+      from: 'registrar'
+    });
+    const current = await ensureReportCardDocument(reg);
+    res.json({ application: applicantView(reg, current) });
+  } catch (err) {
+    console.error('[applicant.js] resubmit', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// The rejection notice must be read before deletion. Clicking OK in the portal
+// calls this route, which removes the applicant credentials and the guardian
+// account created for this registration.
+router.post('/application/acknowledge-rejection', requireApplicant, async (req, res) => {
+  try {
+    const reg = req.registration;
+    if (reg.status !== 'rejected') {
+      return res.status(409).json({ error: 'This application has not been rejected.' });
+    }
+    const result = await deleteRejectedRegistrationAccounts(reg, 'applicant');
+    await logAudit({
+      schoolId: reg.schoolId, actorType: 'applicant', actorId: String(reg._id),
+      action: 'registration_accounts_deleted', targetType: 'registration', targetId: String(reg._id),
+      details: { deletedBy: 'applicant', parentsDeleted: result.parentsDeleted }
+    }).catch(() => {});
+    res.json({ ok: true, alreadyDeleted: result.alreadyDeleted });
+  } catch (err) {
+    console.error('[applicant.js] acknowledge rejection', err);
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'Server error' });
+  }
+});
+
+router.use((err, req, res, next) => {
+  const uploadError = describeUploadError(err, DOC_MB);
+  if (!uploadError) return next(err);
+  res.status(413).json({ error: uploadError });
+});
+
+module.exports = router;

@@ -31,7 +31,9 @@ const migrations = [
   require('./007-report-card-revisions'),
   require('./008-school-event-management'),
   require('./009-family-attention-unique'),
-  require('./010-settings-integrity')
+  require('./010-settings-integrity'),
+  require('./011-academic-year-lifecycle'),
+  require('./012-applicant-accounts')
 ];
 
 function isMigration(m) {

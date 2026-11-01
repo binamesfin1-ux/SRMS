@@ -20,9 +20,7 @@ const {
 // One source of truth for the platform pass-mark default so analytics, the
 // student dashboard and report cards can never disagree (75 for grades 11-12).
 const { defaultPassMark } = require('./reportCard');
-
-const CURRENT_YEAR = () => String(new Date().getFullYear());
-
+const { getCurrentAcademicYear } = require('./academicYear');
 // Attendance is pulled over a trailing window rather than all time: a school
 // accumulates thousands of rows per year and an unbounded query would dominate
 // the request. 90 days is long enough to smooth out a single bad week.
@@ -133,7 +131,8 @@ function bandFor(rate) {
  * @returns {Promise<Object>}
  */
 async function buildSchoolAnalytics(schoolId, opts = {}) {
-  const year = opts.year || CURRENT_YEAR();
+  const activeYear = opts.year ? null : await getCurrentAcademicYear(schoolId);
+  const year = opts.year || (activeYear ? activeYear.name : '');
   const topLimit = opts.topLimit || 10;
   const moverLimit = opts.moverLimit || 8;
 
@@ -686,7 +685,6 @@ module.exports = {
   evaluateSubject,
   normalizeSex,
   passMarkMap,
-  CURRENT_YEAR,
   round1,
   round2,
   pct,

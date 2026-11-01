@@ -74,8 +74,25 @@ export default function Announcements() {
                   {a.body && <p className="text-muted" style={{ fontSize: 13, marginTop: 6, whiteSpace: 'pre-wrap' }}>{a.body}</p>}
                   <div className="text-muted" style={{ fontSize: 11.5, marginTop: 6 }}>
                     {a.status === 'published' && a.publishedAt ? `Published ${fmtDate(a.publishedAt)}` : `Created ${fmtDate(a.createdAt)}`}
-                    {a.expiresAt ? ` · expires ${fmtDate(a.expiresAt)}` : ''}
+                    {a.expiresAt ? ` A� expires ${fmtDate(a.expiresAt)}` : ''}
                   </div>
+                  {(a.replies || []).length > 0 && (
+                    <details style={{ marginTop: 10, padding: '8px 10px', border: '1px solid var(--card-border)', borderRadius: 10, background: 'var(--surface)' }}>
+                      <summary style={{ fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}>
+                        {a.replies.length} {a.replies.length === 1 ? 'director reply' : 'director replies'}
+                      </summary>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+                        {a.replies.map(r => (
+                          <div key={r._id || `${r.createdAt}-${r.body}`}>
+                            <div className="text-muted" style={{ fontSize: 11, marginBottom: 2 }}>
+                              {r.authorName}{r.schoolName ? ` - ${r.schoolName}` : ''}{r.authorRole ? ` (${String(r.authorRole).replace(/_/g, ' ')})` : ''} - {fmtDate(r.createdAt)}
+                            </div>
+                            <div style={{ fontSize: 13, whiteSpace: 'pre-wrap' }}>{r.body}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
                 </div>
                 <RowMenu items={[
                   { label: 'Edit', onClick: () => setForm({ announcement: a }) },

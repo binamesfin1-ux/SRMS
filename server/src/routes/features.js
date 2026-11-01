@@ -16,6 +16,7 @@ const {
 const { PERMISSIONS } = require('../auth/permissions');
 const { logAudit } = require('../services/audit');
 const { notifyStudentAccounts, notifyParentAccounts, notifyUser } = require('../services/notify');
+const { getCurrentAcademicYear } = require('../services/academicYear');
 
 // The schedule, the homework and the school calendar are three of the areas that
 // used to sit behind a bare `requireAdmin`, which meant any staff account -- the
@@ -694,12 +695,7 @@ router.get('/attendance', requireStudent, async (req, res) => {
     // The academic calendar is read server-side so the client never has to call
     // an admin-only academic endpoint to label the header.
     const now = new Date();
-    let academicYear = await AcademicYear.findOne({ schoolId: schoolObjectId, isCurrent: true }).lean();
-    if (!academicYear) {
-      academicYear = await AcademicYear.findOne({
-        schoolId: schoolObjectId, startDate: { $lte: now }, endDate: { $gte: now }
-      }).lean() || await AcademicYear.findOne({ schoolId: schoolObjectId }).sort({ startDate: -1 }).lean();
-    }
+    const academicYear = await getCurrentAcademicYear(schoolObjectId);
     let term = null;
     let semester = null;
     if (academicYear) {
@@ -751,7 +747,7 @@ router.get('/attendance', requireStudent, async (req, res) => {
 // must not see last year's lessons, so this helper prefers a current-year row
 // over a legacy row in the same slot and then removes the duplicate.
 async function currentTimetableFilter(schoolId) {
-  const current = await AcademicYear.findOne({ schoolId, isCurrent: true }).select('_id').lean();
+  const current = await getCurrentAcademicYear(schoolId);
   return {
     currentId: current ? String(current._id) : '',
     clause: current
@@ -1299,7 +1295,7 @@ router.get('/assignments/student', requireStudent, async (req, res) => {
     const [submissions, drafts, currentYear] = await Promise.all([
       AssignmentSubmission.find({ schoolId: school_id, assignmentId: { $in: assignmentIds }, studentId: student_id }),
       AssignmentDraft.find({ schoolId: school_id, assignmentId: { $in: assignmentIds }, studentId: student_id }),
-      AcademicYear.findOne({ schoolId: school_id, isCurrent: true }).lean()
+      getCurrentAcademicYear(school_id)
     ]);
     const subMap = {};
     submissions.forEach(s => { subMap[String(s.assignmentId)] = s; });

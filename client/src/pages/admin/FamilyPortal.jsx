@@ -177,7 +177,6 @@ export default function FamilyPortal() {
     notify('');
     try {
       const res = await api.post('/family/staff/attention-reports/generate', {
-        academicYear: String(new Date().getFullYear()),
         semester: genSemester
       });
       notify(`Generated ${res.data.generated} attention report${res.data.generated === 1 ? '' : 's'}.`);

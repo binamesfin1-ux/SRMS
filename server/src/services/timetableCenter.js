@@ -4,6 +4,7 @@ const {
   Admin, Classroom, TimetableEntry, TimetableConfig, TimetablePlan
 } = require('../models');
 const { logAudit } = require('./audit');
+const { getCurrentAcademicYear } = require('./academicYear');
 
 // The timetable module keeps the existing TimetableEntry collection as the
 // single source of truth. Everything here is additive: a school with only the
@@ -297,7 +298,7 @@ function resolveYear(schoolId, rawYearId) {
       if (!year) throw new TimetableError(404, 'Academic year not found.');
       return { year, yearId: idString(year._id), yearName: year.name, isCurrent: !!year.isCurrent };
     }
-    const current = await AcademicYear.findOne({ schoolId, isCurrent: true }).lean();
+    const current = await getCurrentAcademicYear(schoolId);
     return {
       year: current || null,
       yearId: current ? idString(current._id) : '',

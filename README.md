@@ -70,6 +70,22 @@ npm run dev
 - **Client:** http://localhost:5173
 - **API / WebSocket:** http://localhost:8080 (health check at `/api/health`)
 
+### Same Wi-Fi / hotspot (phones, tablets, other laptops)
+
+Both servers bind to **0.0.0.0** automatically and advertise the machine's
+current IPv4 address, so no IP has to be written into a config file. Vite prints
+the address on boot:
+
+```
+  Network:  http://192.168.x.x:5173/
+```
+
+Open that URL from another device on the same network. The server log also
+prints the API address (for example `LAN: http://192.168.x.x:8080`). If Windows
+Firewall prompts for Node.js, allow it on Private/Public networks. ngrok keeps
+working as before because it still connects to `localhost:5173`; the tunnel host
+stays in Vite's allow-list and in the server's CORS origins.
+
 > **PowerShell note:** if `npm` is blocked by the execution policy, invoke it as
 > `& "C:\Program Files\nodejs\npm.cmd" <command>`.
 

@@ -7,6 +7,7 @@ const {
 const { requireAcademic, requireAcademicEdit } = require('../middleware/auth');
 const { logAudit } = require('../services/audit');
 const { notifyStudentAccounts, notifyParentAccounts } = require('../services/notify');
+const { getCurrentAcademicYear } = require('../services/academicYear');
 
 async function notifyExamSchedule(schoolId, action, row) {
   const verb = action === 'created' ? 'A new exam has been scheduled'
@@ -19,7 +20,7 @@ async function notifyExamSchedule(schoolId, action, row) {
       schoolId, grade: row.gradeLevel, category: 'reports', type: 'exam_schedule',
       title: `Exam schedule ${action}`,
       content: `${verb}: ${detail}.`,
-      link: '/student/exam-schedule'
+      link: '/student/timetable?tab=exam'
     });
     const studentIds = (await Student.find({ schoolId, grade: row.gradeLevel }).select('studentId').lean())
       .map(s => s.studentId);
@@ -59,7 +60,7 @@ function schoolOnly(req, res, next) {
 // client/src/components/academics/AcademicsLayout.jsx. The dashboard key is
 // absent on purpose: the director always keeps the overview page.
 const OVERSIGHT_PAGES = [
-  'structure', 'subjects', 'coverage', 'exam-schedule', 'students', 'class-list',
+  'structure', 'subjects', 'coverage', 'timetable', 'exam-schedule', 'students', 'class-list',
   'teachers', 'marks-entry', 'exams', 'practice-quizzes', 'analytics', 'absence',
   'attendance', 'learning-resources', 'chat', 'family-portal', 'bnexus'
 ];
@@ -108,7 +109,7 @@ router.get('/overview', requireAcademic, schoolOnly, async (req, res) => {
       currentYear, studentCount, subjectCount, examCount, markCount,
       teachers, assignments, gradeScales
     ] = await Promise.all([
-      AcademicYear.findOne({ schoolId, isCurrent: true }).lean(),
+      getCurrentAcademicYear(schoolId),
       Student.countDocuments({ schoolId }),
       Subject.countDocuments({ schoolId }),
       Exam.countDocuments({ schoolId }),

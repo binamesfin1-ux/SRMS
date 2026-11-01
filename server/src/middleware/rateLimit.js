@@ -91,6 +91,15 @@ const passwordChangeLimiter = rateLimit({
   message: 'Too many password attempts. Please wait a few minutes and try again.'
 });
 
+// Starting a recovery challenge is cheap and answers do not reveal account
+// existence. It still needs its own generous ceiling so one IP cannot fill the
+// challenge collection or brute force many accounts' questions at once.
+const recoveryLimiter = rateLimit({
+  max: 20,
+  scope: 'auth.recovery',
+  message: 'Too many recovery attempts. Please wait a few minutes and try again.'
+});
+
 // Test-only. The login budget is shared across every credential-checking route
 // by design, which means a test file exercising several of them would trip the
 // production 429s. Clearing the buckets keeps the tests independent of the
@@ -103,4 +112,5 @@ module.exports = rateLimit;
 module.exports.loginLimiter = loginLimiter;
 module.exports.resetLimiter = resetLimiter;
 module.exports.passwordChangeLimiter = passwordChangeLimiter;
+module.exports.recoveryLimiter = recoveryLimiter;
 module.exports.__resetAllLimiters = __resetAllLimiters;

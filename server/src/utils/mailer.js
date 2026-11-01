@@ -50,7 +50,7 @@ async function verifyMailer() {
 
 async function sendResetEmail({ to, resetToken, fullName }) {
   if (!to) return { sent: false, error: 'No recipient' };
-  const resetUrl = `${appUrl()}/auth/reset-password?token=${resetToken}`;
+  const resetUrl = `${appUrl()}/reset-password?token=${resetToken}`;
   const subject = 'Reset your EduOS password';
   const text = `Hello ${fullName || ''},
 

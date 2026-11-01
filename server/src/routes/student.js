@@ -10,6 +10,7 @@ const { applySchedule, applyScheduleBulk } = require('../services/examSchedule')
 const eventService = require('../services/events');
 const { cardFromDashboard, buildPresentation } = require('../services/reportPresentation');
 const { passMarkFor, passMarkMap } = require('../services/passMark');
+const { getCurrentAcademicYear } = require('../services/academicYear');
 
 // A student editing their own record is reported to the academic office and
 // the director — the body the record belongs to — and lands in the audit trail.
@@ -61,16 +62,11 @@ router.get('/exam-schedule', requireStudent, async (req, res) => {
       .sort({ date: 1, startTime: 1 })
       .lean();
 
-    // Academic context, resolved the same way the attendance page does: the
-    // year explicitly flagged current wins, otherwise the one covering today.
-    // Without this the timetable would have to guess which semester it is in.
+    // Academic context comes from the one authoritative current-year service.
+    // There is deliberately no date-range fallback: an ended year must not be
+    // presented as current just because today's date falls inside it.
     const now = new Date();
-    let academicYear = await AcademicYear.findOne({ schoolId: school_id, isCurrent: true }).lean();
-    if (!academicYear) {
-      academicYear = await AcademicYear.findOne({
-        schoolId: school_id, startDate: { $lte: now }, endDate: { $gte: now }
-      }).lean() || await AcademicYear.findOne({ schoolId: school_id }).sort({ startDate: -1 }).lean();
-    }
+    const academicYear = await getCurrentAcademicYear(school_id);
     let semester = null;
     if (academicYear) {
       const term = await Term.findOne({

@@ -15,6 +15,7 @@ const {
 } = require('../middleware/auth');
 const { PERMISSIONS } = require('../auth/permissions');
 const { logAudit } = require('../services/audit');
+const { getCurrentAcademicYear } = require('../services/academicYear');
 
 const STATUSES = ['present', 'absent', 'late', 'excused', 'granted_leave', 'approved_absence'];
 const ATTENDED = new Set(['present', 'late', 'excused', 'granted_leave', 'approved_absence']);
@@ -140,8 +141,7 @@ async function academicYearOptions(schoolId) {
   const [years, currentYear] = await Promise.all([
     AcademicYear.find({ schoolId }).sort({ startDate: -1 })
       .select('name startDate endDate isCurrent').lean(),
-    AcademicYear.findOne({ schoolId, isCurrent: true })
-      .select('name startDate endDate isCurrent').lean()
+    getCurrentAcademicYear(schoolId)
   ]);
   return { years, currentYear };
 }

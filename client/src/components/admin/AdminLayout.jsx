@@ -21,8 +21,8 @@ const directorGroups = [
       { to: '/admin/students', label: 'Students', icon: 'users' },
       { to: '/admin/transfers', label: 'Transfers', icon: 'refresh' },
       { to: '/admin/teachers', label: 'School Workers', icon: 'grad' },
-      { to: '/admin/staff-categories', label: 'Staff Categories', icon: 'briefcase' },
-      { to: '/admin/absence', label: 'Leave & Absence', icon: 'checkCircle' }
+      { to: '/admin/staff-categories', label: 'Staff Categories', icon: 'tag' },
+      { to: '/admin/absence', label: 'Leave & Absence', icon: 'calendarOff' }
     ]
   },
   {
@@ -30,10 +30,10 @@ const directorGroups = [
     items: [
       { to: '/admin/subjects', label: 'Subjects', icon: 'book' },
       { to: '/admin/timetable', label: 'Timetable', icon: 'clock' },
-      { to: '/admin/attendance', label: 'Attendance', icon: 'checkCircle' },
-      { to: '/admin/exams', label: 'Exams', icon: 'fileText' },
-      { to: '/admin/report-cards', label: 'Report Cards', icon: 'fileText' },
-      { to: '/admin/learning-resources', label: 'Learning Resources', icon: 'layers' },
+      { to: '/admin/attendance', label: 'Attendance', icon: 'listChecks' },
+      { to: '/admin/exams', label: 'Exams', icon: 'presentation' },
+      { to: '/admin/report-cards', label: 'Report Cards', icon: 'scrollText' },
+      { to: '/admin/learning-resources', label: 'Learning Resources', icon: 'bookOpen' },
       { to: '/admin/ai-tools', label: 'AI Tools', icon: 'bot' }
     ]
   },
@@ -41,9 +41,9 @@ const directorGroups = [
     label: 'Campus',
     items: [
       { to: '/admin/events', label: 'Events', icon: 'calendar' },
-      { to: '/admin/chat-monitor', label: 'Chat Monitor', icon: 'shield' },
+      { to: '/admin/chat-monitor', label: 'Chat Monitor', icon: 'monitor' },
       { to: '/admin/discussion-moderation', label: 'Discussion Moderation', icon: 'comment' },
-      { to: '/admin/family-portal', label: 'Family Portal', icon: 'chat' },
+      { to: '/admin/family-portal', label: 'Family Portal', icon: 'usersRound' },
       { to: '/admin/polls', label: 'Polls', icon: 'poll' },
     ]
   },
@@ -74,7 +74,7 @@ const directorGroups = [
 const directorWorkspaces = {
   label: 'Workspaces',
   items: [
-    { to: '/academics/dashboard', label: 'Academics Workspace', icon: 'book', external: true },
+    { to: '/academics/dashboard', label: 'Academics Workspace', icon: 'layers', external: true },
     { to: '/registrar/dashboard', label: 'Registrar Workspace', icon: 'clipboardList', external: true }
   ]
 };
@@ -91,18 +91,18 @@ const homeroomGroups = [
     items: [
       { to: '/admin/class-list', label: 'Class List', icon: 'clipboard' },
       { to: '/admin/marks-entry', label: 'Marks Entry', icon: 'clipboardList' },
-      { to: '/admin/report-cards', label: 'Report Cards', icon: 'fileText' },
-      { to: '/admin/attendance', label: 'Attendance', icon: 'checkCircle' },
-      { to: '/admin/absence', label: 'Leave & Absence', icon: 'checkCircle' }
+      { to: '/admin/report-cards', label: 'Report Cards', icon: 'scrollText' },
+      { to: '/admin/attendance', label: 'Attendance', icon: 'listChecks' },
+      { to: '/admin/absence', label: 'Leave & Absence', icon: 'calendarOff' }
     ]
   },
   {
     label: 'Teaching',
     items: [
       { to: '/admin/my-schedule', label: 'My Schedule', icon: 'clock' },
-      { to: '/admin/exams', label: 'My Exams', icon: 'fileText' },
-      { to: '/admin/practice-quizzes', label: 'Practice Quizzes', icon: 'fileText' },
-      { to: '/admin/learning-resources', label: 'Learning Resources', icon: 'layers' },
+      { to: '/admin/exams', label: 'My Exams', icon: 'presentation' },
+      { to: '/admin/practice-quizzes', label: 'Practice Quizzes', icon: 'helpCircle' },
+      { to: '/admin/learning-resources', label: 'Learning Resources', icon: 'bookOpen' },
       { to: '/admin/ai-tools', label: 'AI Tools', icon: 'bot' }
     ]
   },
@@ -110,7 +110,7 @@ const homeroomGroups = [
     label: 'Communication',
     items: [
       { to: '/admin/chat', label: 'Messages', icon: 'chat' },
-      { to: '/admin/family-portal', label: 'Family Portal', icon: 'chat' },
+      { to: '/admin/family-portal', label: 'Family Portal', icon: 'usersRound' },
     ]
   },
   {
@@ -134,9 +134,9 @@ const subjectGroups = [
     items: [
       { to: '/admin/my-schedule', label: 'My Schedule', icon: 'clock' },
       { to: '/admin/marks-entry', label: 'Marks Entry', icon: 'clipboardList' },
-      { to: '/admin/exams', label: 'My Exams', icon: 'fileText' },
-      { to: '/admin/practice-quizzes', label: 'Practice Quizzes', icon: 'fileText' },
-      { to: '/admin/learning-resources', label: 'Learning Resources', icon: 'layers' },
+      { to: '/admin/exams', label: 'My Exams', icon: 'presentation' },
+      { to: '/admin/practice-quizzes', label: 'Practice Quizzes', icon: 'helpCircle' },
+      { to: '/admin/learning-resources', label: 'Learning Resources', icon: 'bookOpen' },
       { to: '/admin/ai-tools', label: 'AI Tools', icon: 'bot' }
     ]
   },
@@ -144,7 +144,7 @@ const subjectGroups = [
     label: 'Communication',
     items: [
       { to: '/admin/chat', label: 'Messages', icon: 'chat' },
-      { to: '/admin/family-portal', label: 'Family Portal', icon: 'chat' },
+      { to: '/admin/family-portal', label: 'Family Portal', icon: 'usersRound' },
     ]
   },
   {

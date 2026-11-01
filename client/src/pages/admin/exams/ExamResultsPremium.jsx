@@ -27,7 +27,7 @@ export default function ExamResultsPremium() {
     setDetail(null);
     setDetailLoading(true);
     try {
-      const res = await api.get(`/admin/exams/${examId}/sessions/${sessionId}`);
+      const res = await api.get(`/admin/exams/results/${sessionId}`);
       setDetail(res.data);
     } catch {
       setDetail({ error: 'Failed to load answers for this session.' });

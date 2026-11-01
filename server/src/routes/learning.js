@@ -157,15 +157,20 @@ router.post('/request', requireStudent, uploadFields, async (req, res) => {
     // Let the people who can review it know, in-app and by email.
     try {
       const who = `${resource.uploaderName || 'A student'} submitted "${resource.title}" for review.`;
-      await notifyRoles({
-        schoolId: school_id,
-        roles: ['academics', 'homeroom_teacher', 'subject_teacher'],
-        category: 'resources',
-        type: 'media',
-        title: 'New learning resource for review',
-        content: who,
-        link: '/admin/learning-resources'
-      });
+      for (const [roles, link] of [
+        [['academics'], '/academics/learning-resources'],
+        [['homeroom_teacher', 'subject_teacher'], '/admin/learning-resources']
+      ]) {
+        await notifyRoles({
+          schoolId: school_id,
+          roles,
+          category: 'resources',
+          type: 'media',
+          title: 'New learning resource for review',
+          content: who,
+          link
+        });
+      }
     } catch (err) {
       console.error('[learning.js] review notify failed:', err.message);
     }

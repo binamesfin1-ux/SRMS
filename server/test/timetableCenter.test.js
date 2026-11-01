@@ -11,6 +11,7 @@ const {
 
 let ctx;
 let director;
+let academic;
 let teacherLogin;
 let studentLogin;
 let year;
@@ -55,15 +56,11 @@ function classQuery(overrides = {}) {
 before(async () => {
   ctx = await startServer();
   director = await login('director', { schoolId: schoolId() });
+  academic = await login('academics', { schoolId: schoolId() });
   teacherLogin = await login('teacher', { schoolId: schoolId() });
   studentLogin = await login('student', { schoolId: schoolId() });
-  year = await AcademicYear.create({
-    schoolId: schoolId(),
-    name: '2026-2027',
-    startDate: new Date('2026-09-01'),
-    endDate: new Date('2027-08-31'),
-    isCurrent: true
-  });
+  year = await AcademicYear.findById(ctx.seeded.currentYearId);
+  assert.ok(year, 'the seeded current academic year exists');
 
   // The seeded school already has Grade 11 / A. Add two more classes so teacher,
   // room, copy and bulk checks can run against genuinely different classes.
@@ -107,7 +104,7 @@ after(async () => {
 });
 
 test('the workspace exposes the real school, classes, staff, rooms and current setup', async () => {
-  const res = await request('GET', `/api/admin/timetable/options?academicYearId=${yearId()}`, as(director));
+  const res = await request('GET', `/api/admin/timetable/options?academicYearId=${yearId()}`, as(academic));
   assert.equal(res.status, 200, JSON.stringify(res.data));
   assert.equal(res.data.school.name, 'Test High School');
   assert.equal(res.data.currentAcademicYearId, yearId());
@@ -124,14 +121,14 @@ test('the workspace exposes the real school, classes, staff, rooms and current s
 });
 
 test('timetable setup is validated and persisted for the academic year', async () => {
-  const current = await request('GET', `/api/admin/timetable/config?academicYearId=${yearId()}`, as(director));
+  const current = await request('GET', `/api/admin/timetable/config?academicYearId=${yearId()}`, as(academic));
   assert.equal(current.status, 200, JSON.stringify(current.data));
   const periods = current.data.config.periods.map((row) => ({
     number: row.number, label: row.label, startTime: row.startTime, endTime: row.endTime, kind: row.kind
   }));
 
   const saved = await request('PUT', '/api/admin/timetable/config', {
-    ...as(director),
+    ...as(academic),
     body: {
       academicYearId: yearId(),
       name: 'Test Week',
@@ -145,7 +142,7 @@ test('timetable setup is validated and persisted for the academic year', async (
   assert.equal(saved.data.config.periods.length, periods.length);
 
   const invalid = await request('PUT', '/api/admin/timetable/config', {
-    ...as(director),
+    ...as(academic),
     body: {
       academicYearId: yearId(),
       name: 'Broken Week',
@@ -159,7 +156,7 @@ test('timetable setup is validated and persisted for the academic year', async (
 
 test('lessons are real rows, conflicts are rejected, and availability explains why', async () => {
   const first = await request('POST', '/api/admin/timetable/entries', {
-    ...as(director),
+    ...as(academic),
     body: entryBody()
   });
   assert.equal(first.status, 200, JSON.stringify(first.data));
@@ -173,7 +170,7 @@ test('lessons are real rows, conflicts are rejected, and availability explains w
   assert.ok(audit, 'creating a lesson must write an audit row');
 
   const teacherConflict = await request('POST', '/api/admin/timetable/entries', {
-    ...as(director),
+    ...as(academic),
     body: entryBody({
       gradeLevel: 10, subjectId: subjects.math10._id,
       teacherId: String(teacherOne._id), roomId: String(roomOne._id)
@@ -185,7 +182,7 @@ test('lessons are real rows, conflicts are rejected, and availability explains w
   assert.ok(teacherConflict.data.conflicts.some((row) => row.type === 'room_conflict'));
 
   const classConflict = await request('POST', '/api/admin/timetable/entries', {
-    ...as(director),
+    ...as(academic),
     body: entryBody({
       gradeLevel: 11, subjectId: subjects.math11._id,
       teacherId: String(teacherTwo._id), roomId: String(roomTwo._id)
@@ -195,7 +192,7 @@ test('lessons are real rows, conflicts are rejected, and availability explains w
   assert.ok(classConflict.data.conflicts.some((row) => row.type === 'class_conflict'));
 
   const second = await request('POST', '/api/admin/timetable/entries', {
-    ...as(director),
+    ...as(academic),
     body: entryBody({
       gradeLevel: 10, period: 2, subjectId: subjects.math10._id,
       teacherId: String(teacherOne._id), roomId: String(roomOne._id)
@@ -206,7 +203,7 @@ test('lessons are real rows, conflicts are rejected, and availability explains w
   const availability = await request(
     'GET',
     `/api/admin/timetable/availability?academicYearId=${yearId()}&gradeLevel=10&section=A&day=1&period=1&teacherId=${teacherOne._id}&roomId=${roomOne._id}`,
-    as(director)
+    as(academic)
   );
   assert.equal(availability.status, 200, JSON.stringify(availability.data));
   assert.ok(availability.data.teacherConflicts.some((row) => row.gradeLevel === 11));
@@ -215,7 +212,7 @@ test('lessons are real rows, conflicts are rejected, and availability explains w
   const loaded = await request(
     'GET',
     `/api/admin/timetable/class?academicYearId=${yearId()}&gradeLevel=11&section=A`,
-    as(director)
+    as(academic)
   );
   assert.equal(loaded.status, 200, JSON.stringify(loaded.data));
   assert.equal(loaded.data.entries.length, 1);
@@ -267,14 +264,14 @@ test('bulk scheduling validates every slot before writing and leaves no partial 
     notes: 'Double period',
     slots: [{ day: 2, period: 1 }, { day: 2, period: 2 }]
   };
-  const created = await request('POST', '/api/admin/timetable/entries/bulk', { ...as(director), body });
+  const created = await request('POST', '/api/admin/timetable/entries/bulk', { ...as(academic), body });
   assert.equal(created.status, 200, JSON.stringify(created.data));
   assert.equal(created.data.entries.length, 2);
 
   const before = await TimetableEntry.countDocuments({
     schoolId: schoolId(), academicYearId: year._id, gradeLevel: 10, section: 'A', day: 2
   });
-  const repeated = await request('POST', '/api/admin/timetable/entries/bulk', { ...as(director), body });
+  const repeated = await request('POST', '/api/admin/timetable/entries/bulk', { ...as(academic), body });
   assert.equal(repeated.status, 409, JSON.stringify(repeated.data));
   assert.ok(repeated.data.conflicts.some((row) => row.type === 'class_conflict'));
   const after = await TimetableEntry.countDocuments({
@@ -285,7 +282,7 @@ test('bulk scheduling validates every slot before writing and leaves no partial 
 
 test('copy previews conflicts and incompatibilities before applying', async () => {
   const source = await request('POST', '/api/admin/timetable/entries', {
-    ...as(director),
+    ...as(academic),
     body: entryBody({
       gradeLevel: 9, day: 2, period: 3, subjectId: subjects.math9._id,
       teacherId: '', roomId: '', notes: 'Copied lesson'
@@ -308,7 +305,7 @@ test('copy previews conflicts and incompatibilities before applying', async () =
   });
 
   const preview = await request('POST', '/api/admin/timetable/copy/preview', {
-    ...as(director),
+    ...as(academic),
     body: {
       sourceAcademicYearId: yearId(), sourceGradeLevel: 9, sourceSection: 'A',
       destinationAcademicYearId: yearId(), destinationGradeLevel: 10, destinationSection: 'A',
@@ -322,7 +319,7 @@ test('copy previews conflicts and incompatibilities before applying', async () =
   assert.equal(preview.data.conflicts.length, 0);
 
   const needsConfirm = await request('POST', '/api/admin/timetable/copy', {
-    ...as(director),
+    ...as(academic),
     body: {
       sourceAcademicYearId: yearId(), sourceGradeLevel: 9, sourceSection: 'A',
       destinationAcademicYearId: yearId(), destinationGradeLevel: 10, destinationSection: 'A',
@@ -333,7 +330,7 @@ test('copy previews conflicts and incompatibilities before applying', async () =
   assert.equal(needsConfirm.data.code, 'copy_confirmation_required');
 
   const copied = await request('POST', '/api/admin/timetable/copy', {
-    ...as(director),
+    ...as(academic),
     body: {
       sourceAcademicYearId: yearId(), sourceGradeLevel: 9, sourceSection: 'A',
       destinationAcademicYearId: yearId(), destinationGradeLevel: 10, destinationSection: 'A',
@@ -347,7 +344,7 @@ test('copy previews conflicts and incompatibilities before applying', async () =
   const destination = await request(
     'GET',
     `/api/admin/timetable/class?academicYearId=${yearId()}&gradeLevel=10&section=A`,
-    as(director)
+    as(academic)
   );
   assert.equal(destination.status, 200, JSON.stringify(destination.data));
   assert.equal(destination.data.entries.length, 4);
@@ -359,23 +356,23 @@ test('copy previews conflicts and incompatibilities before applying', async () =
 
 test('publishing locks the version and later edits need an explicit working revision', async () => {
   const publish = await request('POST', '/api/admin/timetable/publish', {
-    ...as(director),
+    ...as(academic),
     body: classQuery()
   });
   assert.equal(publish.status, 200, JSON.stringify(publish.data));
   assert.equal(publish.data.plan.status, 'published');
   assert.equal(publish.data.plan.version, 1);
-  assert.equal(publish.data.plan.publishedByName, 'Test Director');
+  assert.equal(publish.data.plan.publishedByName, 'Test Academics');
 
   const blocked = await request('POST', '/api/admin/timetable/entries', {
-    ...as(director),
+    ...as(academic),
     body: entryBody({ day: 1, period: 3 })
   });
   assert.equal(blocked.status, 409, JSON.stringify(blocked.data));
   assert.equal(blocked.data.code, 'published_timetable');
 
   const revision = await request('POST', '/api/admin/timetable/entries', {
-    ...as(director),
+    ...as(academic),
     body: entryBody({ day: 1, period: 3, confirmPublishedChange: true })
   });
   assert.equal(revision.status, 200, JSON.stringify(revision.data));
@@ -384,13 +381,13 @@ test('publishing locks the version and later edits need an explicit working revi
   const loaded = await request(
     'GET',
     `/api/admin/timetable/class?academicYearId=${yearId()}&gradeLevel=11&section=A`,
-    as(director)
+    as(academic)
   );
   assert.equal(loaded.data.context.status, 'changes_pending');
   assert.equal(loaded.data.context.version, 1);
 
   const withdrawn = await request('POST', '/api/admin/timetable/unpublish', {
-    ...as(director),
+    ...as(academic),
     body: { ...classQuery(), confirm: true }
   });
   assert.equal(withdrawn.status, 200, JSON.stringify(withdrawn.data));
@@ -417,7 +414,7 @@ test('teacher and room schedules read the same rows and render configured times'
     const teacher = await request(
       'GET',
       `/api/admin/timetable/teacher/${teacherOne._id}?academicYearId=${yearId()}`,
-      as(director)
+      as(academic)
     );
     assert.equal(teacher.status, 200, JSON.stringify(teacher.data));
     assert.equal(teacher.data.teacher.name, 'Test Teacher');
@@ -429,7 +426,7 @@ test('teacher and room schedules read the same rows and render configured times'
     const room = await request(
       'GET',
       `/api/admin/timetable/room/${roomOne._id}?academicYearId=${yearId()}`,
-      as(director)
+      as(academic)
     );
     assert.equal(room.status, 200, JSON.stringify(room.data));
     assert.equal(room.data.room.name, 'Room 101');
@@ -458,13 +455,13 @@ test('lessons can be updated and deleted, and setup changes warn about affected 
   const loaded = await request(
     'GET',
     `/api/admin/timetable/class?academicYearId=${yearId()}&gradeLevel=11&section=A`,
-    as(director)
+    as(academic)
   );
   const first = loaded.data.entries.find((row) => row.day === 1 && row.period === 1);
   assert.ok(first);
 
   const updated = await request('PUT', `/api/admin/timetable/entries/${first._id}`, {
-    ...as(director),
+    ...as(academic),
     body: { academicYearId: yearId(), notes: 'Updated by the timetable test' }
   });
   assert.equal(updated.status, 200, JSON.stringify(updated.data));
@@ -473,24 +470,24 @@ test('lessons can be updated and deleted, and setup changes warn about affected 
   const sourceClass = await request(
     'GET',
     `/api/admin/timetable/class?academicYearId=${yearId()}&gradeLevel=9&section=A`,
-    as(director)
+    as(academic)
   );
   assert.equal(sourceClass.data.entries.length, 1);
   const removed = await request(
     'DELETE',
     `/api/admin/timetable/entries/${sourceClass.data.entries[0]._id}`,
-    as(director)
+    as(academic)
   );
   assert.equal(removed.status, 200, JSON.stringify(removed.data));
   assert.equal(removed.data.ok, true);
 
-  const configRes = await request('GET', `/api/admin/timetable/config?academicYearId=${yearId()}`, as(director));
+  const configRes = await request('GET', `/api/admin/timetable/config?academicYearId=${yearId()}`, as(academic));
   const originalPeriods = configRes.data.config.periods.map((row) => ({
     number: row.number, label: row.label, startTime: row.startTime, endTime: row.endTime, kind: row.kind
   }));
   const shortened = originalPeriods.filter((row) => row.kind !== 'lesson' || Number(row.number) <= 2);
   const blocked = await request('PUT', '/api/admin/timetable/config', {
-    ...as(director),
+    ...as(academic),
     body: { academicYearId: yearId(), days: configRes.data.config.days, periods: shortened }
   });
   assert.equal(blocked.status, 409, JSON.stringify(blocked.data));
@@ -498,14 +495,14 @@ test('lessons can be updated and deleted, and setup changes warn about affected 
   assert.ok(blocked.data.affectedEntries >= 1);
 
   const confirmed = await request('PUT', '/api/admin/timetable/config', {
-    ...as(director),
+    ...as(academic),
     body: { academicYearId: yearId(), days: configRes.data.config.days, periods: shortened, confirm: true }
   });
   assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
   assert.ok(confirmed.data.affectedEntries >= 1);
 
   const restored = await request('PUT', '/api/admin/timetable/config', {
-    ...as(director),
+    ...as(academic),
     body: { academicYearId: yearId(), days: configRes.data.config.days, periods: originalPeriods }
   });
   assert.equal(restored.status, 200, JSON.stringify(restored.data));
@@ -526,7 +523,7 @@ test('publishing refuses a class timetable that still has a critical conflict', 
   ]);
   try {
     const blocked = await request('POST', '/api/admin/timetable/publish', {
-      ...as(director),
+      ...as(academic),
       body: { academicYearId: yearId(), gradeLevel: 9, section: 'A', stream: '' }
     });
     assert.equal(blocked.status, 409, JSON.stringify(blocked.data));
@@ -544,6 +541,16 @@ test('read-only timetable roles can view but cannot edit, configure or export', 
     as(teacherLogin)
   );
   assert.equal(options.status, 200, JSON.stringify(options.data));
+  assert.equal(options.data.permissions.canEdit, false);
+
+  const directorOptions = await request(
+    'GET',
+    `/api/admin/timetable/options?academicYearId=${yearId()}`,
+    as(director)
+  );
+  assert.equal(directorOptions.status, 200, JSON.stringify(directorOptions.data));
+  assert.equal(directorOptions.data.permissions.canEdit, false);
+  assert.equal(directorOptions.data.permissions.canManagePeriods, false);
 
   for (const [method, route, body] of [
     ['POST', '/api/admin/timetable/entries', entryBody({ day: 3, period: 1 })],
@@ -551,7 +558,9 @@ test('read-only timetable roles can view but cannot edit, configure or export', 
     ['POST', '/api/admin/timetable/publish', classQuery()]
   ]) {
     const res = await request(method, route, { ...as(teacherLogin), body });
-    assert.equal(res.status, 403, `${method} ${route} must be refused`);
+    assert.equal(res.status, 403, `${method} ${route} must be refused for teachers`);
+    const directorRes = await request(method, route, { ...as(director), body });
+    assert.equal(directorRes.status, 403, `${method} ${route} must be refused for the director`);
   }
 
   const exportRes = await request(
@@ -568,7 +577,7 @@ test('class options never leak another school’s students or timetable', async 
     schoolId: other._id, studentId: 'OTHER-1', firstName: 'Other', lastName: 'Student',
     grade: 12, section: 'B', status: 'active'
   });
-  const res = await request('GET', `/api/admin/timetable/options?academicYearId=${yearId()}`, as(director));
+  const res = await request('GET', `/api/admin/timetable/options?academicYearId=${yearId()}`, as(academic));
   assert.equal(res.status, 200, JSON.stringify(res.data));
   assert.ok(res.data.classes.every((row) => !(row.gradeLevel === 12 && row.section === 'B')));
   assert.equal(res.data.school.name, 'Test High School');

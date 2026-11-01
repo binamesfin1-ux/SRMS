@@ -30,12 +30,13 @@ function isOpen(report) {
 }
 
 export default function ParentDashboard() {
-  const { session } = useAuth();
+  const { session, logout } = useAuth();
   const navigate = useNavigate();
   const [data, setData] = useState(null);
   const [attention, setAttention] = useState([]);
   const [cards, setCards] = useState([]);
   const [err, setErr] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   useEffect(() => {
     api.get('/family/children')
@@ -59,6 +60,18 @@ export default function ParentDashboard() {
   }, [children]);
 
   const name = session?.first_name || session?.full_name || session?.username || 'there';
+
+  const acknowledgeRejection = async () => {
+    setErr('');
+    setDeletingAccount(true);
+    try {
+      await api.post('/family/acknowledge-rejection');
+      await logout();
+    } catch (e) {
+      setErr(e.response?.data?.error || 'Could not delete the accounts.');
+      setDeletingAccount(false);
+    }
+  };
 
   if (!data) return <div className="page fade-in"><div className="spinner" /></div>;
 
@@ -99,6 +112,39 @@ export default function ParentDashboard() {
           </div>
         )}
       </section>
+
+      {data.rejection && (
+        <section
+          className="fp-card"
+          style={{ borderColor: 'var(--danger)', marginBottom: 18 }}
+          role="alert"
+        >
+          <div className="fp-section-head" style={{ marginBottom: 8 }}>
+            <div>
+              <h2 className="fp-section-title">Registration not approved</h2>
+              <p className="fp-section-sub">
+                {data.rejection.studentName ? `Application for ${data.rejection.studentName}` : 'Your family application'}
+                {data.rejection.applicationNumber ? ` · ${data.rejection.applicationNumber}` : ''}
+              </p>
+            </div>
+          </div>
+          <p style={{ margin: '0 0 8px' }}>
+            <strong>Reason:</strong> {data.rejection.reason}
+          </p>
+          <p className="text-muted" style={{ fontSize: 13, margin: '0 0 12px' }}>
+            The applicant and family accounts remain available only so you can read this notice.
+            Click OK to permanently delete both accounts. The application record and this reason stay with the school.
+          </p>
+          <button
+            type="button"
+            className="btn btn-danger btn-sm"
+            onClick={acknowledgeRejection}
+            disabled={deletingAccount}
+          >
+            {deletingAccount ? 'Deleting accounts...' : 'OK — delete both accounts'}
+          </button>
+        </section>
+      )}
 
       {err && <div className="alert alert-error">{err}</div>}
 

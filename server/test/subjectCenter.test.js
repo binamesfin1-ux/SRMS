@@ -4,7 +4,7 @@ const {
   startServer, closeServer, request, login, baseUrl
 } = require('./helpers');
 const {
-  School, Subject, TeacherAssignment, AcademicYear, Student
+  School, Subject, TeacherAssignment, Student
 } = require('../src/models');
 
 let ctx;
@@ -18,13 +18,9 @@ before(async () => {
   academics = await login('academics', { schoolId });
   director = await login('director', { schoolId });
   teacher = await login('teacher', { schoolId });
-  await AcademicYear.create({
-    schoolId,
-    name: '2026-2027',
-    startDate: new Date('2026-09-01'),
-    endDate: new Date('2027-08-31'),
-    isCurrent: true
-  });
+  // startServer seeds the authoritative current year (2026/2027); creating a
+  // second isCurrent row is now refused by the partial unique index.
+  assert.ok(ctx.seeded.currentYearName, 'the test school has a current academic year');
 });
 
 after(async () => {
@@ -79,7 +75,7 @@ test('academic staff can search, filter, sort and paginate the directory', async
   assert.equal(page.data.pagination.pages, 2);
   assert.equal(page.data.subjects.length, 1);
   assert.equal(page.data.summary.uniqueSubjects >= 1, true);
-  assert.equal(page.data.context.currentAcademicYear, '2026-2027');
+  assert.equal(page.data.context.currentAcademicYear, ctx.seeded.currentYearName);
   assert.equal(page.data.context.subjectYearScoped, false);
 
   const filtered = await request(

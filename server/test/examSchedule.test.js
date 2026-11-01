@@ -82,10 +82,8 @@ test('the student schedule carries real academic context and a last-updated stam
   const { AcademicYear, Term, Semester } = require('../src/models');
   const acad = await signIn('academics');
   const now = new Date();
-  const year = await AcademicYear.create({
-    schoolId: seeded.schoolId, name: '2026/2027',
-    startDate: new Date(now.getTime() - 86400000), endDate: new Date(now.getTime() + 86400000 * 200), isCurrent: true
-  });
+  const year = await AcademicYear.findById(seeded.currentYearId);
+  assert.ok(year, 'the seeded current academic year exists');
   const term = await Term.create({
     schoolId: seeded.schoolId, academicYearId: year._id, name: 'Term 1',
     startDate: new Date(now.getTime() - 86400000), endDate: new Date(now.getTime() + 86400000 * 100), order: 1

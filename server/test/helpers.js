@@ -52,9 +52,20 @@ async function synchronizedIndexes() {
 }
 
 async function seed() {
-  const { School, Admin, Student } = require('../src/models');
+  const { School, Admin, Student, AcademicYear } = require('../src/models');
   const school = await School.create({ name: 'Test High School' });
   const schoolId = String(school._id);
+
+  // Every registration/import test needs a configured current year. A dedicated
+  // lifecycle test removes or ends it to prove the registration guard.
+  const currentYear = await AcademicYear.create({
+    schoolId: school._id,
+    name: '2026/2027',
+    startDate: new Date('2026-09-01'),
+    endDate: new Date('2027-06-30'),
+    status: 'current',
+    isCurrent: true
+  });
 
   const director = await Admin.create({
     schoolId: school._id, username: 'director', fullName: 'Test Director',
@@ -81,7 +92,7 @@ async function seed() {
   });
   const student = await Student.create({
     schoolId: school._id, studentId: 'STU1001', firstName: 'Test', lastName: 'Student',
-    grade: 11, section: 'A',
+    grade: 11, section: 'A', academicYear: currentYear.name,
     passwordHash: await bcrypt.hash('student123', 10), mustChangePassword: false
   });
 
@@ -93,7 +104,9 @@ async function seed() {
     registrarId: String(registrar._id),
     cafeteriaId: String(cafeteria._id),
     studentId: student.studentId,
-    studentDocId: String(student._id)
+    studentDocId: String(student._id),
+    currentYearId: String(currentYear._id),
+    currentYearName: currentYear.name
   };
 }
 

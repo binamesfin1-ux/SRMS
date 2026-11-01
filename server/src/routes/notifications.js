@@ -1,7 +1,44 @@
 const express = require('express');
 const router = express.Router();
-const { Notification, StudentWarning, TeacherAssignment, FamilyMessage, Student } = require('../models');
+const { Notification, StudentWarning, TeacherAssignment, FamilyMessage, Student, PlatformAnnouncement } = require('../models');
 const { requireStudent, requireAdmin, requireParent } = require('../middleware/auth');
+
+// Synthetic id prefix for owner notices surfaced in the staff bell. They are
+// not Notification rows, so mark-read recognises the prefix and records the
+// reader on the announcement itself.
+const PLATFORM_PREFIX = 'platform_ann_';
+
+function platformNoticeQuery(session) {
+  const now = new Date();
+  return {
+    status: 'published',
+    audience: { $in: ['all_schools', 'directors', 'staff'] },
+    $and: [
+      { $or: [{ schoolId: null }, { schoolId: session.school_id }] },
+      { $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }] }
+    ]
+  };
+}
+
+async function platformNotifications(session, adminId) {
+  const role = session.liveRole || session.role;
+  if (role !== 'admin' && role !== 'director') return [];
+  const notices = await PlatformAnnouncement.find(platformNoticeQuery(session))
+    .sort({ pinned: -1, publishedAt: -1, createdAt: -1 })
+    .limit(100)
+    .lean();
+  return notices.map((a) => ({
+    _id: `${PLATFORM_PREFIX}${a._id}`,
+    title: a.title,
+    content: a.body,
+    type: 'announcement',
+    link: '/admin/ads',
+    createdAt: a.publishedAt || a.createdAt,
+    pinned: !!a.pinned,
+    platform: true,
+    isRead: (a.readBy || []).includes(String(adminId))
+  }));
+}
 
 // audience codes a user can be matched against
 function studentAudiences(student) {
@@ -96,17 +133,25 @@ router.get('/admin', requireAdmin, async (req, res) => {
   try {
     const myAudiences = await adminAudiences(req.session);
     const q = { schoolId: school_id, ...visibleQuery('admin') };
+    const adminKey = String(admin_id);
     let all = await Notification.find(q).sort({ createdAt: -1 }).lean();
-    all = applyTargetFilter(all, String(admin_id), myAudiences);
+    all = applyTargetFilter(all, adminKey, myAudiences).map((n) => ({
+      ...n, isRead: (n.readBy || []).includes(adminKey)
+    }));
+    const notices = await platformNotifications(req.session, adminKey);
+    // Owner notices stay above the school feed; both are paged together so the
+    // bell can say "view more" without duplicating the same notice.
+    all = [...notices, ...all];
     const total = all.length;
-    const notifications = all.slice(offset, offset + limit);
-    notifications.forEach(n => {
-      n.isRead = n.readBy && n.readBy.includes(String(admin_id));
-      delete n.readBy;
-      delete n.audiences;
-      delete n.recipientType;
+    const unreadCount = all.filter((n) => !n.isRead).length;
+    const notifications = all.slice(offset, offset + limit).map((n) => {
+      const copy = { ...n };
+      delete copy.readBy;
+      delete copy.audiences;
+      delete copy.recipientType;
+      delete copy.platform;
+      return copy;
     });
-    const unreadCount = notifications.filter(n => !n.isRead).length;
     res.json({ notifications, unreadWarnings: [], unreadCount, total });
   } catch  {
     res.status(500).json({ error: 'Server error' });
@@ -212,14 +257,30 @@ router.post('/admin/mark_read', requireAdmin, async (req, res) => {
   const { school_id, admin_id } = req.session;
   const { notificationId } = req.body || {};
   try {
+    const adminKey = String(admin_id);
     if (notificationId) {
-      await Notification.updateOne({ _id: notificationId, schoolId: school_id }, { $addToSet: { readBy: String(admin_id) } });
+      if (String(notificationId).startsWith(PLATFORM_PREFIX)) {
+        const id = String(notificationId).slice(PLATFORM_PREFIX.length);
+        await PlatformAnnouncement.updateOne(
+          { _id: id, ...platformNoticeQuery(req.session) },
+          { $addToSet: { readBy: adminKey } }
+        );
+      } else {
+        await Notification.updateOne({ _id: notificationId, schoolId: school_id }, { $addToSet: { readBy: adminKey } });
+      }
     } else {
       const myAudiences = await adminAudiences(req.session);
       const q = { schoolId: school_id, ...visibleQuery('admin') };
       let all = await Notification.find(q).lean();
-      all = applyTargetFilter(all, String(admin_id), myAudiences);
-      await Notification.updateMany({ _id: { $in: all.map(n => n._id) } }, { $addToSet: { readBy: String(admin_id) } });
+      all = applyTargetFilter(all, adminKey, myAudiences);
+      await Notification.updateMany({ _id: { $in: all.map(n => n._id) } }, { $addToSet: { readBy: adminKey } });
+      const notices = await PlatformAnnouncement.find(platformNoticeQuery(req.session)).select('_id').lean();
+      if (notices.length) {
+        await PlatformAnnouncement.updateMany(
+          { _id: { $in: notices.map(n => n._id) } },
+          { $addToSet: { readBy: adminKey } }
+        );
+      }
     }
     res.json({ ok: true });
   } catch  {

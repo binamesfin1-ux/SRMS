@@ -251,10 +251,11 @@ export default function AdminStudents() {
   const [notice, setNotice] = useState(null);
 
   const [importOpen, setImportOpen] = useState(false);
-  const [importForm, setImportForm] = useState({ file: null, grade: '', section: 'A', stream: 'Social Science' });
+  const [importForm, setImportForm] = useState({ file: null, grade: '', section: 'A', stream: '' });
   const [importResult, setImportResult] = useState(null);
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState('');
+  const [currentYear, setCurrentYear] = useState(null);
 
   const [suspendTarget, setSuspendTarget] = useState(null);
   const [suspendReason, setSuspendReason] = useState('');
@@ -280,6 +281,15 @@ export default function AdminStudents() {
   // would bounce them back to their own landing, so the roster keeps a
   // director-only export affordance until each workspace gets its own route.
   const canExport = isDirector && !viewAs;
+  const registrationOpen = currentYear?.status === 'current';
+
+  useEffect(() => {
+    let alive = true;
+    api.get('/academic/current')
+      .then((res) => { if (alive) setCurrentYear(res.data?.academicYear || null); })
+      .catch(() => { if (alive) setCurrentYear(null); });
+    return () => { alive = false; };
+  }, []);
 
   useEffect(() => {
     if (!notice) return undefined;
@@ -488,6 +498,10 @@ export default function AdminStudents() {
 
   const handleImport = async (event) => {
     event.preventDefault();
+    if (!registrationOpen) {
+      setImportError('No current academic year is configured. Student registration is temporarily unavailable. Please contact the Academics team to create and activate an academic year.');
+      return;
+    }
     if (!importForm.file) {
       setImportError('Choose a CSV file first.');
       return;
@@ -497,6 +511,7 @@ export default function AdminStudents() {
     setImportResult(null);
     const formData = new FormData();
     formData.append('file', importForm.file);
+    formData.append('academicYear', currentYear.name);
     if (importForm.grade) formData.append('grade', importForm.grade);
     if (importForm.section) formData.append('section', importForm.section);
     if (importForm.stream) formData.append('stream', importForm.stream);
@@ -511,6 +526,12 @@ export default function AdminStudents() {
       });
       refreshAll();
     } catch (error) {
+      const code = error.response?.data?.code;
+      if (code === 'no_current_academic_year' || code === 'stale_academic_year') {
+        api.get('/academic/current')
+          .then((res) => setCurrentYear(res.data?.academicYear || null))
+          .catch(() => setCurrentYear(null));
+      }
       setImportError(error.response?.data?.error || 'The file could not be imported.');
     } finally {
       setImporting(false);
@@ -654,14 +675,23 @@ export default function AdminStudents() {
                 type="button"
                 className="btn btn-outline sp-action"
                 onClick={() => { setImportOpen(true); setImportError(''); setImportResult(null); }}
+                disabled={!registrationOpen}
+                title={registrationOpen ? undefined : 'No current academic year is configured.'}
               >
                 <Icon name="upload" size={16} />
                 Import Students
               </button>
-              <Link to={`${base}/student-add`} className="btn btn-primary sp-action">
-                <Icon name="plus" size={16} />
-                Add Student
-              </Link>
+              {registrationOpen ? (
+                <Link to={`${base}/student-add`} className="btn btn-primary sp-action">
+                  <Icon name="plus" size={16} />
+                  Add Student
+                </Link>
+              ) : (
+                <button type="button" className="btn btn-primary sp-action" disabled title="No current academic year is configured.">
+                  <Icon name="plus" size={16} />
+                  Add Student
+                </button>
+              )}
             </>
           )}
           {canExport && (
@@ -973,13 +1003,15 @@ export default function AdminStudents() {
             hint={activeFilterCount > 0
               ? 'Try changing your search term or clearing some filters.'
               : canEnroll
-                ? 'Add a student individually or import a CSV to start the school roster.'
+                ? registrationOpen
+                  ? 'Add a student individually or import a CSV to start the school roster.'
+                  : 'No current academic year is configured, so new students cannot be registered right now.'
                 : 'Students appear here after the registrar enrolls them.'}
             action={activeFilterCount > 0 ? (
               <button type="button" className="btn btn-outline btn-sm" onClick={resetFilters}>
                 Clear filters
               </button>
-            ) : canEnroll ? (
+            ) : canEnroll && registrationOpen ? (
               <div className="sp-empty-actions">
                 <button type="button" className="btn btn-outline btn-sm" onClick={() => setImportOpen(true)}>
                   <Icon name="upload" size={14} /> Import Students
@@ -1310,7 +1342,7 @@ export default function AdminStudents() {
         footer={(
           <>
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => setImportOpen(false)}>Close</button>
-            <button type="button" className="btn btn-primary btn-sm" onClick={handleImport} disabled={importing || !importForm.file}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={handleImport} disabled={importing || !importForm.file || !registrationOpen}>
               {importing ? 'Importing…' : 'Import CSV'}
             </button>
           </>
@@ -1320,6 +1352,16 @@ export default function AdminStudents() {
           <p className="sp-dialog-note">
             The roster CSV exported from your school imports unchanged. Existing student IDs update the matching record; new IDs create a student. Rows that fail are reported and skipped.
           </p>
+          {!registrationOpen && (
+            <div className="error-text" role="alert">
+              No current academic year is configured. Student registration is temporarily unavailable. Please contact the Academics team to create and activate an academic year.
+            </div>
+          )}
+          {registrationOpen && (
+            <p className="sp-dialog-note">
+              New students in this file are assigned to <strong>{currentYear.name}</strong>. A row that names a different academic year is rejected.
+            </p>
+          )}
           <div>
             <label className="lb" htmlFor="student-import-file">CSV file</label>
             <input
@@ -1344,6 +1386,7 @@ export default function AdminStudents() {
             <div>
               <label className="lb" htmlFor="import-stream">Fallback stream</label>
               <select id="import-stream" value={importForm.stream} onChange={(event) => setImportForm((form) => ({ ...form, stream: event.target.value }))}>
+                <option value="">Use row value / not required</option>
                 <option value="Social Science">Social Science</option>
                 <option value="Natural Science">Natural Science</option>
               </select>

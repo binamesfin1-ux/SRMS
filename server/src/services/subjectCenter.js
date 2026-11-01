@@ -4,6 +4,7 @@ const {
   TimetableEntry, QuestionBank, LearningResource, Assignment
 } = require('../models');
 const { logAudit } = require('./audit');
+const { getCurrentAcademicYear } = require('./academicYear');
 
 // The subject catalogue is one school-wide collection. A "subject" in EduOS is
 // a configuration: the same name may legitimately appear in Grade 10, Grade 11
@@ -661,7 +662,7 @@ function subjectMatches(subject, filters, sharedNames, usage) {
 async function loadContext(schoolId, subjects, canEdit) {
   const [school, currentYear, latestYear] = await Promise.all([
     School.findById(schoolId).select('name').lean(),
-    AcademicYear.findOne({ schoolId, isCurrent: true }).select('name').lean(),
+    getCurrentAcademicYear(schoolId),
     AcademicYear.findOne({ schoolId }).sort({ startDate: -1 }).select('name').lean()
   ]);
   const lastUpdated = subjects.reduce((latest, subject) => {

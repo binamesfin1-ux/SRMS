@@ -48,6 +48,7 @@ export default function AdminStudentAdd() {
   // they are read before rendering rather than hard-coded. Falls back to the same
   // default the wizard uses when a school has never saved settings.
   const [pay, setPay] = useState({ mode: 'optional', amount: 0, currency: 'ETB', receiptRequired: true, accountNumber: '' });
+  const [yearState, setYearState] = useState({ loading: true, year: null, error: '' });
 
   useEffect(() => {
     let alive = true;
@@ -58,6 +59,23 @@ export default function AdminStudentAdd() {
         if (s) setPay(s);
       })
       .catch(() => {});
+    api.get('/academic/current')
+      .then((res) => {
+        if (!alive) return;
+        const year = res.data?.academicYear || null;
+        setYearState({ loading: false, year, error: '' });
+        if (year && year.status === 'current') {
+          setForm((prev) => ({ ...prev, academicYear: year.name }));
+        }
+      })
+      .catch((err) => {
+        if (!alive) return;
+        setYearState({
+          loading: false,
+          year: null,
+          error: err.response?.data?.error || 'The current academic year could not be loaded.'
+        });
+      });
     return () => { alive = false; };
   }, []);
 
@@ -87,12 +105,15 @@ export default function AdminStudentAdd() {
   const showStream = Number(form.grade) > 10;
   const payActive = pay.mode !== 'free';
   const payRequired = pay.mode === 'required';
+  const registrationYear = yearState.year && yearState.year.status === 'current' ? yearState.year : null;
+  const registrationBlocked = !yearState.loading && !registrationYear;
 
   const required = {
     'First name': !!form.firstName,
     'Last name': !!form.lastName,
     'Grade': !!form.grade,
-    'Section': !!form.section
+    'Section': !!form.section,
+    'Academic year': !!registrationYear
   };
   if (showStream) required['Stream'] = !!form.stream;
   if (payRequired) {
@@ -114,6 +135,14 @@ export default function AdminStudentAdd() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    if (yearState.loading) {
+      setError('The current academic year is still loading. Try again in a moment.');
+      return;
+    }
+    if (!registrationYear) {
+      setError('No current academic year is configured. Student registration is temporarily unavailable. Please contact the Academics team to create and activate an academic year.');
+      return;
+    }
 
     // Photos are held to a smaller ceiling than scans and documents, so the cap
     // is per field rather than one number for the whole form.
@@ -163,7 +192,7 @@ export default function AdminStudentAdd() {
       fd.append('grade', form.grade);
       fd.append('section', form.section);
       if (showStream) fd.append('stream', form.stream);
-      fd.append('academicYear', form.academicYear);
+      fd.append('academicYear', registrationYear.name);
       fd.append('studentId', form.studentId);
       fd.append('password', form.password);
       fd.append('guardianName', form.guardianName);
@@ -217,6 +246,15 @@ export default function AdminStudentAdd() {
       window.alert(`Student enrolled.\n\n${lines.join('\n')}`);
       navigate(`${base}/students`);
     } catch (err) {
+      const code = err.response?.data?.code;
+      if (code === 'no_current_academic_year') {
+        setYearState({ loading: false, year: null, error: err.response?.data?.error || '' });
+      } else if (code === 'stale_academic_year') {
+        setYearState((prev) => ({
+          ...prev,
+          year: prev.year ? { ...prev.year, name: err.response?.data?.currentAcademicYear || prev.year.name } : prev.year
+        }));
+      }
       setError(err.response?.data?.error || 'Failed to add student.');
     } finally {
       setLoading(false);
@@ -252,6 +290,21 @@ export default function AdminStudentAdd() {
           <EnrollNav items={navItems} />
 
           <form onSubmit={handleSubmit} style={{ minWidth: 0 }}>
+            {yearState.loading && (
+              <div className="alert" role="status" style={{ marginBottom: 16 }}>
+                Checking the school’s current academic year...
+              </div>
+            )}
+            {registrationBlocked && (
+              <div className="alert alert-error" role="alert" style={{ marginBottom: 16 }}>
+                <div>
+                  <strong>Student registration is temporarily unavailable.</strong>
+                  <p style={{ marginTop: 6 }}>
+                    {yearState.error || 'No current academic year is configured. Student registration is temporarily unavailable. Please contact the Academics team to create and activate an academic year.'}
+                  </p>
+                </div>
+              </div>
+            )}
             <EnrollSection
               id="sec-student"
               icon="user"
@@ -347,7 +400,16 @@ export default function AdminStudentAdd() {
                 )}
                 <div className="form-field">
                   <label>Academic Year</label>
-                  <input name="academicYear" placeholder="e.g. 2026" value={form.academicYear} onChange={handleChange} />
+                  <input
+                    name="academicYear"
+                    value={registrationYear?.name || ''}
+                    readOnly
+                    placeholder={yearState.loading ? 'Loading...' : 'Set by Academics'}
+                    aria-readonly="true"
+                  />
+                  <span className="text-muted" style={{ fontSize: 12 }}>
+                    The current year is assigned by the server and cannot be typed over.
+                  </span>
                 </div>
                 <div className="form-field">
                   <label>Student ID</label>
@@ -551,7 +613,7 @@ export default function AdminStudentAdd() {
                   : `${progress.total - progress.done} required field${progress.total - progress.done === 1 ? '' : 's'} left.`}
               </span>
               <button type="button" className="btn btn-ghost" onClick={() => navigate(`${base}/students`)}>Cancel</button>
-              <button className="btn btn-primary btn-lg" disabled={loading}>
+              <button className="btn btn-primary btn-lg" disabled={loading || yearState.loading || registrationBlocked}>
                 {loading ? 'Saving...' : 'Enroll Student'}
               </button>
             </div>

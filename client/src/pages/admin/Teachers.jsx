@@ -32,6 +32,7 @@ import {
   workerResponsibilities
 } from '../../utils/workforce';
 import './Workforce.css';
+import '../../components/premium.css';
 
 const PAGE_SIZES = [10, 25, 50];
 const STAT_META = [
@@ -774,6 +775,24 @@ export default function AdminTeachers() {
     };
   }, [entries]);
 
+  const insights = useMemo(() => {
+    const teachingEntries = entries.filter((entry) => isTeachingRole(entry.worker.role));
+    const unassigned = teachingEntries.filter((entry) => entry.responsibilities.totalAssignments === 0);
+    const homerooms = teachingEntries.filter((entry) => entry.responsibilities.homeroomCount > 0);
+    const totalAssignments = teachingEntries.reduce(
+      (sum, entry) => sum + (entry.responsibilities.totalAssignments || 0), 0
+    );
+    const noDepartment = entries.filter((entry) => !String(entry.worker.department || '').trim()).length;
+    return {
+      teaching: teachingEntries.length,
+      unassigned: unassigned.length,
+      homerooms: homerooms.length,
+      totalAssignments,
+      noDepartment,
+      departments: countBy(entries, (entry) => entry.worker.department).slice(0, 6)
+    };
+  }, [entries]);
+
   const roleOptions = useMemo(() => {
     const values = [...new Set(entries.map((entry) => entry.worker.role).filter(Boolean))];
     return values.sort((a, b) => roleLabel(a).localeCompare(roleLabel(b)));
@@ -988,27 +1007,31 @@ export default function AdminTeachers() {
   const showDirectoryBody = !loadError;
 
   return (
-    <div className="wf-page page fade-in">
-      <header className="wf-header">
-        <div>
+    <div className="pm-page page fade-in">
+      <header className="pm-hero">
+        <div className="pm-hero-copy">
           <nav className="wf-breadcrumb" aria-label="Breadcrumb">
             <Link to={`${base}/dashboard`}>Dashboard</Link>
             <Icon name="chevronRight" size={12} />
             <span>Workforce</span>
           </nav>
-          <h1 className="wf-title">School Workforce</h1>
-          <p className="wf-description">
-            One directory for every person who keeps the school running — teaching staff,
+          <span className="pm-kicker"><span className="pm-kicker-dot" aria-hidden="true" />Workforce workspace</span>
+          <h1 className="pm-title">School Workforce</h1>
+          <p className="pm-subtitle">
+            One directory for every person who keeps the school running - teaching staff,
             administration, academic leadership and support. Manage employment, responsibilities
             and account access without losing the records they are part of.
           </p>
+          <div className="pm-chips">
+            <span className="pm-chip"><Icon name="users" size={13} /> {stats.total} people</span>
+            <span className="pm-chip"><Icon name="checkCircle" size={13} /> {stats.total - stats.inactive} active</span>
+            <span className="pm-chip is-accent"><Icon name="activity" size={13} /> {stats.online} online now</span>
+            {isOversight && (
+              <span className="pm-chip is-warning"><Icon name="lock" size={13} /> Read-only oversight</span>
+            )}
+          </div>
         </div>
-        <div className="wf-header-actions">
-          {isOversight && (
-            <span className="wf-readonly-chip">
-              <Icon name="lock" size={13} /> Read-only oversight
-            </span>
-          )}
+        <div className="pm-hero-actions">
           {canManageStaff && (
             <Link to={`${base}/teacher-add`} className="btn btn-primary">
               <Icon name="plus" size={15} /> Add Worker
@@ -1046,7 +1069,7 @@ export default function AdminTeachers() {
         </div>
       )}
 
-      <section className="wf-overview" aria-label="Workforce overview">
+      <section className="pm-stat-grid" aria-label="Workforce overview">
         {STAT_META.map((stat) => {
           const value = stats[stat.key] || 0;
           const selectedCard = stat.key === 'total'
@@ -1058,36 +1081,125 @@ export default function AdminTeachers() {
             <button
               type="button"
               key={stat.key}
-              className={`wf-stat${selectedCard ? ' is-selected' : ''}`}
-              style={{ '--stat-accent': stat.accent }}
+              className={`pm-stat wf-stat-button${selectedCard ? ' is-selected' : ''}`}
+              style={{ '--pm-tone': stat.accent }}
               onClick={() => stat.apply(statSetters)}
               aria-pressed={selectedCard}
             >
-              <span className="wf-stat-top">
-                <span className="wf-stat-value">{value}</span>
-                <span className="wf-stat-icon"><Icon name={stat.icon} size={16} /></span>
+              <span className="pm-stat-icon"><Icon name={stat.icon} size={17} /></span>
+              <span className="pm-stat-body">
+                <span className="pm-stat-value">{value}</span>
+                <span className="pm-stat-label">{stat.label}</span>
+                <span className="pm-stat-hint">{stat.sub}</span>
+                {stat.key === 'total' && (
+                  <span className="pm-stat-split">
+                    <span><i className="wf-dot wf-dot-green" />{stats.total - stats.inactive} active</span>
+                    <span><i className="wf-dot wf-dot-red" />{stats.inactive} inactive</span>
+                  </span>
+                )}
+                {stat.key === 'teaching' && (
+                  <span className="pm-stat-split">
+                    <span><i className="wf-dot wf-dot-green" />{stats.total ? Math.round((stats.teaching / stats.total) * 100) : 0}% of team</span>
+                  </span>
+                )}
+                {stat.key === 'online' && (
+                  <span className="pm-stat-split">
+                    <span><i className="wf-dot wf-dot-green" />Live presence</span>
+                  </span>
+                )}
               </span>
-              <span className="wf-stat-label">{stat.label}</span>
-              <span className="wf-stat-sub">{stat.sub}</span>
-              {stat.key === 'total' && (
-                <span className="wf-stat-split">
-                  <span><i className="wf-dot wf-dot-green" />{stats.total - stats.inactive} active</span>
-                  <span><i className="wf-dot wf-dot-red" />{stats.inactive} inactive</span>
-                </span>
-              )}
-              {stat.key === 'teaching' && (
-                <span className="wf-stat-split">
-                  <span><i className="wf-dot wf-dot-green" />{stats.total ? Math.round((stats.teaching / stats.total) * 100) : 0}% of team</span>
-                </span>
-              )}
-              {stat.key === 'online' && (
-                <span className="wf-stat-split">
-                  <span><i className="wf-dot wf-dot-green" />Live presence</span>
-                </span>
-              )}
             </button>
           );
         })}
+      </section>
+
+      <section className="pm-grid cols-3" aria-label="Workforce insights">
+        <section className="pm-panel" aria-label="Departments">
+          <div className="pm-panel-head">
+            <div>
+              <span className="pm-panel-kicker">Distribution</span>
+              <h2 className="pm-panel-title">Departments</h2>
+              <p className="pm-panel-sub">Where the team sits today.</p>
+            </div>
+            <span className="pm-count-pill">{departmentOptions.length}</span>
+          </div>
+          {!insights.departments.length ? (
+            <div className="pm-empty">
+              <span className="pm-empty-icon"><Icon name="building" size={16} /></span>
+              <div>
+                <strong>No departments recorded</strong>
+                <p>Add departments to workers to see the split here.</p>
+              </div>
+            </div>
+          ) : (
+            <div className="pm-bars">
+              {insights.departments.map((item) => (
+                <div className="pm-bar-row" key={item.label}>
+                  <span className="pm-bar-label" title={item.label}>{item.label}</span>
+                  <span className="pm-bar-track">
+                    <span
+                      className="pm-bar-fill"
+                      style={{ width: `${Math.round((item.count / insights.departments[0].count) * 100)}%` }}
+                    />
+                  </span>
+                  <strong>{item.count}</strong>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="pm-panel" aria-label="Teaching coverage">
+          <div className="pm-panel-head">
+            <div>
+              <span className="pm-panel-kicker">Coverage</span>
+              <h2 className="pm-panel-title">Teaching load</h2>
+              <p className="pm-panel-sub">Assignments carried by teaching staff.</p>
+            </div>
+            <span className={`pm-count-pill ${insights.unassigned ? 'has-items' : 'is-clear'}`}>
+              {insights.unassigned ? `${insights.unassigned} unassigned` : 'All assigned'}
+            </span>
+          </div>
+          <div className="pm-facts">
+            <div className="pm-fact"><span>Teaching staff</span><strong>{insights.teaching}</strong></div>
+            <div className="pm-fact"><span>Homeroom leads</span><strong>{insights.homerooms}</strong></div>
+            <div className="pm-fact"><span>Assignments</span><strong>{insights.totalAssignments}</strong></div>
+            <div className="pm-fact"><span>Unassigned</span><strong>{insights.unassigned}</strong></div>
+          </div>
+          <div className={`pm-alert ${insights.unassigned ? 'is-warning' : 'is-success'}`} style={{ marginTop: 12 }}>
+            <Icon name={insights.unassigned ? 'alert' : 'checkCircle'} size={16} />
+            <span>
+              {insights.unassigned
+                ? `${insights.unassigned} teaching account${insights.unassigned === 1 ? ' has' : 's have'} no subject or homeroom yet.`
+                : 'Every teaching account carries at least one assignment.'}
+            </span>
+          </div>
+        </section>
+
+        <section className="pm-panel" aria-label="Account health">
+          <div className="pm-panel-head">
+            <div>
+              <span className="pm-panel-kicker">Accounts</span>
+              <h2 className="pm-panel-title">Account health</h2>
+              <p className="pm-panel-sub">Access and record completeness.</p>
+            </div>
+            <span className="pm-count-pill">{stats.online} online</span>
+          </div>
+          <div className="pm-facts">
+            <div className="pm-fact"><span>Active</span><strong>{stats.total - stats.inactive}</strong></div>
+            <div className="pm-fact"><span>Inactive</span><strong>{stats.inactive}</strong></div>
+            <div className="pm-fact"><span>Online now</span><strong>{stats.online}</strong></div>
+            <div className="pm-fact"><span>No department</span><strong>{insights.noDepartment}</strong></div>
+          </div>
+          <div className={`pm-alert ${insights.noDepartment ? 'is-info' : 'is-success'}`} style={{ marginTop: 12 }}>
+            <Icon name={insights.noDepartment ? 'building' : 'checkCircle'} size={16} />
+            <span>
+              {insights.noDepartment
+                ? `${insights.noDepartment} worker${insights.noDepartment === 1 ? '' : 's'} have no department recorded.`
+                : 'Every worker is filed under a department.'}
+            </span>
+          </div>
+        </section>
       </section>
 
       <nav className="wf-nav" aria-label="Workforce categories">
@@ -1112,7 +1224,7 @@ export default function AdminTeachers() {
         ))}
       </nav>
 
-      <section className="wf-directory" aria-busy={loading || refreshing}>
+      <section className="pm-panel wf-directory wf-dir-panel" aria-busy={loading || refreshing}>
         <div className="wf-dir-head">
           <div>
             <h2 className="wf-dir-title">{directoryTitle}</h2>

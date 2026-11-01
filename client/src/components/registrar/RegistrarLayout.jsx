@@ -22,9 +22,9 @@ export const registrarLinks = [
   { to: 'id-cards', label: 'ID Cards', icon: 'idCard' },
   { to: 'payment-settings', label: 'Payment Settings', icon: 'creditCard' },
   { to: 'chat', label: 'Messages', icon: 'chat' },
-  { to: 'family-portal', label: 'Family Portal', icon: 'chat' },
+  { to: 'family-portal', label: 'Family Portal', icon: 'usersRound' },
   { to: 'polls', label: 'Polls', icon: 'poll' },
-  { to: 'absence', label: 'Leave & Absence', icon: 'checkCircle' },
+  { to: 'absence', label: 'Leave & Absence', icon: 'calendarOff' },
   { to: 'profile', label: 'Me', icon: 'user', avatar: true },
   { to: 'bnexus', label: 'BnexusAI', icon: 'bot' }
 ];

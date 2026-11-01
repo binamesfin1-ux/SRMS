@@ -51,10 +51,16 @@ async function seedSchoolData() {
   const schoolId = ctx.seeded.schoolId;
   const oid = (v) => new mongoose.Types.ObjectId(String(v));
 
-  await AcademicYear.create({
-    schoolId, name: '2026-2027',
-    startDate: new Date('2026-09-01'), endDate: new Date('2027-06-30'), isCurrent: true
-  });
+  await AcademicYear.findOneAndUpdate(
+    { schoolId, isCurrent: true },
+    {
+      $set: {
+        name: '2026-2027',
+        startDate: new Date('2026-09-01'),
+        endDate: new Date('2027-06-30')
+      }
+    }
+  );
 
   await Student.updateOne({ _id: oid(ctx.seeded.studentDocId) }, { academicYear: '2026-2027', phone: '+251900000001', email: 'a@example.com' });
 

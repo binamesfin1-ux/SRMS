@@ -42,7 +42,6 @@ export default function QuizPlayer({
   const [picks, setPicks] = useState(initialAnswers || {});
   const [marked, setMarked] = useState(() => new Set(initialMarked || []));
   const [index, setIndex] = useState(0);
-  const [navOpen, setNavOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [saveState, setSaveState] = useState(Object.keys(initialAnswers || {}).length ? 'saved' : 'idle');
   const [savedAt, setSavedAt] = useState(null);
@@ -163,137 +162,162 @@ export default function QuizPlayer({
 
   return (
     <div className="pa-player">
-      <div className="pa-player-head">
+      <header className="pa-player-head">
         <div className="pa-player-title">
           <div className="pa-eyebrow">{quiz.subject} · {quiz.topic}</div>
           <h2>{quiz.title || `${quiz.subject} practice`}</h2>
           <div className="pa-player-tags">
-            <span className="pa-chip pa-chip-soft">{questions.length} questions</span>
+            <span className="pa-chip pa-chip-soft"><Icon name="layers" size={12} /> {questions.length} questions</span>
             {quiz.requestedCount > questions.length && (
               <span className="pa-chip pa-chip-warning">Asked for {quiz.requestedCount} · generated {questions.length}</span>
             )}
-            <span className="pa-chip pa-chip-soft">{quiz.difficulty || 'medium'}</span>
-            {timeLimitSeconds > 0 && (
-              <span className={`pa-chip ${lowTime ? 'pa-chip-danger' : 'pa-chip-soft'}`}>
-                <Icon name="clock" size={13} /> {formatClock(remaining)}
-              </span>
-            )}
+            <span className="pa-chip pa-chip-soft"><Icon name="activity" size={12} /> {quiz.difficulty || 'medium'}</span>
           </div>
         </div>
         <button type="button" className="btn btn-ghost btn-sm" onClick={onExit}>
           <Icon name="chevronLeft" size={15} /> {exitLabel}
         </button>
-      </div>
+      </header>
 
-      <div className="pa-progress-block">
-        <div className="pa-progress-text">
-          <span>Question {index + 1} of {questions.length}</span>
-          <span>{answeredCount} answered · {markedCount} marked</span>
-        </div>
-        <div className="pa-progress" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
-          <span style={{ width: `${progress}%` }} />
-        </div>
-      </div>
+      <div className="pa-player-layout">
+        <main className="pa-player-main">
+          <div className="pa-progress-block">
+            <div className="pa-progress-text">
+              <span>Question {index + 1} of {questions.length}</span>
+              <span>{answeredCount} answered · {markedCount} marked</span>
+            </div>
+            <div className="pa-progress" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
+              <span style={{ width: `${progress}%` }} />
+            </div>
+          </div>
 
-      {error && <div className="error-text pa-player-error">{error}</div>}
+          {error && <div className="error-text pa-player-error">{error}</div>}
 
-      <div className="pa-question-card">
-        <div className="pa-question-top">
-          <span className="pa-question-number">Q{index + 1}</span>
-          {current?.kind === 'true_false' && <span className="pa-chip pa-chip-soft">True / False</span>}
-          <button
-            type="button"
-            className={`pa-mark-btn${marked.has(String(current?._id)) ? ' is-marked' : ''}`}
-            onClick={toggleMark}
-            aria-pressed={marked.has(String(current?._id))}
-          >
-            <Icon name="star" size={14} />
-            {marked.has(String(current?._id)) ? 'Marked for review' : 'Mark for review'}
-          </button>
-        </div>
-        <h3 className="pa-question-text">{current?.questionText}</h3>
-        <div className="pa-options">
-          {(current?.options || []).map((option, oi) => {
-            const selected = picks[current._id] === oi;
-            return (
+          <div className="pa-question-card">
+            <div className="pa-question-top">
+              <span className="pa-question-number">Question {index + 1}</span>
+              {current?.kind === 'true_false' && <span className="pa-chip pa-chip-soft">True / False</span>}
               <button
-                key={`${current._id}-${oi}`}
                 type="button"
-                className={`pq-option pa-option${selected ? ' is-selected' : ''}`}
-                onClick={() => choose(current._id, oi)}
-                aria-pressed={selected}
-                disabled={busy || remaining === 0}
+                className={`pa-mark-btn${marked.has(String(current?._id)) ? ' is-marked' : ''}`}
+                onClick={toggleMark}
+                aria-pressed={marked.has(String(current?._id))}
               >
-                <span className="pq-option-key">{OPTION_KEYS[oi] || oi + 1}</span>
-                <span>{option}</span>
-                {selected && <Icon name="checkCircle" size={17} />}
+                <Icon name="star" size={14} />
+                {marked.has(String(current?._id)) ? 'Marked for review' : 'Mark for review'}
               </button>
-            );
-          })}
-        </div>
-      </div>
+            </div>
+            <h3 className="pa-question-text">{current?.questionText}</h3>
+            <div className="pa-options">
+              {(current?.options || []).map((option, oi) => {
+                const selected = picks[current._id] === oi;
+                return (
+                  <button
+                    key={`${current._id}-${oi}`}
+                    type="button"
+                    className={`pq-option pa-option${selected ? ' is-selected' : ''}`}
+                    onClick={() => choose(current._id, oi)}
+                    aria-pressed={selected}
+                    disabled={busy || remaining === 0}
+                  >
+                    <span className="pq-option-key">{OPTION_KEYS[oi] || oi + 1}</span>
+                    <span>{option}</span>
+                    {selected && <Icon name="checkCircle" size={17} />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-      <div className="pa-player-tools">
-        <button type="button" className="btn btn-ghost btn-sm pa-nav-toggle" onClick={() => setNavOpen((v) => !v)}>
-          <Icon name="layers" size={15} /> Question navigator ({answeredCount}/{questions.length})
-        </button>
-        <span className={`pa-save-state is-${saveState}`} role="status" aria-live="polite">
-          {saveState === 'error' ? <Icon name="alert" size={14} /> : <Icon name="checkCircle" size={14} />}
-          {saveLabel}
-          {saveState === 'error' && onSaveDraft && (
-            <button type="button" className="pa-retry-save" onClick={persistNow}>Retry</button>
-          )}
-        </span>
-      </div>
-
-      {navOpen && (
-        <div className="pa-navigator" aria-label="Question navigator">
-          {questions.map((q, qi) => {
-            const isAnswered = Number.isInteger(picks[q._id]);
-            const isMarked = marked.has(String(q._id));
-            return (
-              <button
-                key={q._id}
-                type="button"
-                className={`pa-nav-dot${qi === index ? ' is-current' : ''}${isAnswered ? ' is-answered' : ''}${isMarked ? ' is-marked' : ''}`}
-                onClick={() => { setIndex(qi); setNavOpen(false); }}
-                aria-label={`Question ${qi + 1}${isAnswered ? ', answered' : ', unanswered'}${isMarked ? ', marked for review' : ''}`}
-                aria-current={qi === index ? 'step' : undefined}
-              >
-                {qi + 1}
+          <div className="pa-player-footer">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setIndex((i) => Math.max(0, i - 1))}
+              disabled={index === 0 || busy}
+            >
+              <Icon name="chevronLeft" size={16} /> Previous
+            </button>
+            <span className="pa-footer-hint">
+              {remaining !== null && lowTime ? `Hurry — ${formatClock(remaining)} left` : 'Unanswered questions count as wrong.'}
+            </span>
+            {index < questions.length - 1 ? (
+              <button type="button" className="btn btn-primary" onClick={() => setIndex((i) => Math.min(questions.length - 1, i + 1))} disabled={busy}>
+                Next <Icon name="chevronRight" size={16} />
               </button>
-            );
-          })}
-        </div>
-      )}
+            ) : (
+              <button type="button" className="btn btn-primary" onClick={() => setConfirmOpen(true)} disabled={busy}>
+                {busy ? 'Submitting…' : 'Review & submit'}
+              </button>
+            )}
+          </div>
 
-      <div className="pa-player-footer">
-        <button
-          type="button"
-          className="btn btn-ghost"
-          onClick={() => setIndex((i) => Math.max(0, i - 1))}
-          disabled={index === 0 || busy}
-        >
-          <Icon name="chevronLeft" size={16} /> Previous
-        </button>
-        <span className="pa-footer-hint">
-          {remaining !== null && lowTime ? `Hurry — ${formatClock(remaining)} left` : 'Unanswered questions count as wrong.'}
-        </span>
-        {index < questions.length - 1 ? (
-          <button type="button" className="btn btn-primary" onClick={() => setIndex((i) => Math.min(questions.length - 1, i + 1))} disabled={busy}>
-            Next <Icon name="chevronRight" size={16} />
-          </button>
-        ) : (
-          <button type="button" className="btn btn-primary" onClick={() => setConfirmOpen(true)} disabled={busy}>
-            {busy ? 'Submitting…' : 'Review & submit'}
-          </button>
-        )}
-      </div>
+          <div className="pa-submit-mobile">
+            <button type="button" className="btn btn-primary" onClick={() => setConfirmOpen(true)} disabled={busy}>
+              {busy ? 'Submitting…' : `Submit quiz · ${unansweredCount} unanswered`}
+            </button>
+          </div>
+        </main>
 
-      <div className="pa-submit-mobile">
-        <button type="button" className="btn btn-primary" onClick={() => setConfirmOpen(true)} disabled={busy}>
-          {busy ? 'Submitting…' : `Submit quiz · ${unansweredCount} unanswered`}
-        </button>
+        <aside className="pa-player-rail" aria-label="Quiz status and navigator">
+          <div className={`pa-rail-timer${lowTime ? ' is-low' : ''}`}>
+            <span className="pa-rail-label">{timeLimitSeconds > 0 ? 'Time remaining' : 'Untimed practice'}</span>
+            <strong>{timeLimitSeconds > 0 ? formatClock(remaining) : '∞'}</strong>
+            <small>{timeLimitSeconds > 0 ? 'Server-enforced limit' : 'Work at your own pace'}</small>
+          </div>
+
+          <div className="pa-rail-card">
+            <div className="pa-rail-head">
+              <span>Question navigator</span>
+              <span>{answeredCount}/{questions.length}</span>
+            </div>
+            <div className="pa-navigator" aria-label="Question navigator">
+              {questions.map((q, qi) => {
+                const isAnswered = Number.isInteger(picks[q._id]);
+                const isMarked = marked.has(String(q._id));
+                return (
+                  <button
+                    key={q._id}
+                    type="button"
+                    className={`pa-nav-dot${qi === index ? ' is-current' : ''}${isAnswered ? ' is-answered' : ''}${isMarked ? ' is-marked' : ''}`}
+                    onClick={() => setIndex(qi)}
+                    aria-label={`Question ${qi + 1}${isAnswered ? ', answered' : ', unanswered'}${isMarked ? ', marked for review' : ''}`}
+                    aria-current={qi === index ? 'step' : undefined}
+                  >
+                    {qi + 1}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="pa-rail-legend">
+              <span><i className="is-answered" /> Answered</span>
+              <span><i className="is-marked" /> Marked</span>
+              <span><i className="is-current" /> Current</span>
+            </div>
+          </div>
+
+          <div className={`pa-rail-card pa-save-card is-${saveState}`} role="status" aria-live="polite">
+            <div className="pa-rail-head">
+              <span>Autosave</span>
+              {saveState === 'error' ? <Icon name="alert" size={14} /> : <Icon name="checkCircle" size={14} />}
+            </div>
+            <p>{saveLabel}</p>
+            {saveState === 'error' && onSaveDraft && (
+              <button type="button" className="pa-retry-save" onClick={persistNow}>Retry save</button>
+            )}
+          </div>
+
+          <div className="pa-rail-card pa-rail-submit">
+            <div className="pa-rail-summary">
+              <div><strong>{answeredCount}</strong><span>answered</span></div>
+              <div><strong>{unansweredCount}</strong><span>left</span></div>
+              <div><strong>{markedCount}</strong><span>marked</span></div>
+            </div>
+            <button type="button" className="btn btn-primary" onClick={() => setConfirmOpen(true)} disabled={busy}>
+              {busy ? 'Submitting…' : 'Review & submit'}
+            </button>
+          </div>
+        </aside>
       </div>
 
       <Modal

@@ -64,7 +64,10 @@ export default function AiTutor() {
   const [statusChecking, setStatusChecking] = useState(true);
 
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [panelOpen, setPanelOpen] = useState(true);
+  const [panelOpen, setPanelOpen] = useState(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(min-width: 1181px)').matches;
+  });
   const [tool, setTool] = useState(null);
   const [viewingSaved, setViewingSaved] = useState(null);
 

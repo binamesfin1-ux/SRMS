@@ -1,15 +1,17 @@
 const express = require('express');
 const router = express.Router();
 const {
-  Parent, Student, Subject, Mark, Attendance,
+  Parent, Student, Subject, Mark, Attendance, Registration,
   FamilyMessage, FamilyReport, FamilyAttentionReport
 } = require('../models');
 const { requireParent, requireStudent, requireAdmin, isTeacher, isRegistrar } = require('../middleware/auth');
 const { makeUploader } = require('../utils/upload');
 const { VOICE_MB, describeUploadError } = require('../utils/uploadLimits');
 const { logAudit } = require('../services/audit');
+const { deleteRejectedRegistrationAccounts } = require('../services/registrationAccounts');
 const { generateForSchool } = require('../services/familyAttention');
 const { passMarkFor } = require('../services/passMark');
+const { getCurrentAcademicYear } = require('../services/academicYear');
 
 const { upload: voiceUpload } = makeUploader('family', ['.mp3', '.aac', '.wav', '.ogg', '.webm', '.m4a'], VOICE_MB);
 
@@ -96,9 +98,59 @@ router.get('/children', requireParent, async (req, res) => {
       out.push(await studentDashboardQuiet(req.session.school_id, s));
     }
     const reports = await FamilyReport.find({ schoolId: req.session.school_id, studentId: { $in: studentIds }, status: 'ready' }).sort({ createdAt: -1 });
-    res.json({ children: out, reports });
+
+    // A guardian whose application was rejected has no linked child yet, but
+    // still needs to read the decision before choosing to remove both accounts.
+    let rejection = null;
+    if (req.parent.registrationId) {
+      const reg = await Registration.findOne({
+        _id: req.parent.registrationId,
+        schoolId: req.session.school_id,
+        status: 'rejected',
+        accountsDeletedAt: null
+      }).select('rejectionReason reviewedAt applicationNumber studentInfo.fullName');
+      if (reg) {
+        rejection = {
+          reason: reg.rejectionReason || 'Registration rejected by the school.',
+          reviewedAt: reg.reviewedAt || null,
+          applicationNumber: reg.applicationNumber || '',
+          studentName: (reg.studentInfo && reg.studentInfo.fullName) || ''
+        };
+      }
+    }
+
+    res.json({ children: out, reports, rejection });
   } catch  {
     res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// The guardian acknowledges the rejection notice from the Family Portal. This
+// removes both the guardian account and the applicant credentials for this
+// registration; the registration record keeps the reason for the school.
+router.post('/acknowledge-rejection', requireParent, async (req, res) => {
+  try {
+    if (!req.parent.registrationId) {
+      return res.status(404).json({ error: 'No rejected registration is linked to this account.' });
+    }
+    const reg = await Registration.findOne({
+      _id: req.parent.registrationId,
+      schoolId: req.session.school_id,
+      status: 'rejected'
+    });
+    if (!reg) return res.status(404).json({ error: 'No rejected registration is linked to this account.' });
+
+    const parentId = String(req.parent._id);
+    const result = await deleteRejectedRegistrationAccounts(reg, 'parent');
+    await logAudit({
+      schoolId: reg.schoolId, actorType: 'parent', actorId: parentId,
+      action: 'registration_accounts_deleted', targetType: 'registration', targetId: String(reg._id),
+      details: { deletedBy: 'parent', parentsDeleted: result.parentsDeleted }
+    }).catch(() => {});
+    res.json({ ok: true, alreadyDeleted: result.alreadyDeleted });
+  } catch (err) {
+    console.error('[family.js] acknowledge rejection', err);
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'Server error' });
   }
 });
 
@@ -230,7 +282,8 @@ router.get('/staff/attention-reports', requireAdmin, staffOnly, async (req, res)
 
 router.post('/staff/attention-reports/generate', requireAdmin, staffOnly, async (req, res) => {
   try {
-    const academicYear = req.body.academicYear || String(new Date().getFullYear());
+    const currentYear = await getCurrentAcademicYear(req.session.school_id);
+    const academicYear = req.body.academicYear || (currentYear ? currentYear.name : '');
     const semester = parseInt(req.body.semester || '1', 10);
     if (![1, 2].includes(semester)) return res.status(400).json({ error: 'Semester must be 1 or 2.' });
     const created = await generateForSchool(req.session.school_id, academicYear, semester);
@@ -528,7 +581,8 @@ router.post('/staff/report/:studentId/:semester', requireAdmin, staffOnly, async
     if (![1, 2].includes(sem)) return res.status(400).json({ error: 'Invalid semester.' });
     const student = await Student.findOne({ schoolId: req.session.school_id, studentId });
     if (!student) return res.status(404).json({ error: 'Student not found' });
-    const academicYear = req.query.year || student.academicYear || String(new Date().getFullYear());
+    const currentYear = await getCurrentAcademicYear(req.session.school_id);
+    const academicYear = req.query.year || student.academicYear || (currentYear ? currentYear.name : '');
 
     let report = await FamilyReport.findOne({ schoolId: req.session.school_id, studentId, semester: sem, academicYear });
     if (report && report.status === 'generating') {

@@ -17,6 +17,15 @@ const AcademicHistoryEntrySubdoc = new mongoose.Schema({
   fromGrade: { type: Number },
   toGrade: { type: Number },
   fromSection: { type: String },
+  // Year-aware promotion history. Older entries have none of these fields and
+  // remain readable; new promotions always record the source and target year so
+  // a transcript can distinguish "Grade 9 in 2025/26" from "Grade 9 in 2026/27".
+  fromAcademicYear: { type: String, default: '' },
+  toAcademicYear: { type: String, default: '' },
+  fromStream: { type: String, default: '' },
+  toStream: { type: String, default: '' },
+  academicYearId: { type: mongoose.Schema.Types.ObjectId, ref: 'AcademicYear', default: null },
+  promotionBatchId: { type: mongoose.Schema.Types.ObjectId, ref: 'PromotionBatch', default: null },
   reason: { type: String, default: '' },
   notes: { type: String, default: '' },
   date: { type: Date, default: Date.now }
@@ -182,10 +191,13 @@ const PaymentSchema = new mongoose.Schema({
   verifiedBy: { type: String, default: '' },
   verifiedAt: { type: Date, default: null },
   notes: { type: String, default: '' },
+  // Set when this payment row was created by approving a registration, so a
+  // retried approval can find the row it already wrote instead of charging twice.
+  registrationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Registration', default: null },
   createdAt: { type: Date, default: Date.now }
 });
 
-PaymentSchema.index({ schoolId: 1, status: 1, createdAt: 1 });
+PaymentSchema.index({ schoolId: 1, registrationId: 1 });
 PaymentSchema.index({ schoolId: 1, 'receipt.sha256': 1 });
 
 const AdminSchema = new mongoose.Schema({
@@ -260,6 +272,10 @@ const SuperAdminSchema = new mongoose.Schema({
 const StudentSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
   studentId: { type: String, required: true },
+  // Optional additional sign-in name. The studentId remains the stable internal
+  // identity used by marks, attendance and report cards; a username change only
+  // writes this field, so no academic relationship is ever re-keyed.
+  loginUsername: { type: String, default: '' },
   firstName: { type: String, required: true },
   lastName: { type: String, required: true },
   passwordHash: { type: String, default: '' },
@@ -294,6 +310,10 @@ const StudentSchema = new mongoose.Schema({
   // the ID stay together.
   faydaId: { type: String, default: '' },
   academicYear: { type: String, default: '' },
+  // The enrollment row this student's current grade/section/stream comes from.
+  // Student keeps those scalar fields for backward compatibility, but a
+  // StudentEnrollment preserves the same placement for every past year.
+  currentEnrollmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'StudentEnrollment', default: null },
   email: { type: String, default: '' },
   // Contact number collected at registration. Absent here, so it was silently
   // stripped from both the wizard approval and registrar-entered students.
@@ -362,6 +382,9 @@ const StudentSchema = new mongoose.Schema({
     type: [StudentDocumentSubdoc],
     default: []
   },
+  previousReportCardDocument: { type: mongoose.Schema.Types.ObjectId, ref: 'ApplicationDocument', default: null },
+  previousReportCardPath: { type: String, default: '' },
+  registrationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Registration', default: null },
   graduatedDate: { type: Date, default: null },
   transferredTo: { type: String, default: '' },
   // The destination school as an id, so a transfer history can resolve the other
@@ -373,6 +396,12 @@ const StudentSchema = new mongoose.Schema({
   academicHistory: { type: [AcademicHistoryEntrySubdoc], default: [] }
 });
 StudentSchema.index({ schoolId: 1, studentId: 1 }, { unique: true });
+// A chosen login username is unique within its school, but blank values (the
+// default for every existing student) must not collide.
+StudentSchema.index(
+  { schoolId: 1, loginUsername: 1 },
+  { unique: true, partialFilterExpression: { loginUsername: { $gt: '' } } }
+);
 
 // ---------------------------------------------------------------------------
 // Student ID cards
@@ -1019,7 +1048,7 @@ const AuditLogSchema = new mongoose.Schema({
   // the trail can say whose change it was rather than lumping it into 'system'.
   actorType: {
     type: String,
-    enum: ['admin', 'director', 'academics', 'homeroom_teacher', 'subject_teacher', 'registrar', 'cafeteria_manager', 'superadmin', 'student', 'parent', 'system', 'ai'],
+    enum: ['admin', 'director', 'academics', 'homeroom_teacher', 'subject_teacher', 'registrar', 'cafeteria_manager', 'superadmin', 'student', 'parent', 'applicant', 'system', 'ai'],
     default: 'system'
   },
   actorId: { type: String, default: '' },
@@ -1929,12 +1958,18 @@ const ParentSchema = new mongoose.Schema({
   passwordHash: { type: String, required: true },
   email: { type: String, default: '' },
   phone: { type: String, default: '' },
+  address: { type: String, default: '' },
+  dateOfBirth: { type: Date, default: null },
+  emergencyContacts: { type: [EmergencyContactSubdoc], default: [] },
   age: { type: Number, default: null },
   faydaId: { type: String, default: '' },
   faydaIdPath: { type: String, default: '' },
   profileImage: { type: String, default: '' },
   occupation: { type: String, default: '' },
   studentIds: { type: [String], default: [] },
+  // Present on a guardian created by approving a registration. Used to resume a
+  // failed approval without creating a second family account.
+  registrationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Registration', default: null },
   mustChangePassword: { type: Boolean, default: true },
   isOnline: { type: Boolean, default: false },
   lastSeen: { type: Date, default: null },
@@ -1943,6 +1978,28 @@ const ParentSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 ParentSchema.index({ schoolId: 1, username: 1 }, { unique: true });
+ParentSchema.index({ schoolId: 1, registrationId: 1 });
+
+// ---------------- Application Documents (Previous-year report cards, etc.) ----------------
+const ApplicationDocumentSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  registrationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Registration', required: true },
+  studentId: { type: String, default: '' },
+  category: { type: String, default: 'previous_report_card' },
+  originalFilename: { type: String, required: true },
+  storagePath: { type: String, required: true },
+  fileType: { type: String, required: true },
+  fileSize: { type: Number, required: true },
+  academicYear: { type: String, default: '' },
+  reviewStatus: { type: String, enum: ['pending', 'verified', 'rejected', 'replacement_requested', 'superseded'], default: 'pending' },
+  reviewNotes: { type: String, default: '' },
+  reviewedBy: { type: String, default: '' },
+  reviewedAt: { type: Date, default: null },
+  uploadedAt: { type: Date, default: Date.now },
+  uploadedBy: { type: String, default: 'applicant' }
+});
+ApplicationDocumentSchema.index({ registrationId: 1, category: 1 });
+ApplicationDocumentSchema.index({ schoolId: 1, studentId: 1 });
 
 // ---------------- Student Registration wizard ----------------
 // Multi-step public registration (step 1 student, step 2 parent, step 3 payment).
@@ -1950,7 +2007,7 @@ ParentSchema.index({ schoolId: 1, username: 1 }, { unique: true });
 const RegistrationSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
   step: { type: Number, default: 1 },
-  status: { type: String, enum: ['incomplete', 'pending', 'approved', 'rejected'], default: 'incomplete' },
+  status: { type: String, enum: ['incomplete', 'pending', 'under_review', 'additional_info_required', 'approved', 'rejected'], default: 'incomplete' },
   studentInfo: {
     fullName: { type: String, default: '' },
     age: { type: Number, default: null },
@@ -1961,7 +2018,15 @@ const RegistrationSchema = new mongoose.Schema({
     photoPath: { type: String, default: '' },
     previousReportCardPath: { type: String, default: '' }
   },
+  applicantUsername: { type: String, default: '' },
+  applicationNumber: { type: String, default: '' },
+  reportCardDocument: { type: mongoose.Schema.Types.ObjectId, ref: 'ApplicationDocument', default: null },
   passwordHash: { type: String, default: '' },
+  // The family account is created when the request is submitted so the guardian
+  // can receive and use their credentials immediately. Approval then links the
+  // student to this same account instead of creating a second guardian.
+  parentUsername: { type: String, default: '' },
+  parentPasswordHash: { type: String, default: '' },
   parentInfo: {
     fullName: { type: String, default: '' },
     age: { type: Number, default: null },
@@ -2001,10 +2066,28 @@ const RegistrationSchema = new mongoose.Schema({
   reviewedBy: { type: String, default: '' },
   reviewedAt: { type: Date, default: null },
   rejectionReason: { type: String, default: '' },
+  // Rejected applicants and guardians can still sign in to read the reason.
+  // Their accounts are removed only after they acknowledge that notice, so the
+  // registration record keeps the audit trail while the login credentials and
+  // guardian account are permanently deleted.
+  accountsDeletedAt: { type: Date, default: null },
+  accountsDeletedBy: { type: String, enum: ['', 'applicant', 'parent'], default: '' },
+  admissionsNotes: { type: String, default: '' },
+  admissionsMessageToApplicant: { type: String, default: '' },
+  outstandingRequirements: { type: [String], default: [] },
+  submittedAt: { type: Date, default: null },
+  // Short-lived lease that makes approval single-writer. A crash leaves the
+  // lease behind; a later retry may take it over once it is stale.
+  approvalClaimToken: { type: String, default: '' },
+  approvalClaimedAt: { type: Date, default: null },
   generated: {
     studentId: { type: String, default: '' },
     studentUsername: { type: String, default: '' },
-    parentUsername: { type: String, default: '' }
+    parentUsername: { type: String, default: '' },
+    // The applicant account created at submission. It keeps working after
+    // approval (the same credentials open the student workspace), so it is
+    // recorded here rather than being replaced by the new student ID.
+    applicantUsername: { type: String, default: '' }
   },
   // Outcome of the welcome emails sent on approval, so the registrar can see
   // whether the login details actually reached the applicant (and why not).
@@ -2026,13 +2109,84 @@ const RegistrationSchema = new mongoose.Schema({
   // necessity — this token is what stops anyone else from editing a
   // registration they do not own.
   applicantToken: { type: String, default: '' },
+  // The one-time credential delivery attempt made when the application was
+  // submitted. Kept separately from credentialEmails (approval emails) so an
+  // applicant can be told the truth about whether their sign-in details were
+  // emailed, even if that attempt failed.
+  applicantCredentialsEmail: {
+    to: { type: String, default: '' },
+    sent: { type: Boolean, default: false },
+    error: { type: String, default: '' },
+    status: { type: String, enum: ['not_attempted', 'sent', 'failed', 'unknown'], default: 'not_attempted' },
+    attemptedAt: { type: Date, default: null }
+  },
+  // The guardian's credential delivery attempt at submission, kept separately
+  // from the approval emails so the confirmation screen can report the truth.
+  parentCredentialsEmail: {
+    to: { type: String, default: '' },
+    sent: { type: Boolean, default: false },
+    error: { type: String, default: '' },
+    status: { type: String, enum: ['not_attempted', 'sent', 'failed', 'unknown'], default: 'not_attempted' },
+    attemptedAt: { type: Date, default: null }
+  },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now }
 });
 RegistrationSchema.index({ schoolId: 1, createdAt: -1 });
+// A login username must identify exactly one applicant account in a school.
+// Draft rows have '' and are excluded by the partial filter.
+RegistrationSchema.index(
+  { schoolId: 1, applicantUsername: 1 },
+  { unique: true, partialFilterExpression: { applicantUsername: { $gt: '' } } }
+);
+RegistrationSchema.index({ applicationNumber: 1 });
 RegistrationSchema.index({ 'payment.reference': 1 });
 RegistrationSchema.index({ 'payment.receiptExtracted.reference': 1 });
 RegistrationSchema.index({ schoolId: 1, 'payment.receiptSha256': 1 });
+
+// ---------------- Security Recovery Questions ----------------
+const AccountRecoverySchema = new mongoose.Schema({
+  userType: { type: String, enum: ['applicant', 'student', 'parent', 'admin', 'superadmin'], required: true },
+  userId: { type: mongoose.Schema.Types.ObjectId, required: true },
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', default: null },
+  username: { type: String, required: true },
+  questions: [
+    {
+      question: { type: String, required: true },
+      answerHash: { type: String, required: true }
+    }
+  ],
+  updatedAt: { type: Date, default: Date.now }
+});
+AccountRecoverySchema.index({ userType: 1, userId: 1 }, { unique: true });
+AccountRecoverySchema.index({ username: 1, schoolId: 1 });
+
+// ---------------- Recovery Challenge & Grant ----------------
+const RecoveryChallengeSchema = new mongoose.Schema({
+  challengeToken: { type: String, required: true },
+  userType: { type: String, enum: ['applicant', 'student', 'parent', 'admin', 'superadmin'], required: true },
+  // Null for a decoy challenge: the public start endpoint answers every
+  // username identically, so an attacker cannot use it to discover accounts.
+  userId: { type: mongoose.Schema.Types.ObjectId, default: null },
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', default: null },
+  username: { type: String, required: true },
+  // False means this username is not eligible for question recovery. The flow
+  // still renders and still refuses to grant a reset, exactly like wrong answers.
+  eligible: { type: Boolean, default: false },
+  // The AccountRecovery.updatedAt snapshot. Replacing recovery questions while
+  // a challenge is live invalidates the challenge instead of mixing old and new.
+  recoveryVersion: { type: Date, default: null },
+  step: { type: Number, default: 1 }, // 1..3 while verifying, 4 = reset granted
+  failedAttempts: { type: Number, default: 0 },
+  maxAttempts: { type: Number, default: 5 },
+  resetGranted: { type: Boolean, default: false },
+  resetToken: { type: String, default: null },
+  consumedAt: { type: Date, default: null },
+  expiresAt: { type: Date, required: true },
+  createdAt: { type: Date, default: Date.now }
+});
+RecoveryChallengeSchema.index({ challengeToken: 1 }, { unique: true });
+RecoveryChallengeSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 // ---------------- Absence request workflow ----------------// A student submits an excused-absence request with optional medical card upload.
 // The homeroom teacher approves/rejects; approval writes Attendance records.
@@ -2271,6 +2425,16 @@ PlatformIncidentSchema.index({ status: 1, createdAt: -1 });
 // ---------------- Platform announcements ----------------
 // Owner -> schools notices (scheduled maintenance, policy changes). Read-only
 // for schools; only the owner portal can create or retire them.
+const PlatformAnnouncementReplySchema = new mongoose.Schema({
+  authorId: { type: String, default: '' },
+  authorName: { type: String, default: '' },
+  authorRole: { type: String, default: '' },
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', default: null },
+  schoolName: { type: String, default: '' },
+  body: { type: String, required: true },
+  createdAt: { type: Date, default: Date.now }
+});
+
 const PlatformAnnouncementSchema = new mongoose.Schema({
   title: { type: String, required: true },
   body: { type: String, default: '' },
@@ -2283,6 +2447,10 @@ const PlatformAnnouncementSchema = new mongoose.Schema({
   publishedAt: { type: Date, default: null },
   expiresAt: { type: Date, default: null },
   createdBy: { type: String, default: '' },
+  // Directors read the same owner notice from their own school, so read state
+  // and replies live on the announcement rather than per-school copies.
+  readBy: { type: [String], default: [] },
+  replies: { type: [PlatformAnnouncementReplySchema], default: [] },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now }
 });
@@ -2511,46 +2679,144 @@ ReportCardSchema.index({ schoolId: 1, grade: 1, section: 1, academicYear: 1, sta
 // Academic year -> term -> semester hierarchy
 const AcademicYearSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
-  name: { type: String, required: true },
+  name: { type: String, required: true, trim: true },
   startDate: { type: Date, required: true },
   endDate: { type: Date, required: true },
-  isCurrent: { type: Boolean, default: false }
+  // Lifecycle: a year is configured as a draft, becomes the one current year,
+  // enters `ending` while the year-end review is open, and is finally `ended`
+  // (read-only). `isCurrent` is retained because many existing read paths use
+  // it; write endpoints must keep the two fields consistent.
+  status: { type: String, enum: ['draft', 'current', 'ending', 'ended'], default: 'draft' },
+  isCurrent: { type: Boolean, default: false },
+  finalizedAt: { type: Date, default: null },
+  endedAt: { type: Date, default: null },
+  nextAcademicYearId: { type: mongoose.Schema.Types.ObjectId, ref: 'AcademicYear', default: null },
+  createdBy: { type: String, default: '' },
+  updatedAt: { type: Date, default: Date.now },
+  promotionSummary: {
+    promoted: { type: Number, default: 0 },
+    retained: { type: Number, default: 0 },
+    graduated: { type: Number, default: 0 },
+    skipped: { type: Number, default: 0 },
+    completedAt: { type: Date, default: null }
+  }
 });
-AcademicYearSchema.index({ schoolId: 1, isCurrent: 1 });
+// One current year per school. A partial unique index is the database-level guard
+// against two concurrent activations; application checks alone cannot win a race.
+AcademicYearSchema.index(
+  { schoolId: 1, isCurrent: 1 },
+  { unique: true, partialFilterExpression: { isCurrent: true }, name: 'schoolId_1_isCurrent_1' }
+);
 AcademicYearSchema.index({ schoolId: 1, startDate: -1 });
+AcademicYearSchema.index({ schoolId: 1, status: 1 });
 
 const TermSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
   academicYearId: { type: mongoose.Schema.Types.ObjectId, ref: 'AcademicYear', required: true },
-  name: { type: String, required: true },
+  name: { type: String, required: true, trim: true },
   startDate: { type: Date, required: true },
   endDate: { type: Date, required: true },
-  order: { type: Number, default: 1 }
+  order: { type: Number, default: 1 },
+  updatedAt: { type: Date, default: Date.now }
 });
 TermSchema.index({ schoolId: 1, academicYearId: 1, order: 1 });
+TermSchema.index({ schoolId: 1, academicYearId: 1, name: 1 });
 
 const SemesterSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
   termId: { type: mongoose.Schema.Types.ObjectId, ref: 'Term', required: true },
-  name: { type: String, required: true },
+  name: { type: String, required: true, trim: true },
   startDate: { type: Date, required: true },
   endDate: { type: Date, required: true },
-  order: { type: Number, default: 1 }
+  order: { type: Number, default: 1 },
+  updatedAt: { type: Date, default: Date.now }
 });
 SemesterSchema.index({ schoolId: 1, termId: 1, order: 1 });
+SemesterSchema.index({ schoolId: 1, termId: 1, name: 1 });
 
 const GradeScaleSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
   gradeLevel: { type: Number, required: true },
-  gradeLetter: { type: String, required: true },
+  gradeLetter: { type: String, required: true, trim: true },
   minScore: { type: Number, required: true },
   maxScore: { type: Number, required: true },
   points: { type: Number, default: 0 },
   isPass: { type: Boolean, default: true },
-  order: { type: Number, default: 0 }
+  order: { type: Number, default: 0 },
+  updatedAt: { type: Date, default: Date.now }
 });
-GradeScaleSchema.index({ schoolId: 1, gradeLevel: 1 });
+// A letter is unique within a grade for a school. The range overlap itself is
+// validated in the route because Mongo cannot express "intervals do not overlap".
+GradeScaleSchema.index({ schoolId: 1, gradeLevel: 1, gradeLetter: 1 }, { unique: true });
 GradeScaleSchema.index({ schoolId: 1, gradeLevel: 1, order: 1 });
+
+// A student's placement in one academic year. Student.grade/section/stream remain
+// the fast, current projection used by almost every screen; this collection is
+// the append-only history that makes promotion non-destructive.
+const StudentEnrollmentSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  studentObjectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Student', required: true },
+  studentId: { type: String, required: true },
+  academicYearId: { type: mongoose.Schema.Types.ObjectId, ref: 'AcademicYear', required: true },
+  academicYear: { type: String, required: true },
+  grade: { type: Number, required: true },
+  section: { type: String, default: '' },
+  stream: { type: String, default: null },
+  // The state of this placement. `active` means it is the student's current
+  // placement; past years are completed/promoted/retained/graduated.
+  status: {
+    type: String,
+    enum: ['active', 'completed', 'promoted', 'retained', 'graduated', 'transferred', 'withdrawn'],
+    default: 'active'
+  },
+  outcome: {
+    type: String,
+    enum: ['pending', 'passed', 'failed', 'not_applicable'],
+    default: 'pending'
+  },
+  source: {
+    type: String,
+    enum: ['registration', 'import', 'promotion', 'manual', 'migration'],
+    default: 'manual'
+  },
+  promotionBatchId: { type: mongoose.Schema.Types.ObjectId, ref: 'PromotionBatch', default: null },
+  notes: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+StudentEnrollmentSchema.index(
+  { schoolId: 1, studentId: 1, academicYearId: 1 },
+  { unique: true }
+);
+StudentEnrollmentSchema.index({ schoolId: 1, academicYearId: 1, status: 1 });
+StudentEnrollmentSchema.index({ schoolId: 1, studentObjectId: 1, academicYearId: 1 });
+
+// One auditable year-end operation per source year. A retry reuses the same row
+// so a repeated click can never create a second set of promotions. The plan and
+// stream selections are frozen for the audit trail when the operation succeeds.
+const PromotionBatchSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  sourceAcademicYearId: { type: mongoose.Schema.Types.ObjectId, ref: 'AcademicYear', required: true },
+  targetAcademicYearId: { type: mongoose.Schema.Types.ObjectId, ref: 'AcademicYear', default: null },
+  status: { type: String, enum: ['in_progress', 'completed', 'failed'], default: 'in_progress' },
+  operationId: { type: String, required: true, unique: true },
+  initiatedBy: { type: String, default: '' },
+  initiatedAt: { type: Date, default: Date.now },
+  completedAt: { type: Date, default: null },
+  selections: { type: mongoose.Schema.Types.Mixed, default: {} },
+  plan: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  summary: { type: mongoose.Schema.Types.Mixed, default: {} },
+  // Snapshot used to undo a manual (non-transaction) finalization that failed
+  // half-way. Stored on the batch so a later retry can recover after a crash.
+  rollback: { type: mongoose.Schema.Types.Mixed, default: null },
+  failureReason: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+PromotionBatchSchema.index(
+  { schoolId: 1, sourceAcademicYearId: 1 },
+  { unique: true }
+);
 
 // ---------------- Student fee accounting ----------------
 // A ledger document per student per academic period. Items are generated from
@@ -2757,6 +3023,8 @@ module.exports = {
   AcademicYear: mongoose.model('AcademicYear', AcademicYearSchema),
   Term: mongoose.model('Term', TermSchema),
   Semester: mongoose.model('Semester', SemesterSchema),
+  StudentEnrollment: mongoose.model('StudentEnrollment', StudentEnrollmentSchema),
+  PromotionBatch: mongoose.model('PromotionBatch', PromotionBatchSchema),
   Class: mongoose.model('Class', ClassSchema),
   Department: mongoose.model('Department', DepartmentSchema),
   Classroom: mongoose.model('Classroom', ClassroomSchema),
@@ -2839,5 +3107,8 @@ module.exports = {
   ReportCard: mongoose.model('ReportCard', ReportCardSchema),
   StudentCard: mongoose.model('StudentCard', StudentCardSchema),
   TransferRequest: mongoose.model('TransferRequest', TransferRequestSchema),
-  ReportCardPrintRequest: mongoose.model('ReportCardPrintRequest', ReportCardPrintRequestSchema)
+  ReportCardPrintRequest: mongoose.model('ReportCardPrintRequest', ReportCardPrintRequestSchema),
+  ApplicationDocument: mongoose.model('ApplicationDocument', ApplicationDocumentSchema),
+  AccountRecovery: mongoose.model('AccountRecovery', AccountRecoverySchema),
+  RecoveryChallenge: mongoose.model('RecoveryChallenge', RecoveryChallengeSchema)
 };

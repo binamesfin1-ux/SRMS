@@ -164,9 +164,10 @@ const DIRECTOR_PERMISSIONS = [
   P.ATTENDANCE_VIEW, P.ATTENDANCE_REPORT, P.ATTENDANCE_CONFIG,
 
   // Read-only academic structure and curriculum: the director can inspect the
-  // class catalogue but not restructure it.
+  // class catalogue and class timetables but not restructure them. Scheduling
+  // (lessons, periods, publication) belongs to the academic coordinator.
   P.ACADEMICS_STRUCTURE_VIEW, P.CURRICULUM_VIEW,
-  P.TIMETABLE_VIEW, P.TIMETABLE_EDIT, P.PERIODS_MANAGE, P.ROOMS_MANAGE,
+  P.TIMETABLE_VIEW, P.ROOMS_MANAGE,
   P.TEACHER_ASSIGN,
 
   P.EXAMS_VIEW,

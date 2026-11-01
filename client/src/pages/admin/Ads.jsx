@@ -19,6 +19,33 @@ export default function Ads() {
   const [msg, setMsg] = useState('');
   const [created, setCreated] = useState(null);
   const [grades, setGrades] = useState([]);
+  const [notices, setNotices] = useState([]);
+  const [noticesLoading, setNoticesLoading] = useState(true);
+  const [noticeMsg, setNoticeMsg] = useState('');
+  const [drafts, setDrafts] = useState({});
+  const [replying, setReplying] = useState('');
+
+  useEffect(() => {
+    api.get('/admin/platform-announcements')
+      .then(r => setNotices(r.data.announcements || []))
+      .catch(() => {})
+      .finally(() => setNoticesLoading(false));
+  }, []);
+
+  const sendReply = async (id) => {
+    const body = (drafts[id] || '').trim();
+    if (!body) return;
+    setReplying(id); setNoticeMsg('');
+    try {
+      const res = await api.post(`/admin/platform-announcements/${id}/reply`, { body });
+      setNotices(prev => prev.map(n => n._id === id ? { ...n, replies: res.data.replies || n.replies } : n));
+      setDrafts(prev => ({ ...prev, [id]: '' }));
+      setNoticeMsg('Reply sent to the platform owner.');
+    } catch (err) {
+      setNoticeMsg(err.response?.data?.error || 'Could not send that reply.');
+    }
+    setReplying('');
+  };
 
   useEffect(() => {
     api.get('/admin/students')
@@ -96,6 +123,74 @@ export default function Ads() {
           <p className="text-muted">Broadcast important updates to students and teachers</p>
         </div>
       </div>
+
+      <div className="glass panel" style={{ marginBottom: 20 }}>
+        <div className="panel-title flex items-center gap-2">
+          <Icon name="megaphone" size={18} />
+          From the platform owner
+        </div>
+        <p className="text-muted" style={{ fontSize: 13, marginBottom: 12 }}>
+          Platform notices sent to your school. Replies go directly to the platform team.
+        </p>
+        {noticeMsg && (
+          <div className={noticeMsg.includes('Could not') ? 'error-text' : 'success-text'} style={{ marginBottom: 10 }}>
+            {noticeMsg}
+          </div>
+        )}
+        {noticesLoading ? (
+          <div className="spinner" />
+        ) : notices.length === 0 ? (
+          <div className="empty">No platform notices right now.</div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {notices.map(n => (
+              <div key={n._id} style={{ border: '1px solid var(--card-border)', borderRadius: 12, padding: 14, background: 'var(--surface)' }}>
+                <div className="flex items-center gap-2" style={{ flexWrap: 'wrap' }}>
+                  {n.pinned && <Icon name="star" size={13} />}
+                  <strong style={{ fontSize: 15 }}>{n.title}</strong>
+                  {n.isRead === false && <span className="tag tag-amber">New</span>}
+                  <span className="text-muted" style={{ fontSize: 11.5, marginLeft: 'auto' }}>
+                    {fmtDate(n.publishedAt || n.createdAt)}
+                  </span>
+                </div>
+                {n.body && (
+                  <p style={{ fontSize: 14, lineHeight: 1.6, whiteSpace: 'pre-wrap', marginTop: 8 }}>{n.body}</p>
+                )}
+                {(n.replies || []).length > 0 && (
+                  <div style={{ marginTop: 10, borderTop: '1px solid var(--card-border)', paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {n.replies.map(r => (
+                      <div key={r._id || `${r.createdAt}-${r.body}`}>
+                        <div className="text-muted" style={{ fontSize: 11.5 }}>
+                          {r.authorName}{r.authorRole ? ` (${String(r.authorRole).replace(/_/g, ' ')})` : ''} - {fmtDate(r.createdAt)}
+                        </div>
+                        <div style={{ fontSize: 13, whiteSpace: 'pre-wrap' }}>{r.body}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div style={{ marginTop: 10, display: 'flex', gap: 8, alignItems: 'flex-end' }}>
+                  <textarea
+                    rows={2}
+                    placeholder="Reply to the platform owner..."
+                    value={drafts[n._id] || ''}
+                    onChange={(e) => setDrafts(d => ({ ...d, [n._id]: e.target.value }))}
+                    style={{ flex: 1 }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => sendReply(n._id)}
+                    disabled={replying === n._id || !(drafts[n._id] || '').trim()}
+                  >
+                    {replying === n._id ? 'Sending...' : 'Reply'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 20 }}>
         <div className="glass panel">
           <div className="panel-title flex items-center gap-2">

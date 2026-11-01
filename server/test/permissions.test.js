@@ -106,6 +106,16 @@ test('the director appoints and progresses students but does not enrol them', ()
   assert.equal(can('admin', PERMISSIONS.STUDENTS_GRADUATE), true);
 });
 
+test('the director reads the timetable while the academic coordinator schedules it', () => {
+  assert.equal(can('admin', PERMISSIONS.TIMETABLE_VIEW), true);
+  assert.equal(can('admin', PERMISSIONS.TIMETABLE_EDIT), false,
+    'class scheduling belongs to the academic coordinator');
+  assert.equal(can('admin', PERMISSIONS.PERIODS_MANAGE), false,
+    'the school day is configured by the academic coordinator');
+  assert.equal(can('academics', PERMISSIONS.TIMETABLE_EDIT), true);
+  assert.equal(can('academics', PERMISSIONS.PERIODS_MANAGE), true);
+});
+
 test('only the homeroom teacher records attendance', () => {
   assert.equal(can('homeroom_teacher', PERMISSIONS.ATTENDANCE_RECORD), true);
   for (const role of ['admin', 'academics', 'registrar', 'subject_teacher']) {

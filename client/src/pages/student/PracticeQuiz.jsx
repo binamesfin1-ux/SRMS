@@ -526,20 +526,37 @@ export default function PracticeQuiz() {
     <section className="pa-overview" aria-label="Learning overview">
       {completed.length === 0 ? (
         <div className="pa-card pa-onboarding">
-          <div className="pa-onboarding-icon"><Icon name="sparkles" size={22} /></div>
-          <div>
+          <div className="pa-onboarding-icon"><Icon name="sparkles" size={24} /></div>
+          <div className="pa-onboarding-copy">
             <div className="pa-eyebrow">Learning overview</div>
             <h3>Your practice journey starts here</h3>
             <p>Create a quiz to test your understanding and discover what to practise next.</p>
+            <div className="pa-onboarding-chips">
+              <span><Icon name="bot" size={13} /> AI-written questions</span>
+              <span><Icon name="clock" size={13} /> Instant explanations</span>
+              <span><Icon name="trend" size={13} /> Progress insights</span>
+            </div>
           </div>
           <button type="button" className="btn btn-primary btn-sm" onClick={newPractice}>Create your first quiz</button>
         </div>
       ) : (
         <div className="pa-stat-grid">
-          <div className="pa-stat"><span>Quizzes completed</span><strong>{completed.length}</strong><small>{overview.lastSeven} in the last 7 days</small></div>
-          <div className="pa-stat"><span>Average score</span><strong style={{ color: scoreColour(overview.average) }}>{overview.average}%</strong><small>Practice only</small></div>
-          <div className="pa-stat"><span>Questions practised</span><strong>{overview.totalQuestions}</strong><small>Across completed quizzes</small></div>
-          <div className="pa-stat"><span>Subjects explored</span><strong>{overview.subjects}</strong><small>From your curriculum</small></div>
+          <div className="pa-stat pa-tone-green">
+            <span className="pa-stat-icon"><Icon name="checkCircle" size={18} /></span>
+            <div className="pa-stat-body"><span>Quizzes completed</span><strong>{completed.length}</strong><small>{overview.lastSeven} in the last 7 days</small></div>
+          </div>
+          <div className="pa-stat pa-tone-violet">
+            <span className="pa-stat-icon"><Icon name="trend" size={18} /></span>
+            <div className="pa-stat-body"><span>Average score</span><strong style={{ color: scoreColour(overview.average) }}>{overview.average}%</strong><small>Practice performance</small></div>
+          </div>
+          <div className="pa-stat pa-tone-blue">
+            <span className="pa-stat-icon"><Icon name="layers" size={18} /></span>
+            <div className="pa-stat-body"><span>Questions practised</span><strong>{overview.totalQuestions}</strong><small>Across completed quizzes</small></div>
+          </div>
+          <div className="pa-stat pa-tone-amber">
+            <span className="pa-stat-icon"><Icon name="bookOpen" size={18} /></span>
+            <div className="pa-stat-body"><span>Subjects explored</span><strong>{overview.subjects}</strong><small>From your curriculum</small></div>
+          </div>
         </div>
       )}
     </section>
@@ -578,11 +595,12 @@ export default function PracticeQuiz() {
                     newPractice();
                   }}
                 >
-                  <span>
+                  <span className="pa-topic-copy">
                     <strong>{row.topic}</strong>
                     <small>{row.subject} · {row.count} quiz{row.count === 1 ? '' : 'z'}</small>
+                    <span className="pa-topic-meter"><i style={{ width: `${Math.min(100, row.average)}%`, background: scoreColour(row.average) }} /></span>
                   </span>
-                  <span style={{ color: scoreColour(row.average) }}>{row.average}%</span>
+                  <span className="pa-topic-score" style={{ color: scoreColour(row.average) }}>{row.average}%</span>
                 </button>
               ))}
             </div>
@@ -644,6 +662,9 @@ export default function PracticeQuiz() {
         <div className="pa-history-list">
           {filteredHistory.map((quiz) => (
             <div key={quiz._id} className={`pa-history-card is-${quiz.status}`}>
+              <span className="pa-history-icon" aria-hidden="true">
+                {quiz.status === 'generating' ? <span className="spinner pa-small-spinner" /> : <Icon name={quiz.status === 'completed' ? 'checkCircle' : quiz.status === 'failed' ? 'alert' : 'bookOpen'} size={18} />}
+              </span>
               <button type="button" className="pa-history-main" onClick={() => openQuiz(quiz._id)}>
                 <div className="pa-history-title-row">
                   <h4>{quiz.subject} — {quiz.topic}</h4>
@@ -659,9 +680,8 @@ export default function PracticeQuiz() {
               </button>
               <div className="pa-history-side">
                 {quiz.status === 'completed' && (
-                  <strong style={{ color: scoreColour(quiz.percentage) }}>{quiz.percentage}%</strong>
+                  <strong className="pa-history-score" style={{ color: scoreColour(quiz.percentage) }}>{quiz.percentage}%</strong>
                 )}
-                {quiz.status === 'generating' && <span className="spinner pa-small-spinner" />}
                 <button type="button" className="btn btn-ghost btn-sm" onClick={() => openQuiz(quiz._id)}>
                   {quiz.status === 'completed' ? 'Review' : quiz.status === 'ready' ? 'Resume' : 'Open'}
                 </button>
@@ -679,29 +699,39 @@ export default function PracticeQuiz() {
   return (
     <div className="page fade-in pa-page">
       <header className="pa-hero">
+        <span className="pa-hero-aurora" aria-hidden="true" />
         <div className="pa-hero-copy">
-          <div className="pa-brand"><span className="pa-brand-mark"><Icon name="sparkles" size={15} /></span> BnexusAI Practice Arena</div>
+          <div className="pa-brand"><span className="pa-brand-mark"><Icon name="sparkles" size={16} /></span> BnexusAI Practice Arena</div>
           <h1>Practice Arena</h1>
-          <p>Build confidence, test your understanding, and turn mistakes into progress.</p>
+          <p>Build confidence, test your understanding, and turn every mistake into a clear next step.</p>
           <div className="pa-hero-actions">
             <button type="button" className="btn btn-primary" onClick={newPractice}><Icon name="plus" size={16} /> New practice</button>
             <button type="button" className="btn btn-ghost" onClick={() => { setTab('self'); window.setTimeout(() => scrollToElement(historyRef.current), 60); }}><Icon name="clock" size={15} /> Recent practice</button>
           </div>
-        </div>
-        <div className={`pa-ai-card is-${meta.tone}`} role="status" aria-live="polite">
-          <div className="pa-ai-card-top">
-            <span className="pa-ai-dot" />
-            <div>
-              <strong>{meta.label}</strong>
-              <span>BnexusAI</span>
-            </div>
-            <button type="button" className="pa-icon-btn" onClick={refreshStatus} aria-label="Recheck BnexusAI connection" title="Recheck connection">
-              <Icon name="refresh" size={15} />
-            </button>
+          <div className="pa-hero-chips">
+            <span className="pa-hero-chip"><Icon name="checkCircle" size={14} /> {completed.length} completed</span>
+            <span className="pa-hero-chip"><Icon name="trend" size={14} /> {overview.average == null ? 'No average yet' : `${overview.average}% average`}</span>
+            <span className="pa-hero-chip is-soft"><Icon name="shield" size={14} /> Practice only</span>
           </div>
-          <p>{meta.detail}</p>
-          {!aiBlocked && <small>Ready for practice quizzes and explanations.</small>}
-          {aiBlocked && !statusChecking && <small>Saved quizzes and results remain available while the AI is offline.</small>}
+        </div>
+        <div className="pa-hero-aside">
+          <div className={`pa-ai-card is-${meta.tone}`} role="status" aria-live="polite">
+            <div className="pa-ai-card-top">
+              <span className="pa-ai-dot" />
+              <div>
+                <strong>{meta.label}</strong>
+                <span>BnexusAI engine</span>
+              </div>
+              <button type="button" className="pa-icon-btn" onClick={refreshStatus} aria-label="Recheck BnexusAI connection" title="Recheck connection">
+                <Icon name="refresh" size={15} />
+              </button>
+            </div>
+            <p>{meta.detail}</p>
+            <div className="pa-ai-card-foot">
+              <span className={`pa-ai-state is-${meta.tone}`}>{statusChecking ? 'Checking' : meta.tone === 'success' ? 'Online' : 'Limited'}</span>
+              <small>{aiBlocked ? 'Saved quizzes remain available.' : 'Ready for new practice.'}</small>
+            </div>
+          </div>
         </div>
       </header>
 

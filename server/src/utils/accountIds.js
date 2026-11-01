@@ -79,10 +79,29 @@ function splitName(fullName, fallback = 'Student') {
   return { firstName, lastName: parts.slice(1).join(' ') || firstName };
 }
 
+async function generateApplicantUsername(schoolId, firstName, lastName) {
+  const { Registration } = require('../models');
+  for (let i = 0; i < 15; i++) {
+    const candidate = generateUsername(firstName, lastName);
+    const clash = await Registration.exists({ schoolId, applicantUsername: candidate });
+    if (!clash) return candidate;
+  }
+  return `Applicant${Math.random().toString(36).slice(2, 8)}`;
+}
+
+async function generateApplicationNumber(schoolId) {
+  const prefix = await schoolPrefix(schoolId);
+  const year = new Date().getFullYear();
+  const randomSuffix = Math.floor(10000 + Math.random() * 90000);
+  return `APP-${prefix}-${year}-${randomSuffix}`;
+}
+
 module.exports = {
   schoolPrefix,
   generateStudentId,
   generateUsername,
   generateUniqueUsername,
+  generateApplicantUsername,
+  generateApplicationNumber,
   splitName
 };

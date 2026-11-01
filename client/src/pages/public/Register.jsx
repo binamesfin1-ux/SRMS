@@ -20,6 +20,13 @@ export default function Register() {
   const [schools, setSchools] = useState([]);
   const [schoolId, setSchoolId] = useState('');
   const [settings, setSettings] = useState(null);
+  const [registration, setRegistration] = useState({
+    loading: true,
+    available: false,
+    message: '',
+    year: null
+  });
+  const [settingsError, setSettingsError] = useState('');
   const [regId, setRegId] = useState(() => sessionStorage.getItem('eduos_reg_id') || '');
   // The server issues a per-registration applicantToken on the first save and
   // requires it on every later step. It is kept in sessionStorage (not a
@@ -28,12 +35,17 @@ export default function Register() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(null);
+  const [credentials, setCredentials] = useState(null);
+  const [parentCredentials, setParentCredentials] = useState(null);
+  const [submitEmail, setSubmitEmail] = useState(null);
+  const [parentSubmitEmail, setParentSubmitEmail] = useState(null);
+  const [existingReportCard, setExistingReportCard] = useState(false);
 
   const [student, setStudent] = useState({ fullName: '', age: '', email: '', phone: '' });
   const [studentFayda, setStudentFayda] = useState(null);
   const [parent, setParent] = useState({ fullName: '', age: '', phone: '', email: '', occupation: '' });
   const [parentFayda, setParentFayda] = useState(null);
-  const [gradeForm, setGradeForm] = useState({ grade: 9, section: 'A', stream: 'Natural Science', academicYear: String(new Date().getFullYear()) });
+  const [gradeForm, setGradeForm] = useState({ grade: 9, section: 'A', stream: '', academicYear: '' });
   const [photo, setPhoto] = useState(null);
   const [reportCard, setReportCard] = useState(null);
   const [parentPhoto, setParentPhoto] = useState(null);
@@ -64,11 +76,41 @@ export default function Register() {
     }).catch(() => {});
   }, []);
 
+  const loadSchoolSettings = async (id) => {
+    if (!id) return;
+    setRegistration((prev) => ({ ...prev, loading: true, message: '' }));
+    setSettingsError('');
+    try {
+      const res = await api.get(`/registrar/settings/${id}`);
+      const year = res.data.registrationAcademicYear || null;
+      setSettings(res.data.settings || null);
+      setRegistration({
+        loading: false,
+        available: !!res.data.registrationAvailable && !!year,
+        message: res.data.registrationUnavailableMessage || '',
+        year
+      });
+      if (year) {
+        setGradeForm((prev) => ({ ...prev, academicYear: year.name }));
+      } else {
+        setGradeForm((prev) => ({ ...prev, academicYear: '' }));
+      }
+    } catch (err) {
+      setSettings(null);
+      setRegistration({
+        loading: false,
+        available: false,
+        message: 'We could not verify the school’s academic year. Registration is unavailable until it loads.',
+        year: null
+      });
+      setSettingsError(err.response?.data?.error || err.message || 'The school could not be loaded.');
+    }
+  };
+
   useEffect(() => {
     if (!schoolId) return;
-    api.get(`/registrar/settings/${schoolId}`).then(res => {
-      setSettings(res.data.settings || null);
-    }).catch(() => setSettings(null));
+    loadSchoolSettings(schoolId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [schoolId]);
 
   // Resume an in-progress draft after a refresh or an external bank redirect.
@@ -98,6 +140,9 @@ export default function Register() {
         }));
         if (reg.payment && reg.payment.reference) setReference(reg.payment.reference);
         if (reg.payment && reg.payment.amount != null) setAmount(String(reg.payment.amount));
+        // A resumed draft already holds the uploaded file on the server even
+        // though the browser cannot restore a File object after a refresh.
+        setExistingReportCard(!!(reg.reportCardDocument || (reg.studentInfo && reg.studentInfo.previousReportCardPath)));
       })
       .catch(err => {
         if (cancelled) return;
@@ -114,6 +159,7 @@ export default function Register() {
 
   const paymentMode = settings ? settings.mode : null;
   const paymentRequired = paymentMode === 'required';
+  const registrationBlocked = !registration.loading && !registration.available;
   // Nothing to collect when the school is free. Until the settings load we show
   // the section so the applicant is not surprised by it appearing mid-typing.
   const payShown = paymentMode !== 'free';
@@ -124,7 +170,10 @@ export default function Register() {
     'School': !!schoolId,
     'Student name': !!student.fullName.trim(),
     'Student email': !!student.email.trim(),
-    'Parent name': !!parent.fullName.trim()
+    'Parent name': !!parent.fullName.trim(),
+    'Report card': !!reportCard || existingReportCard,
+    'Academic year': !!registration.year,
+    'Stream': !showStream || !!gradeForm.stream
   };
   if (paymentRequired) required['Receipt'] = !!(receiptFile || paid || reference);
   const progress = progressOf(required);
@@ -133,7 +182,7 @@ export default function Register() {
     { id: 'sec-school', label: 'School', done: !!schoolId },
     { id: 'sec-student', label: 'Student', done: !!(student.fullName.trim() && student.email.trim()) },
     { id: 'sec-parent', label: 'Guardian', done: !!parent.fullName.trim() },
-    { id: 'sec-grade', label: 'Grade', done: !!gradeForm.grade && !!gradeForm.section }
+    { id: 'sec-grade', label: 'Grade', done: !!gradeForm.grade && !!gradeForm.section && (!showStream || !!gradeForm.stream) }
   ];
   if (payShown) navItems.push({ id: 'sec-payment', label: 'Payment', done: !paymentRequired || !!(receiptFile || paid || reference) });
   navItems.push({ id: 'sec-review', label: 'Review', done: progress.done === progress.total });
@@ -141,6 +190,14 @@ export default function Register() {
   const submit = async (e) => {
     e.preventDefault();
     setError('');
+    if (registrationBlocked || !registration.year) {
+      setError(registration.message || 'No current academic year is configured. Student registration is temporarily unavailable. Please contact the Academics team to create and activate an academic year.');
+      return;
+    }
+    if (showStream && !gradeForm.stream) {
+      setError('Choose Natural Science or Social Science for a Grade 11 or 12 registration.');
+      return;
+    }
     setSubmitting(true);
 
     try {
@@ -165,6 +222,17 @@ export default function Register() {
           remember(res.data.registration, res.data.applicantToken);
           return res.data.registration;
         } catch (err) {
+          const code = err.response?.data?.code;
+          if (code === 'no_current_academic_year') {
+            setRegistration({
+              loading: false,
+              available: false,
+              message: err.response?.data?.error || 'No current academic year is configured.',
+              year: null
+            });
+          } else if (code === 'stale_academic_year') {
+            loadSchoolSettings(schoolId);
+          }
           // A stale draft pointed at another school would fail every save. Drop the
           // ids so the next attempt starts a fresh application instead of looping.
           if (err.response?.status === 403 && err.response?.data?.error?.includes('different school')) {
@@ -196,6 +264,9 @@ export default function Register() {
         if (!student.fullName.trim()) throw new Error('Student full name is required.');
         if (!student.email.trim()) throw new Error('Student email is required — the school sends the login details there after approval.');
         if (!parent.fullName.trim()) throw new Error('Parent/guardian full name is required.');
+        if (!reportCard && !existingReportCard) {
+          throw new Error('Upload the previous academic year’s report card before submitting. It is required.');
+        }
 
         await persist({ step: '2', studentInfo: { ...student, age: student.age ? Number(student.age) : undefined } });
         if (photo) await sendFile('studentPhoto', photo, 2);
@@ -235,35 +306,111 @@ export default function Register() {
 
       const res = await api.post(`/registrar/registration/${activeId}/submit`, { applicantToken: activeToken });
       setSuccess(res.data.registration);
+      setCredentials(res.data.credentials || null);
+      setParentCredentials(res.data.parentCredentials || null);
+      setSubmitEmail(res.data.email || null);
+      setParentSubmitEmail(res.data.parentEmail || null);
       // The draft is spent once it is with the registrar; drop the local
       // session keys so a later visit starts a clean application.
       sessionStorage.removeItem('eduos_reg_id');
       sessionStorage.removeItem('eduos_applicant_token');
     } catch (err) {
+      const code = err.response?.data?.code;
+      if (code === 'no_current_academic_year') {
+        setRegistration({
+          loading: false,
+          available: false,
+          message: err.response?.data?.error || 'No current academic year is configured.',
+          year: null
+        });
+      } else if (code === 'stale_academic_year') {
+        loadSchoolSettings(schoolId);
+      }
       setError(err.response?.data?.error || err.message || 'Failed to submit registration.');
     }
     setSubmitting(false);
   };
 
   if (success) {
+    const emailSent = submitEmail && submitEmail.sent === true;
+    const parentEmailSent = parentSubmitEmail && parentSubmitEmail.sent === true;
+    const credentialCardStyle = {
+      textAlign: 'left', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)',
+      padding: 18, background: 'var(--surface-soft, rgba(255,255,255,0.03))', marginBottom: 16
+    };
     return (
       <div className="page fade-in" style={{ paddingTop: 40 }}>
-        <div className="glass enroll-success">
+        <div className="glass enroll-success" style={{ maxWidth: 680 }}>
           <div className="enroll-success-icon"><Icon name="checkCircle" size={34} /></div>
-          <h1 className="enroll-hero-title" style={{ fontSize: 22 }}>Registration Submitted</h1>
+          <h1 className="enroll-hero-title" style={{ fontSize: 22 }}>Application submitted</h1>
           <p className="text-muted" style={{ marginTop: 10 }}>
-            Your request has been sent for review.
+            Your request has been sent to the school for review. Keep these sign-in details safe.
           </p>
-          <p className="text-muted" style={{ marginTop: 10, marginBottom: 20 }}>
-            Request ID: <strong style={{ color: 'var(--text-main)' }}>{success._id}</strong> · Status:{' '}
-            <strong style={{ color: 'var(--accent)' }}>{success.status}</strong>
+          <p className="text-muted" style={{ marginTop: 8, marginBottom: 18 }}>
+            Application number: <strong style={{ color: 'var(--text-main)' }}>{credentials?.applicationNumber || success.applicationNumber || success._id}</strong>
           </p>
-          <p className="text-muted" style={{ fontSize: 13, marginBottom: 22 }}>
-            The school will review your registration and email your credentials once approved.
-          </p>
+
+          {credentials ? (
+            <div style={credentialCardStyle}>
+              <div style={{ fontWeight: 600, marginBottom: 10 }}>Your applicant sign-in</div>
+              <div style={{ display: 'grid', gap: 8, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 14 }}>
+                <div><span className="text-muted">Username</span><br /><strong>{credentials.username}</strong></div>
+                <div><span className="text-muted">Password</span><br /><strong>{credentials.password}</strong></div>
+              </div>
+              <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 12, marginBottom: 0 }}>
+                This password is shown only now. Save it somewhere safe - you can sign in at the
+                Applicant Portal to follow your application, and the same details open the student
+                workspace once you are approved. You can change it later in Account Security.
+              </p>
+            </div>
+          ) : (
+            <div className="alert" style={{ textAlign: 'left', marginBottom: 16 }}>
+              This application had already been submitted, so its sign-in details are not shown again.
+              Use the credentials you saved, or the school office can help.
+            </div>
+          )}
+
+          {parentCredentials ? (
+            <div style={credentialCardStyle}>
+              <div style={{ fontWeight: 600, marginBottom: 10 }}>Family / guardian sign-in</div>
+              <div style={{ display: 'grid', gap: 8, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 14 }}>
+                <div><span className="text-muted">Username</span><br /><strong>{parentCredentials.username}</strong></div>
+                <div><span className="text-muted">Password</span><br /><strong>{parentCredentials.password}</strong></div>
+              </div>
+              <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 12, marginBottom: 0 }}>
+                This family password is shown only now. The guardian can sign in at the Family Portal
+                with it; the student appears there once the school approves this application.
+              </p>
+            </div>
+          ) : (
+            <div className="alert" style={{ textAlign: 'left', marginBottom: 16 }}>
+              This application had already been submitted, so the family sign-in details are not shown again.
+              Use the credentials you saved, or the school office can help.
+            </div>
+          )}
+
+          <div className={`alert ${emailSent ? '' : 'alert-error'}`} style={{ textAlign: 'left', marginBottom: 12 }}>
+            {emailSent
+              ? `Your sign-in details were also emailed to ${submitEmail.to || 'your student email'}.`
+              : submitEmail?.status === 'unknown'
+                ? 'Email delivery is not configured on this server. Your account was still created - use the details above.'
+                : `We could not email your sign-in details${submitEmail?.error ? ` (${submitEmail.error})` : ''}. Your account was still created - use the details above.`}
+          </div>
+
+          {parentCredentials && (
+            <div className={`alert ${parentEmailSent ? '' : 'alert-error'}`} style={{ textAlign: 'left', marginBottom: 18 }}>
+              {parentEmailSent
+                ? `The family sign-in details were also emailed to ${parentSubmitEmail.to || 'the guardian email'}.`
+                : parentSubmitEmail?.status === 'unknown'
+                  ? 'Email delivery is not configured on this server. The family account was still created - use the details above.'
+                  : `We could not email the family sign-in details${parentSubmitEmail?.error ? ` (${parentSubmitEmail.error})` : ''}. The family account was still created - use the details above.`}
+            </div>
+          )}
+
           <div style={{ display: 'flex', justifyContent: 'center', gap: 12, flexWrap: 'wrap' }}>
-            <Link to="/welcome" className="btn btn-ghost">← Back to home</Link>
-            <Link to="/login" className="btn btn-primary">Go to sign in</Link>
+            <Link to="/applicant" className="btn btn-primary">Open Applicant Portal</Link>
+            {parentCredentials && <Link to="/parent/dashboard" className="btn btn-outline">Open Family Portal</Link>}
+            <Link to="/login" className="btn btn-ghost">Go to sign in</Link>
           </div>
         </div>
       </div>
@@ -279,8 +426,8 @@ export default function Register() {
               <span className="enroll-hero-kicker">New Applicant</span>
               <h1 className="enroll-hero-title">Student Registration</h1>
               <p className="enroll-hero-sub">
-                One form, top to bottom. Fill in each section and submit — the school
-                reviews your application and emails the login details once approved.
+                One form, top to bottom. Submit the request to get applicant and family
+                sign-in details straight away; the school reviews the application afterwards.
               </p>
             </div>
             <Link to="/welcome" className="btn btn-ghost btn-sm">← Back</Link>
@@ -292,6 +439,27 @@ export default function Register() {
           <EnrollNav items={navItems} />
 
           <form onSubmit={submit} style={{ minWidth: 0 }}>
+            {registration.loading && (
+              <div className="alert" role="status" style={{ marginBottom: 16 }}>
+                Checking the school’s current academic year...
+              </div>
+            )}
+            {registrationBlocked && (
+              <div className="alert alert-error" role="alert" style={{ marginBottom: 16 }}>
+                <div>
+                  <strong>Registration is temporarily unavailable.</strong>
+                  <p style={{ marginTop: 6 }}>
+                    {registration.message || 'No current academic year is configured. Student registration is temporarily unavailable. Please contact the Academics team to create and activate an academic year.'}
+                  </p>
+                </div>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => loadSchoolSettings(schoolId)} disabled={registration.loading}>
+                  Retry
+                </button>
+              </div>
+            )}
+            {settingsError && !registrationBlocked && (
+              <div className="alert alert-error" role="alert" style={{ marginBottom: 16 }}>{settingsError}</div>
+            )}
             <EnrollSection
               id="sec-school"
               icon="building"
@@ -374,12 +542,13 @@ export default function Register() {
                   onPick={(_, f) => setPhoto(f)}
                 />
                 <EnrollFile
-                  label={`Previous Report Card (optional · max ${MAX_DOC_MB} MB)`}
+                  label={`Previous Year Report Card (required — PDF, JPG or PNG, max ${MAX_DOC_MB} MB)`}
                   name="reportCard"
-                  accept="image/*,.pdf,.doc,.docx"
+                  accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
                   maxMb={MAX_DOC_MB}
                   file={reportCard}
                   onPick={(_, f) => setReportCard(f)}
+                  hint="Upload the report card from the student’s last completed academic year. It is stored privately and reviewed only by admissions staff."
                 />
               </div>
             </EnrollSection>
@@ -451,14 +620,28 @@ export default function Register() {
                   <div className="form-field">
                     <label>Stream <span className="req">*</span></label>
                     <select value={gradeForm.stream} onChange={(e) => setGradeForm({ ...gradeForm, stream: e.target.value })}>
+                      <option value="">Choose a stream</option>
                       <option value="Natural Science">Natural Science</option>
                       <option value="Social Science">Social Science</option>
                     </select>
+                    <span className="text-muted" style={{ fontSize: 12 }}>
+                      Natural Science or Social Science is required for Grade 11 and 12.
+                    </span>
                   </div>
                 )}
                 <div className="form-field">
                   <label>Academic Year</label>
-                  <input value={gradeForm.academicYear} onChange={(e) => setGradeForm({ ...gradeForm, academicYear: e.target.value })} />
+                  <input
+                    value={registration.year?.name || ''}
+                    readOnly
+                    placeholder={registration.loading ? 'Loading...' : 'Set by the school'}
+                    aria-readonly="true"
+                  />
+                  <span className="text-muted" style={{ fontSize: 12 }}>
+                    {registration.year
+                      ? 'This is the school’s current academic year. It is assigned by the server when you submit.'
+                      : 'Registration is only available while the school has a current academic year.'}
+                  </span>
                 </div>
               </div>
             </EnrollSection>
@@ -537,7 +720,7 @@ export default function Register() {
                 </div>
                 <div className="enroll-summary-item">
                   <span>Academic Year</span>
-                  <strong>{gradeForm.academicYear || '—'}</strong>
+                  <strong>{registration.year?.name || 'Unavailable'}</strong>
                 </div>
                 {payShown && (
                   <div className="enroll-summary-item">
@@ -550,7 +733,7 @@ export default function Register() {
               </div>
               {error && <div className="alert alert-error" role="alert" style={{ marginTop: 16 }}>{error}</div>}
               <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 18 }}>
-                <button type="submit" className="btn btn-primary btn-lg" disabled={submitting}>
+                <button type="submit" className="btn btn-primary btn-lg" disabled={submitting || registration.loading || registrationBlocked}>
                   {submitting ? 'Submitting...' : needsText ? 'Verify & Submit' : 'Submit Registration'}
                 </button>
               </div>

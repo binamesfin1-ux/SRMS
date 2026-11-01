@@ -1,11 +1,25 @@
 const express = require('express');
 const router = express.Router();
+const mongoose = require('mongoose');
 const {
-  AcademicYear, Term, Semester, GradeScale,
+  AcademicYear, Term, Semester, GradeScale, StudentEnrollment, PromotionBatch, Student,
   Class: ClassModel, Department, Classroom, HomeroomAssignment, Admin
 } = require('../models');
-const { requireAdmin, requireAcademicEdit } = require('../middleware/auth');
+const { requireAdmin, requireAcademic, requireAcademicEdit } = require('../middleware/auth');
 const { logAudit } = require('../services/audit');
+const {
+  getCurrentAcademicYear,
+  validateYearDates, setCurrentAcademicYear, markYearEnding, isDuplicateKey: isDuplicateKeyId
+} = require('../services/academicYear');
+const { buildPromotionPreview, readinessFor, finalizeAcademicYear } = require('../services/promotion');
+
+function actorId(req) {
+  return String(req.session.admin_id || req.session.username || '');
+}
+
+function actorName(req) {
+  return String(req.session.full_name || req.session.username || req.session.admin_id || '');
+}
 
 function schoolOnly(req, res, next) {
   if (req.session.school_id) { req.schoolId = req.session.school_id; next(); }
@@ -66,150 +80,811 @@ function applyAllowed(doc, body, fields) {
 }
 
 // ---- Academic years ----
-router.get('/years', requireAdmin, schoolOnly, async (req, res) => {
+// The lifecycle is Draft -> Current -> Ending -> Ended. Only `current` accepts
+// new registrations. Only a current year can enter the year-end workflow, and an
+// ended year is read-only. Every mutation is scoped to the signed-in school.
+router.get('/years', requireAcademic, schoolOnly, async (req, res) => {
   try {
-    const years = await AcademicYear.find({ schoolId: req.schoolId }).sort({ isCurrent: -1, startDate: -1 });
-    res.json({ academicYears: years });
-  } catch  { res.status(500).json({ error: 'Server error' }); }
-});
-router.post('/years', requireAcademicEdit, schoolOnly, async (req, res) => {
-  try {
-    const { name, startDate, endDate, isCurrent } = req.body;
-    if (!name || !startDate || !endDate) return res.status(400).json({ error: 'Name, startDate, endDate required.' });
-    if (isCurrent) await AcademicYear.updateMany({ schoolId: req.schoolId, isCurrent: true }, { isCurrent: false });
-    const y = await AcademicYear.create({ schoolId: req.schoolId, name, startDate, endDate, isCurrent: !!isCurrent });
-    logAudit({ schoolId: req.schoolId, actorType: 'admin', actorId: req.session.admin_id, action: 'academic_year_create', targetType: 'academicYear', targetId: String(y._id) });
-    res.json({ academicYear: y });
-  } catch  { res.status(500).json({ error: 'Server error' }); }
-});
-router.put('/years/:id', requireAcademicEdit, schoolOnly, async (req, res) => {
-  try {
-    const y = await AcademicYear.findOne({ _id: req.params.id, schoolId: req.schoolId });
-    if (!y) return res.status(404).json({ error: 'Not found' });
-    if (req.body.isCurrent) await AcademicYear.updateMany({ schoolId: req.schoolId, _id: { $ne: y._id }, isCurrent: true }, { isCurrent: false });
-    applyAllowed(y, req.body, ['name', 'startDate', 'endDate', 'isCurrent']);
-    await y.save();
-    logAudit({ schoolId: req.schoolId, actorType: 'admin', actorId: req.session.admin_id, action: 'academic_year_update', targetType: 'academicYear', targetId: String(y._id) });
-    res.json({ academicYear: y });
-  } catch  { res.status(500).json({ error: 'Server error' }); }
-});
-router.delete('/years/:id', requireAcademicEdit, schoolOnly, async (req, res) => {
-  try {
-    const y = await AcademicYear.findOne({ _id: req.params.id, schoolId: req.schoolId });
-    if (!y) return res.status(404).json({ error: 'Not found' });
-    const terms = await Term.countDocuments({ schoolId: req.schoolId, academicYearId: y._id });
-    if (terms > 0) return res.status(400).json({ error: 'Cannot delete an academic year with terms.' });
-    await y.deleteOne();
-    res.json({ ok: true });
-  } catch  { res.status(500).json({ error: 'Server error' }); }
+    const years = await AcademicYear.find({ schoolId: req.schoolId })
+      .sort({ isCurrent: -1, startDate: -1 })
+      .lean();
+    const schoolObjectId = new mongoose.Types.ObjectId(String(req.schoolId));
+    const enrollmentCounts = await StudentEnrollment.aggregate([
+      { $match: { schoolId: schoolObjectId } },
+      { $group: { _id: '$academicYearId', count: { $sum: 1 } } }
+    ]);
+    const counts = new Map(enrollmentCounts.map((row) => [String(row._id), row.count]));
+    const decorated = years.map((year) => ({
+      ...year,
+      enrollmentCount: counts.get(String(year._id)) || 0
+    }));
+    const activeCurrent = decorated.find((year) => year.isCurrent && ['current', 'ending'].includes(year.status));
+    const activeStudents = activeCurrent
+      ? await Student.countDocuments({ schoolId: req.schoolId, status: 'active' })
+      : 0;
+    res.json({
+      academicYears: decorated,
+      currentAcademicYear: activeCurrent || null,
+      activeStudents
+    });
+  } catch (err) {
+    console.error('[academic.js] years-list', err);
+    res.status(500).json({ error: 'Server error' });
+  }
 });
 
+router.get('/current', requireAdmin, schoolOnly, async (req, res) => {
+  try {
+    const year = await getCurrentAcademicYear(req.schoolId);
+    res.json({ academicYear: year || null });
+  } catch (err) {
+    console.error('[academic.js] current-year', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.post('/years', requireAcademicEdit, schoolOnly, async (req, res) => {
+  try {
+    const name = String(req.body.name || '').trim();
+    if (!name) return res.status(400).json({ error: 'A name is required.' });
+    if (name.length > 80) return res.status(400).json({ error: 'The name must be 80 characters or fewer.' });
+    const dates = validateYearDates(req.body.startDate, req.body.endDate);
+    if (dates.error) return res.status(400).json({ error: dates.error });
+
+    const duplicate = await AcademicYear.findOne({ schoolId: req.schoolId, name }).select('_id').lean();
+    if (duplicate) return res.status(409).json({ error: 'An academic year with that name already exists.' });
+
+    const activate = req.body.isCurrent === true || req.body.status === 'current';
+    if (activate) {
+      const current = await getCurrentAcademicYear(req.schoolId);
+      if (current) {
+        return res.status(409).json({
+          error: `"${current.name}" is already the current academic year. End it before activating another year.`
+        });
+      }
+    }
+
+    const year = await AcademicYear.create({
+      schoolId: req.schoolId,
+      name,
+      startDate: dates.start,
+      endDate: dates.end,
+      status: 'draft',
+      isCurrent: false,
+      createdBy: actorName(req),
+      updatedAt: new Date()
+    });
+
+    if (activate) {
+      const result = await setCurrentAcademicYear({
+        schoolId: req.schoolId,
+        academicYearId: year._id,
+        actorId: actorId(req),
+        actorName: actorName(req)
+      });
+      if (result.error) {
+        return res.status(result.status || 409).json({ error: result.error, academicYear: year });
+      }
+    }
+
+    await logAudit({
+      schoolId: req.schoolId,
+      actorType: 'admin',
+      actorId: actorId(req),
+      action: 'academic_year_create',
+      targetType: 'academicYear',
+      targetId: String(year._id),
+      details: { name, startDate: dates.start, endDate: dates.end, activated: activate }
+    });
+    if (activate) {
+      await logAudit({
+        schoolId: req.schoolId,
+        actorType: 'admin',
+        actorId: actorId(req),
+        action: 'academic_year_current_change',
+        targetType: 'academicYear',
+        targetId: String(year._id),
+        details: { from: null, to: { name, status: 'current' } }
+      });
+    }
+    const saved = await AcademicYear.findById(year._id).lean();
+    res.status(201).json({ academicYear: saved });
+  } catch (err) {
+    if (isDuplicateKeyId(err) || isDuplicateKey(err)) {
+      return res.status(409).json({ error: 'Another academic year is already current, or that name is already in use.' });
+    }
+    console.error('[academic.js] years-create', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.put('/years/:id', requireAcademicEdit, schoolOnly, async (req, res) => {
+  try {
+    const year = await AcademicYear.findOne({ _id: req.params.id, schoolId: req.schoolId });
+    if (!year) return res.status(404).json({ error: 'Academic year not found.' });
+    const beforeCurrent = !!year.isCurrent;
+    if (year.status === 'ended') {
+      return res.status(409).json({ error: 'An ended academic year is read-only. Its historical records cannot be changed.' });
+    }
+
+    const name = req.body.name === undefined ? year.name : String(req.body.name || '').trim();
+    if (!name) return res.status(400).json({ error: 'A name is required.' });
+    if (name.length > 80) return res.status(400).json({ error: 'The name must be 80 characters or fewer.' });
+    if (name !== year.name && (year.status === 'current' || year.status === 'ending')) {
+      return res.status(409).json({
+        error: 'The name of a current academic year cannot be changed because enrollments and records already reference it.'
+      });
+    }
+    if (name !== year.name) {
+      const duplicate = await AcademicYear.findOne({
+        schoolId: req.schoolId, name, _id: { $ne: year._id }
+      }).select('_id').lean();
+      if (duplicate) return res.status(409).json({ error: 'An academic year with that name already exists.' });
+    }
+
+    const dates = validateYearDates(
+      req.body.startDate === undefined ? year.startDate : req.body.startDate,
+      req.body.endDate === undefined ? year.endDate : req.body.endDate
+    );
+    if (dates.error) return res.status(400).json({ error: dates.error });
+
+    if (req.body.isCurrent === false && year.isCurrent) {
+      return res.status(409).json({ error: 'The current academic year cannot be cleared. Use the year-end process instead.' });
+    }
+
+    year.name = name;
+    year.startDate = dates.start;
+    year.endDate = dates.end;
+    year.updatedAt = new Date();
+    await year.save();
+
+    if (req.body.isCurrent === true && !year.isCurrent) {
+      const result = await setCurrentAcademicYear({
+        schoolId: req.schoolId,
+        academicYearId: year._id,
+        actorId: actorId(req),
+        actorName: actorName(req)
+      });
+      if (result.error) return res.status(result.status || 409).json({ error: result.error });
+    }
+
+    await logAudit({
+      schoolId: req.schoolId,
+      actorType: 'admin',
+      actorId: actorId(req),
+      action: 'academic_year_update',
+      targetType: 'academicYear',
+      targetId: String(year._id),
+      details: { name, startDate: dates.start, endDate: dates.end, isCurrent: !!year.isCurrent }
+    });
+    if (req.body.isCurrent === true && !beforeCurrent) {
+      await logAudit({
+        schoolId: req.schoolId,
+        actorType: 'admin',
+        actorId: actorId(req),
+        action: 'academic_year_current_change',
+        targetType: 'academicYear',
+        targetId: String(year._id),
+        details: { from: null, to: { name: year.name, status: year.status } }
+      });
+    }
+    const saved = await AcademicYear.findById(year._id).lean();
+    res.json({ academicYear: saved });
+  } catch (err) {
+    if (isDuplicateKey(err)) return res.status(409).json({ error: 'That academic year conflicts with an existing record.' });
+    console.error('[academic.js] years-update', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.delete('/years/:id', requireAcademicEdit, schoolOnly, async (req, res) => {
+  try {
+    const year = await AcademicYear.findOne({ _id: req.params.id, schoolId: req.schoolId });
+    if (!year) return res.status(404).json({ error: 'Academic year not found.' });
+    if (year.isCurrent || ['current', 'ending', 'ended'].includes(year.status)) {
+      return res.status(409).json({ error: 'The current or a completed academic year cannot be deleted.' });
+    }
+    const [terms, enrollments, batch] = await Promise.all([
+      Term.countDocuments({ schoolId: req.schoolId, academicYearId: year._id }),
+      StudentEnrollment.countDocuments({ schoolId: req.schoolId, academicYearId: year._id }),
+      PromotionBatch.countDocuments({ schoolId: req.schoolId, sourceAcademicYearId: year._id })
+    ]);
+    if (terms > 0) return res.status(409).json({ error: 'This year has terms. Remove them before deleting the year.' });
+    if (enrollments > 0 || batch > 0) {
+      return res.status(409).json({ error: 'This year has historical enrollment records and cannot be deleted.' });
+    }
+    await year.deleteOne();
+    await logAudit({
+      schoolId: req.schoolId,
+      actorType: 'admin',
+      actorId: actorId(req),
+      action: 'academic_year_delete',
+      targetType: 'academicYear',
+      targetId: String(year._id),
+      details: { name: year.name }
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[academic.js] years-delete', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.post('/years/:id/set-current', requireAcademicEdit, schoolOnly, async (req, res) => {
+  try {
+    const before = await AcademicYear.findOne({ _id: req.params.id, schoolId: req.schoolId })
+      .select('name status isCurrent').lean();
+    const result = await setCurrentAcademicYear({
+      schoolId: req.schoolId,
+      academicYearId: req.params.id,
+      actorId: actorId(req),
+      actorName: actorName(req)
+    });
+    if (result.error) return res.status(result.status || 409).json({ error: result.error, conflict: result.conflict });
+    if (!result.unchanged) {
+      await logAudit({
+        schoolId: req.schoolId,
+        actorType: 'admin',
+        actorId: actorId(req),
+        action: 'academic_year_current_change',
+        targetType: 'academicYear',
+        targetId: String(result.year._id),
+        details: { from: before, to: { name: result.year.name, status: result.year.status } }
+      });
+    }
+    res.json({ academicYear: result.year });
+  } catch (err) {
+    console.error('[academic.js] set-current', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.post('/years/:id/end/initiate', requireAcademicEdit, schoolOnly, async (req, res) => {
+  try {
+    const result = await markYearEnding({
+      schoolId: req.schoolId,
+      academicYearId: req.params.id,
+      actorId: actorId(req),
+      actorName: actorName(req)
+    });
+    if (result.error) return res.status(result.status || 409).json({ error: result.error });
+    await logAudit({
+      schoolId: req.schoolId,
+      actorType: 'admin',
+      actorId: actorId(req),
+      action: 'academic_year_end_initiate',
+      targetType: 'academicYear',
+      targetId: String(result.year._id),
+      details: { name: result.year.name }
+    });
+    res.json({ academicYear: result.year });
+  } catch (err) {
+    console.error('[academic.js] end-initiate', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.get('/years/:id/readiness', requireAcademic, schoolOnly, async (req, res) => {
+  try {
+    const year = await AcademicYear.findOne({ _id: req.params.id, schoolId: req.schoolId }).lean();
+    if (!year) return res.status(404).json({ error: 'Academic year not found.' });
+    if (year.status === 'ended') {
+      const batch = await PromotionBatch.findOne({
+        schoolId: req.schoolId, sourceAcademicYearId: year._id, status: 'completed'
+      }).lean();
+      return res.json({
+        academicYear: year,
+        completed: true,
+        ready: true,
+        counts: batch ? batch.summary : year.promotionSummary || {},
+        plan: batch ? batch.plan : [],
+        blocking: [],
+        currentAcademicYear: await getCurrentAcademicYear(req.schoolId)
+      });
+    }
+    if (!year.isCurrent || !['current', 'ending'].includes(year.status)) {
+      return res.status(409).json({ error: 'Only the current academic year has a year-end review.' });
+    }
+    const preview = await readinessFor({ schoolId: req.schoolId, sourceYear: year });
+    res.json({ academicYear: year, ...preview, currentAcademicYear: year });
+  } catch (err) {
+    console.error('[academic.js] readiness', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.post('/years/:id/promotion-preview', requireAcademicEdit, schoolOnly, async (req, res) => {
+  try {
+    const year = await AcademicYear.findOne({ _id: req.params.id, schoolId: req.schoolId });
+    if (!year) return res.status(404).json({ error: 'Academic year not found.' });
+    if (!year.isCurrent || !['current', 'ending'].includes(year.status)) {
+      return res.status(409).json({ error: 'Only the current academic year can be reviewed for promotion.' });
+    }
+    const selections = sanitizeSelections(req.body.streams || req.body.selections);
+    const preview = await buildPromotionPreview({ schoolId: req.schoolId, sourceYear: year, selections });
+    await logAudit({
+      schoolId: req.schoolId,
+      actorType: 'admin',
+      actorId: actorId(req),
+      action: 'academic_year_outcome_review',
+      targetType: 'academicYear',
+      targetId: String(year._id),
+      details: { counts: preview.counts, streamSelections: Object.keys(selections).length }
+    });
+    res.json(preview);
+  } catch (err) {
+    console.error('[academic.js] promotion-preview', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.get('/years/:id/promotion', requireAcademic, schoolOnly, async (req, res) => {
+  try {
+    const year = await AcademicYear.findOne({ _id: req.params.id, schoolId: req.schoolId }).lean();
+    if (!year) return res.status(404).json({ error: 'Academic year not found.' });
+    const batch = await PromotionBatch.findOne({
+      schoolId: req.schoolId, sourceAcademicYearId: year._id
+    }).lean();
+    if (!batch) return res.status(404).json({ error: 'No year-end review has been recorded for this academic year.' });
+    res.json({ academicYear: year, batch });
+  } catch (err) {
+    console.error('[academic.js] promotion-batch', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.post('/years/:id/end/finalize', requireAcademicEdit, schoolOnly, async (req, res) => {
+  try {
+    if (req.body.confirm !== true) {
+      return res.status(400).json({ error: 'Explicit confirmation is required to finalize the academic year.' });
+    }
+    const targetAcademicYearId = String(req.body.targetAcademicYearId || '').trim();
+    if (!targetAcademicYearId) {
+      return res.status(400).json({ error: 'Choose the next academic year. A year is never created automatically.' });
+    }
+    const result = await finalizeAcademicYear({
+      schoolId: req.schoolId,
+      sourceYearId: req.params.id,
+      targetYearId: targetAcademicYearId,
+      selections: sanitizeSelections(req.body.streams || req.body.selections),
+      actorId: actorId(req),
+      actorName: actorName(req),
+      notes: req.body.notes || ''
+    });
+    if (result.error) {
+      return res.status(result.status || 409).json({
+        error: result.error,
+        blocking: result.blocking,
+        counts: result.counts,
+        detail: result.detail,
+        batchId: result.batchId
+      });
+    }
+    res.json({ batch: result.batch, summary: result.summary, idempotent: !!result.idempotent });
+  } catch (err) {
+    console.error('[academic.js] end-finalize', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+function sanitizeSelections(input) {
+  const out = {};
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return out;
+  for (const [key, value] of Object.entries(input)) {
+    const studentId = String(key || '').trim();
+    const stream = String(value || '').trim();
+    if (studentId && stream && studentId.length <= 80 && stream.length <= 80) out[studentId] = stream;
+  }
+  return out;
+}
+
 // ---- Terms ----
+function parseOrder(raw, fallback = 1) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 && n <= 1000 ? n : null;
+}
+
+async function validateTermPayload({ schoolId, academicYearId, name, startDate, endDate, order, excludeId }) {
+  const year = await AcademicYear.findOne({ _id: academicYearId, schoolId }).lean();
+  if (!year) return { error: 'Academic year not found.', status: 404 };
+  if (year.status === 'ending' || year.status === 'ended') {
+    return { error: 'A year that is ending or ended is read-only for calendar changes.', status: 409 };
+  }
+  const dates = validateYearDates(startDate, endDate);
+  if (dates.error) return { error: dates.error, status: 400 };
+  if (dates.start < new Date(year.startDate) || dates.end > new Date(year.endDate)) {
+    return { error: `A term must fall within ${year.name} (${new Date(year.startDate).toISOString().slice(0, 10)} to ${new Date(year.endDate).toISOString().slice(0, 10)}).`, status: 400 };
+  }
+  const label = String(name || '').trim();
+  if (!label) return { error: 'A term name is required.', status: 400 };
+  if (label.length > 80) return { error: 'The term name must be 80 characters or fewer.', status: 400 };
+  const parsedOrder = parseOrder(order, 1);
+  if (parsedOrder === null) return { error: 'Order must be a whole number between 0 and 1000.', status: 400 };
+  const filter = { schoolId, academicYearId, _id: { $ne: excludeId } };
+  const duplicate = await Term.findOne({ ...filter, name: label }).select('_id').lean();
+  if (duplicate) return { error: 'A term with that name already exists in this academic year.', status: 409 };
+  const overlap = await Term.findOne({
+    ...filter,
+    startDate: { $lt: dates.end },
+    endDate: { $gt: dates.start }
+  }).select('name startDate endDate').lean();
+  if (overlap) {
+    return { error: `That range overlaps the existing term "${overlap.name}".`, status: 409 };
+  }
+  return { year, dates, label, order: parsedOrder };
+}
+
 router.get('/terms', requireAdmin, schoolOnly, async (req, res) => {
   try {
-    const terms = await Term.find({ schoolId: req.schoolId, academicYearId: req.query.academicYearId }).sort({ order: 1, startDate: 1 });
+    const filter = { schoolId: req.schoolId };
+    if (req.query.academicYearId) filter.academicYearId = req.query.academicYearId;
+    const terms = await Term.find(filter).sort({ order: 1, startDate: 1 });
     res.json({ terms });
-  } catch  { res.status(500).json({ error: 'Server error' }); }
+  } catch (err) {
+    console.error('[academic.js] terms-list', err);
+    res.status(500).json({ error: 'Server error' });
+  }
 });
+
 router.post('/terms', requireAcademicEdit, schoolOnly, async (req, res) => {
   try {
     const { academicYearId, name, startDate, endDate, order } = req.body;
-    if (!academicYearId || !name || !startDate || !endDate) return res.status(400).json({ error: 'Missing fields.' });
-    const t = await Term.create({ schoolId: req.schoolId, academicYearId, name, startDate, endDate, order: order || 1 });
-    logAudit({ schoolId: req.schoolId, actorType: 'admin', actorId: req.session.admin_id, action: 'term_create', targetType: 'term', targetId: String(t._id) });
-    res.json({ term: t });
-  } catch  { res.status(500).json({ error: 'Server error' }); }
+    if (!academicYearId || !name || !startDate || !endDate) return res.status(400).json({ error: 'Academic year, name, start date and end date are required.' });
+    const checked = await validateTermPayload({
+      schoolId: req.schoolId, academicYearId, name, startDate, endDate, order
+    });
+    if (checked.error) return res.status(checked.status || 400).json({ error: checked.error });
+    const term = await Term.create({
+      schoolId: req.schoolId,
+      academicYearId: checked.year._id,
+      name: checked.label,
+      startDate: checked.dates.start,
+      endDate: checked.dates.end,
+      order: checked.order,
+      updatedAt: new Date()
+    });
+    await logAudit({
+      schoolId: req.schoolId, actorType: 'admin', actorId: actorId(req),
+      action: 'term_create', targetType: 'term', targetId: String(term._id),
+      details: { academicYearId: String(checked.year._id), name: term.name }
+    });
+    res.status(201).json({ term });
+  } catch (err) {
+    if (isDuplicateKey(err)) return res.status(409).json({ error: 'That term conflicts with an existing record.' });
+    console.error('[academic.js] terms-create', err);
+    res.status(500).json({ error: 'Server error' });
+  }
 });
+
 router.put('/terms/:id', requireAcademicEdit, schoolOnly, async (req, res) => {
   try {
-    const t = await Term.findOne({ _id: req.params.id, schoolId: req.schoolId });
-    if (!t) return res.status(404).json({ error: 'Not found' });
-    applyAllowed(t, req.body, ['academicYearId', 'name', 'startDate', 'endDate', 'order']);
-    await t.save();
-    res.json({ term: t });
-  } catch  { res.status(500).json({ error: 'Server error' }); }
+    const term = await Term.findOne({ _id: req.params.id, schoolId: req.schoolId });
+    if (!term) return res.status(404).json({ error: 'Term not found.' });
+    const checked = await validateTermPayload({
+      schoolId: req.schoolId,
+      academicYearId: req.body.academicYearId || term.academicYearId,
+      name: req.body.name === undefined ? term.name : req.body.name,
+      startDate: req.body.startDate === undefined ? term.startDate : req.body.startDate,
+      endDate: req.body.endDate === undefined ? term.endDate : req.body.endDate,
+      order: req.body.order === undefined ? term.order : req.body.order,
+      excludeId: term._id
+    });
+    if (checked.error) return res.status(checked.status || 400).json({ error: checked.error });
+    if (String(checked.year._id) !== String(term.academicYearId)) {
+      const semesterCount = await Semester.countDocuments({ schoolId: req.schoolId, termId: term._id });
+      if (semesterCount > 0) return res.status(409).json({ error: 'This term has semesters and cannot be moved to another academic year.' });
+    }
+    term.academicYearId = checked.year._id;
+    term.name = checked.label;
+    term.startDate = checked.dates.start;
+    term.endDate = checked.dates.end;
+    term.order = checked.order;
+    term.updatedAt = new Date();
+    await term.save();
+    await logAudit({
+      schoolId: req.schoolId, actorType: 'admin', actorId: actorId(req),
+      action: 'term_update', targetType: 'term', targetId: String(term._id),
+      details: { name: term.name, academicYearId: String(term.academicYearId) }
+    });
+    res.json({ term });
+  } catch (err) {
+    if (isDuplicateKey(err)) return res.status(409).json({ error: 'That term conflicts with an existing record.' });
+    console.error('[academic.js] terms-update', err);
+    res.status(500).json({ error: 'Server error' });
+  }
 });
+
 router.delete('/terms/:id', requireAcademicEdit, schoolOnly, async (req, res) => {
   try {
-    const t = await Term.findOne({ _id: req.params.id, schoolId: req.schoolId });
-    if (!t) return res.status(404).json({ error: 'Not found' });
-    const ses = await Semester.countDocuments({ schoolId: req.schoolId, termId: t._id });
-    if (ses > 0) return res.status(400).json({ error: 'Cannot delete a term with semesters.' });
-    await t.deleteOne(); res.json({ ok: true });
-  } catch  { res.status(500).json({ error: 'Server error' }); }
+    const term = await Term.findOne({ _id: req.params.id, schoolId: req.schoolId });
+    if (!term) return res.status(404).json({ error: 'Term not found.' });
+    const year = await AcademicYear.findOne({ _id: term.academicYearId, schoolId: req.schoolId }).select('status name').lean();
+    if (year && ['ending', 'ended'].includes(year.status)) {
+      return res.status(409).json({ error: 'A year that is ending or ended is read-only for calendar changes.' });
+    }
+    const semesters = await Semester.countDocuments({ schoolId: req.schoolId, termId: term._id });
+    if (semesters > 0) return res.status(409).json({ error: 'Remove this term’s semesters before deleting it.' });
+    await term.deleteOne();
+    await logAudit({
+      schoolId: req.schoolId, actorType: 'admin', actorId: actorId(req),
+      action: 'term_delete', targetType: 'term', targetId: String(term._id),
+      details: { name: term.name }
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[academic.js] terms-delete', err);
+    res.status(500).json({ error: 'Server error' });
+  }
 });
 
 // ---- Semesters ----
+async function validateSemesterPayload({ schoolId, termId, name, startDate, endDate, order, excludeId }) {
+  const term = await Term.findOne({ _id: termId, schoolId }).lean();
+  if (!term) return { error: 'Term not found.', status: 404 };
+  const year = await AcademicYear.findOne({ _id: term.academicYearId, schoolId }).select('status name').lean();
+  if (year && ['ending', 'ended'].includes(year.status)) {
+    return { error: 'A year that is ending or ended is read-only for calendar changes.', status: 409 };
+  }
+  const dates = validateYearDates(startDate, endDate);
+  if (dates.error) return { error: dates.error, status: 400 };
+  if (dates.start < new Date(term.startDate) || dates.end > new Date(term.endDate)) {
+    return { error: `A semester must fall within the ${term.name} term.`, status: 400 };
+  }
+  const label = String(name || '').trim();
+  if (!label) return { error: 'A semester name is required.', status: 400 };
+  if (label.length > 80) return { error: 'The semester name must be 80 characters or fewer.', status: 400 };
+  const parsedOrder = parseOrder(order, 1);
+  if (parsedOrder === null) return { error: 'Order must be a whole number between 0 and 1000.', status: 400 };
+  const filter = { schoolId, termId, _id: { $ne: excludeId } };
+  const duplicate = await Semester.findOne({ ...filter, name: label }).select('_id').lean();
+  if (duplicate) return { error: 'A semester with that name already exists in this term.', status: 409 };
+  const overlap = await Semester.findOne({
+    ...filter, startDate: { $lt: dates.end }, endDate: { $gt: dates.start }
+  }).select('name').lean();
+  if (overlap) return { error: `That range overlaps the existing semester "${overlap.name}".`, status: 409 };
+  return { term, dates, label, order: parsedOrder };
+}
+
 router.get('/semesters', requireAdmin, schoolOnly, async (req, res) => {
   try {
-    const ses = await Semester.find({ schoolId: req.schoolId, termId: req.query.termId }).sort({ order: 1 });
-    res.json({ semesters: ses });
-  } catch  { res.status(500).json({ error: 'Server error' }); }
+    const filter = { schoolId: req.schoolId };
+    if (req.query.termId) filter.termId = req.query.termId;
+    const semesters = await Semester.find(filter).sort({ order: 1, startDate: 1 });
+    res.json({ semesters });
+  } catch (err) {
+    console.error('[academic.js] semesters-list', err);
+    res.status(500).json({ error: 'Server error' });
+  }
 });
+
 router.post('/semesters', requireAcademicEdit, schoolOnly, async (req, res) => {
   try {
     const { termId, name, startDate, endDate, order } = req.body;
-    if (!termId || !name || !startDate || !endDate) return res.status(400).json({ error: 'Missing fields.' });
-    const s = await Semester.create({ schoolId: req.schoolId, termId, name, startDate, endDate, order: order || 1 });
-    logAudit({ schoolId: req.schoolId, actorType: 'admin', actorId: req.session.admin_id, action: 'semester_create', targetType: 'semester', targetId: String(s._id) });
-    res.json({ semester: s });
-  } catch  { res.status(500).json({ error: 'Server error' }); }
+    if (!termId || !name || !startDate || !endDate) return res.status(400).json({ error: 'Term, name, start date and end date are required.' });
+    const checked = await validateSemesterPayload({
+      schoolId: req.schoolId, termId, name, startDate, endDate, order
+    });
+    if (checked.error) return res.status(checked.status || 400).json({ error: checked.error });
+    const semester = await Semester.create({
+      schoolId: req.schoolId,
+      termId: checked.term._id,
+      name: checked.label,
+      startDate: checked.dates.start,
+      endDate: checked.dates.end,
+      order: checked.order,
+      updatedAt: new Date()
+    });
+    await logAudit({
+      schoolId: req.schoolId, actorType: 'admin', actorId: actorId(req),
+      action: 'semester_create', targetType: 'semester', targetId: String(semester._id),
+      details: { termId: String(checked.term._id), name: semester.name }
+    });
+    res.status(201).json({ semester });
+  } catch (err) {
+    if (isDuplicateKey(err)) return res.status(409).json({ error: 'That semester conflicts with an existing record.' });
+    console.error('[academic.js] semesters-create', err);
+    res.status(500).json({ error: 'Server error' });
+  }
 });
+
 router.put('/semesters/:id', requireAcademicEdit, schoolOnly, async (req, res) => {
   try {
-    const s = await Semester.findOne({ _id: req.params.id, schoolId: req.schoolId });
-    if (!s) return res.status(404).json({ error: 'Not found' });
-    applyAllowed(s, req.body, ['termId', 'name', 'startDate', 'endDate', 'order']);
-    await s.save(); res.json({ semester: s });
-  } catch  { res.status(500).json({ error: 'Server error' }); }
+    const semester = await Semester.findOne({ _id: req.params.id, schoolId: req.schoolId });
+    if (!semester) return res.status(404).json({ error: 'Semester not found.' });
+    const checked = await validateSemesterPayload({
+      schoolId: req.schoolId,
+      termId: req.body.termId || semester.termId,
+      name: req.body.name === undefined ? semester.name : req.body.name,
+      startDate: req.body.startDate === undefined ? semester.startDate : req.body.startDate,
+      endDate: req.body.endDate === undefined ? semester.endDate : req.body.endDate,
+      order: req.body.order === undefined ? semester.order : req.body.order,
+      excludeId: semester._id
+    });
+    if (checked.error) return res.status(checked.status || 400).json({ error: checked.error });
+    semester.termId = checked.term._id;
+    semester.name = checked.label;
+    semester.startDate = checked.dates.start;
+    semester.endDate = checked.dates.end;
+    semester.order = checked.order;
+    semester.updatedAt = new Date();
+    await semester.save();
+    await logAudit({
+      schoolId: req.schoolId, actorType: 'admin', actorId: actorId(req),
+      action: 'semester_update', targetType: 'semester', targetId: String(semester._id),
+      details: { name: semester.name, termId: String(semester.termId) }
+    });
+    res.json({ semester });
+  } catch (err) {
+    if (isDuplicateKey(err)) return res.status(409).json({ error: 'That semester conflicts with an existing record.' });
+    console.error('[academic.js] semesters-update', err);
+    res.status(500).json({ error: 'Server error' });
+  }
 });
+
 router.delete('/semesters/:id', requireAcademicEdit, schoolOnly, async (req, res) => {
   try {
-    const s = await Semester.findOne({ _id: req.params.id, schoolId: req.schoolId });
-    if (!s) return res.status(404).json({ error: 'Not found' });
-    await s.deleteOne(); res.json({ ok: true });
-  } catch  { res.status(500).json({ error: 'Server error' }); }
+    const semester = await Semester.findOne({ _id: req.params.id, schoolId: req.schoolId });
+    if (!semester) return res.status(404).json({ error: 'Semester not found.' });
+    const term = await Term.findOne({ _id: semester.termId, schoolId: req.schoolId }).select('academicYearId').lean();
+    const year = term ? await AcademicYear.findOne({ _id: term.academicYearId, schoolId: req.schoolId }).select('status').lean() : null;
+    if (year && ['ending', 'ended'].includes(year.status)) {
+      return res.status(409).json({ error: 'A year that is ending or ended is read-only for calendar changes.' });
+    }
+    await semester.deleteOne();
+    await logAudit({
+      schoolId: req.schoolId, actorType: 'admin', actorId: actorId(req),
+      action: 'semester_delete', targetType: 'semester', targetId: String(semester._id),
+      details: { name: semester.name }
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[academic.js] semesters-delete', err);
+    res.status(500).json({ error: 'Server error' });
+  }
 });
 
 // ---- Grade scales ----
+function parseGradeScale(body, excludeId) {
+  const grade = parseGrade(body.gradeLevel);
+  if (grade.error) return { error: grade.error };
+  const letter = String(body.gradeLetter || '').trim();
+  if (!letter) return { error: 'A grade letter is required.' };
+  if (letter.length > 10) return { error: 'The grade letter must be 10 characters or fewer.' };
+  const min = Number(body.minScore);
+  const max = Number(body.maxScore);
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return { error: 'Minimum and maximum scores must be numbers.' };
+  if (min < 0 || max > 100) return { error: 'Scores must be between 0 and 100.' };
+  if (min >= max) return { error: 'The minimum score must be lower than the maximum score.' };
+  const points = body.points === undefined || body.points === '' ? 0 : Number(body.points);
+  if (!Number.isFinite(points) || points < 0 || points > 100) return { error: 'Points must be between 0 and 100.' };
+  const order = parseOrder(body.order, 0);
+  if (order === null) return { error: 'Order must be a whole number between 0 and 1000.' };
+  return {
+    gradeLevel: grade.value,
+    gradeLetter: letter,
+    minScore: min,
+    maxScore: max,
+    points,
+    isPass: body.isPass !== false,
+    order,
+    excludeId
+  };
+}
+
+async function gradeScaleConflict(schoolId, data) {
+  const filter = { schoolId, gradeLevel: data.gradeLevel, _id: { $ne: data.excludeId } };
+  const sameLetter = await GradeScale.findOne({ ...filter, gradeLetter: data.gradeLetter }).select('_id').lean();
+  if (sameLetter) return 'A grade scale with that letter already exists for this grade.';
+  const overlap = await GradeScale.findOne({
+    ...filter,
+    minScore: { $lt: data.maxScore },
+    maxScore: { $gt: data.minScore }
+  }).select('gradeLetter minScore maxScore').lean();
+  if (overlap) {
+    return `That range overlaps ${overlap.gradeLetter} (${overlap.minScore}–${overlap.maxScore}).`;
+  }
+  return '';
+}
+
 router.get('/grade-scales', requireAdmin, schoolOnly, async (req, res) => {
   try {
-    const gradeLevel = req.query.gradeLevel;
     const filter = { schoolId: req.schoolId };
-    if (gradeLevel) filter.gradeLevel = Number(gradeLevel);
-    const scales = await GradeScale.find(filter).sort({ gradeLevel: 1, order: 1 });
-    res.json({ gradeScales: scales });
-  } catch  { res.status(500).json({ error: 'Server error' }); }
+    if (req.query.gradeLevel) filter.gradeLevel = Number(req.query.gradeLevel);
+    const gradeScales = await GradeScale.find(filter).sort({ gradeLevel: 1, order: 1, minScore: -1 });
+    res.json({ gradeScales });
+  } catch (err) {
+    console.error('[academic.js] grade-scales-list', err);
+    res.status(500).json({ error: 'Server error' });
+  }
 });
+
 router.post('/grade-scales', requireAcademicEdit, schoolOnly, async (req, res) => {
   try {
-    const { gradeLevel, gradeLetter, minScore, maxScore, points, isPass, order } = req.body;
-    if (gradeLevel == null || !gradeLetter || minScore == null || maxScore == null) return res.status(400).json({ error: 'Missing fields.' });
-    const existing = await GradeScale.findOne({ schoolId: req.schoolId, gradeLevel });
-    if (existing) {
-      Object.assign(existing, { gradeLetter, minScore, maxScore, points: points || 0, isPass: isPass !== false, order: order || 0 });
-      await existing.save();
-      return res.json({ gradeScale: existing });
-    }
-    const gs = await GradeScale.create({ schoolId: req.schoolId, gradeLevel, gradeLetter, minScore, maxScore, points: points || 0, isPass: isPass !== false, order: order || 0 });
-    logAudit({ schoolId: req.schoolId, actorType: 'admin', actorId: req.session.admin_id, action: 'grade_scale_create', targetType: 'gradeScale', targetId: String(gs._id) });
-    res.json({ gradeScale: gs });
-  } catch  { res.status(500).json({ error: 'Server error' }); }
+    const data = parseGradeScale(req.body);
+    if (data.error) return res.status(400).json({ error: data.error });
+    const conflict = await gradeScaleConflict(req.schoolId, data);
+    if (conflict) return res.status(409).json({ error: conflict });
+    const gradeScale = await GradeScale.create({
+      schoolId: req.schoolId,
+      gradeLevel: data.gradeLevel,
+      gradeLetter: data.gradeLetter,
+      minScore: data.minScore,
+      maxScore: data.maxScore,
+      points: data.points,
+      isPass: data.isPass,
+      order: data.order,
+      updatedAt: new Date()
+    });
+    await logAudit({
+      schoolId: req.schoolId, actorType: 'admin', actorId: actorId(req),
+      action: 'grade_scale_create', targetType: 'gradeScale', targetId: String(gradeScale._id),
+      details: { gradeLevel: data.gradeLevel, gradeLetter: data.gradeLetter, minScore: data.minScore, maxScore: data.maxScore }
+    });
+    res.status(201).json({ gradeScale });
+  } catch (err) {
+    if (isDuplicateKey(err)) return res.status(409).json({ error: 'That grade scale already exists.' });
+    console.error('[academic.js] grade-scales-create', err);
+    res.status(500).json({ error: 'Server error' });
+  }
 });
+
 router.put('/grade-scales/:id', requireAcademicEdit, schoolOnly, async (req, res) => {
   try {
-    const gs = await GradeScale.findOne({ _id: req.params.id, schoolId: req.schoolId });
-    if (!gs) return res.status(404).json({ error: 'Not found' });
-    applyAllowed(gs, req.body, ['gradeLevel', 'gradeLetter', 'minScore', 'maxScore', 'points', 'isPass', 'order']);
-    await gs.save(); res.json({ gradeScale: gs });
-  } catch  { res.status(500).json({ error: 'Server error' }); }
+    const gradeScale = await GradeScale.findOne({ _id: req.params.id, schoolId: req.schoolId });
+    if (!gradeScale) return res.status(404).json({ error: 'Grade scale not found.' });
+    const merged = {
+      gradeLevel: req.body.gradeLevel === undefined ? gradeScale.gradeLevel : req.body.gradeLevel,
+      gradeLetter: req.body.gradeLetter === undefined ? gradeScale.gradeLetter : req.body.gradeLetter,
+      minScore: req.body.minScore === undefined ? gradeScale.minScore : req.body.minScore,
+      maxScore: req.body.maxScore === undefined ? gradeScale.maxScore : req.body.maxScore,
+      points: req.body.points === undefined ? gradeScale.points : req.body.points,
+      isPass: req.body.isPass === undefined ? gradeScale.isPass : req.body.isPass,
+      order: req.body.order === undefined ? gradeScale.order : req.body.order
+    };
+    const data = parseGradeScale(merged, gradeScale._id);
+    if (data.error) return res.status(400).json({ error: data.error });
+    const conflict = await gradeScaleConflict(req.schoolId, data);
+    if (conflict) return res.status(409).json({ error: conflict });
+    Object.assign(gradeScale, {
+      gradeLevel: data.gradeLevel,
+      gradeLetter: data.gradeLetter,
+      minScore: data.minScore,
+      maxScore: data.maxScore,
+      points: data.points,
+      isPass: data.isPass,
+      order: data.order,
+      updatedAt: new Date()
+    });
+    await gradeScale.save();
+    await logAudit({
+      schoolId: req.schoolId, actorType: 'admin', actorId: actorId(req),
+      action: 'grade_scale_update', targetType: 'gradeScale', targetId: String(gradeScale._id),
+      details: { gradeLevel: data.gradeLevel, gradeLetter: data.gradeLetter, minScore: data.minScore, maxScore: data.maxScore }
+    });
+    res.json({ gradeScale });
+  } catch (err) {
+    if (isDuplicateKey(err)) return res.status(409).json({ error: 'That grade scale conflicts with an existing record.' });
+    console.error('[academic.js] grade-scales-update', err);
+    res.status(500).json({ error: 'Server error' });
+  }
 });
+
 router.delete('/grade-scales/:id', requireAcademicEdit, schoolOnly, async (req, res) => {
   try {
-    const gs = await GradeScale.findOne({ _id: req.params.id, schoolId: req.schoolId });
-    if (!gs) return res.status(404).json({ error: 'Not found' });
-    await gs.deleteOne(); res.json({ ok: true });
-  } catch  { res.status(500).json({ error: 'Server error' }); }
+    const gradeScale = await GradeScale.findOne({ _id: req.params.id, schoolId: req.schoolId });
+    if (!gradeScale) return res.status(404).json({ error: 'Grade scale not found.' });
+    await gradeScale.deleteOne();
+    await logAudit({
+      schoolId: req.schoolId, actorType: 'admin', actorId: actorId(req),
+      action: 'grade_scale_delete', targetType: 'gradeScale', targetId: String(gradeScale._id),
+      details: { gradeLevel: gradeScale.gradeLevel, gradeLetter: gradeScale.gradeLetter }
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[academic.js] grade-scales-delete', err);
+    res.status(500).json({ error: 'Server error' });
+  }
 });
 
 // ---- Classes ----

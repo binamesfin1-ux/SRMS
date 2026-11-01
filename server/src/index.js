@@ -1,5 +1,5 @@
 require('dotenv').config();
-const { applyPublicUrl, allowedOrigins } = require('./config/publicUrl');
+const { applyPublicUrl, allowedOrigins, localNetworkUrls } = require('./config/publicUrl');
 // Resolve the pasted public URL (PUBLIC_URL.txt) before routes load, so links
 // and emails pick it up. No-op when nothing is configured.
 applyPublicUrl();
@@ -103,8 +103,12 @@ app.use(cookieParser());
 // Assignment handouts, student submissions and absence sick cards have dedicated
 // owner-aware download routes; those folders are never served statically. A
 // copied raw URL therefore cannot bypass the class/student or parent check.
-const PRIVATE_UPLOAD_DIRS = new Set(['absence', 'receipts', 'registrations', 'family', 'assignments', 'transfers']);
-const OWNER_CHECKED_UPLOAD_DIRS = new Set(['absence', 'assignments', 'transfers']);
+const PRIVATE_UPLOAD_DIRS = new Set(['absence', 'receipts', 'registrations', 'family', 'assignments', 'transfers', 'applications']);
+// Application documents have no static URL at all: the only way to read one is
+// the school-scoped applicant / registrar endpoint. Raw access is denied here
+// even for a signed-in staff member, so a forwarded URL cannot leak a child's
+// previous report card.
+const OWNER_CHECKED_UPLOAD_DIRS = new Set(['absence', 'assignments', 'transfers', 'applications']);
 
 app.use('/uploads', (req, res, next) => {
   const seg = (req.path || '').split('/').filter(Boolean)[0];
@@ -184,6 +188,9 @@ const reportCardRoutes = require('./routes/reportCards');
 const examGatewayRoutes = require('./routes/examGateway');
 const aiToolsRoutes = require('./routes/aiTools');
 const learningStudioRoutes = require('./routes/learningStudio');
+const applicantRoutes = require('./routes/applicant');
+const accountRoutes = require('./routes/account');
+const recoveryRoutes = require('./routes/recovery');
 
 app.use('/api', schoolSuspensionGate);
 // Tagged requests only: see middleware/oversight.js. Mounts alongside the
@@ -191,7 +198,10 @@ app.use('/api', schoolSuspensionGate);
 // calling its API directly.
 app.use('/api', oversightGate);
 
+app.use('/api/auth/recovery', recoveryRoutes);
 app.use('/api/auth', authRoutes);
+app.use('/api/applicant', applicantRoutes);
+app.use('/api/account', accountRoutes);
 app.use('/api/chat', chatRoutes);
 app.use('/api/exams', examRoutes);
 // Student exam-session endpoints (/available, /:examId/session, /sync, /submit,
@@ -296,6 +306,10 @@ app.use((err, req, res, _next) => {
 });
 
 const PORT = process.env.PORT || 8080;
+// Bind every interface so phones on the same Wi-Fi/hotspot can reach the app.
+// 0.0.0.0 follows the machine's current DHCP address automatically while still
+// accepting localhost, so the ngrok/cloudflared tunnel target keeps working.
+const HOST = process.env.HOST || '0.0.0.0';
 const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/srms';
 
 // The former `migrateMarkProvenance()` boot hook now lives in
@@ -331,11 +345,13 @@ if (require.main === module) {
         const runForAllSchools = async () => {
           try {
             const schools = await School.find({}).select('_id').lean();
-            const year = String(new Date().getFullYear());
+            const { getCurrentAcademicYear } = require('./services/academicYear');
             for (const s of schools) {
               try {
-                await generateForSchool(String(s._id), year, 1);
-                await generateForSchool(String(s._id), year, 2);
+                const year = await getCurrentAcademicYear(String(s._id));
+                if (!year) continue;
+                await generateForSchool(String(s._id), year.name, 1);
+                await generateForSchool(String(s._id), year.name, 2);
               } catch (e) {
                 console.error(`[familyAttention] school ${s._id} failed:`, e.message);
               }
@@ -366,8 +382,13 @@ if (require.main === module) {
       scheduleFamilyAttention();
 
       WebSocketServer(server);
-      server.listen(PORT, () => {
-        console.log(`EduOS server running on port ${PORT}`);
+      server.listen(PORT, HOST, () => {
+        console.log(`EduOS server running on ${HOST}:${PORT}`);
+        if (HOST === '0.0.0.0' || HOST === '::') {
+          for (const url of localNetworkUrls(PORT)) {
+            console.log(`  LAN: ${url}`);
+          }
+        }
       });
     })
     .catch(err => {

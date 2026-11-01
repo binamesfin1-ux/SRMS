@@ -9,6 +9,8 @@ import ForgotPassword from './pages/ForgotPassword';
 import ResetPassword from './pages/ResetPassword';
 const SuperAdminChangePassword = lazy(() => import('./pages/superadmin/ChangePassword'));
 import Register from './pages/public/Register';
+const ApplicantPortal = lazy(() => import('./pages/applicant/Portal'));
+const AccountSecurity = lazy(() => import('./pages/Security'));
 
 import RootRedirect, { staffLanding } from './components/RootRedirect';
 const StudentDashboard = lazy(() => import('./pages/student/Dashboard'));
@@ -168,6 +170,8 @@ export default function App() {
       <Route path="/register" element={<Register />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
+      <Route path="/applicant" element={<Protected allowed={['applicant']}><ApplicantPortal /></Protected>} />
+      <Route path="/security" element={<Protected allowed={['student', 'parent', 'admin', 'applicant', 'superadmin']}><AccountSecurity /></Protected>} />
 
       {/* One login page for every role. The old per-role entry points are kept
           as redirects so bookmarks and the landing page CTAs still work, but
@@ -198,6 +202,9 @@ export default function App() {
         <Route path="report-card" element={<StudentReportCard />} />
         <Route path="attendance" element={<StudentAttendance />} />
         <Route path="timetable" element={<StudentTimetable />} />
+        {/* Older exam-schedule notifications linked here before the schedule
+            became a tab on the timetable page. Keep them working. */}
+        <Route path="exam-schedule" element={<Navigate to="timetable?tab=exam" replace />} />
         <Route path="assignments" element={<StudentAssignments />} />
         <Route path="calendar" element={<StudentCalendar />} />
 <Route path="analytics" element={<StudentAnalytics />} />
@@ -318,6 +325,7 @@ export default function App() {
         <Route path="proctor-report" element={<AdminProctorReport />} />
         <Route path="absence" element={<AdminAbsence />} />
         <Route path="attendance" element={<AdminAttendance />} />
+        <Route path="timetable" element={<AdminTimetable />} />
         <Route path="learning-resources" element={<AdminLearningResources />} />
         <Route path="chat" element={<StaffChat />} />
         <Route path="chat-monitor" element={<AdminChatMonitor />} />

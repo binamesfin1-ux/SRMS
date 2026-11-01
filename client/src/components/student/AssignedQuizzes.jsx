@@ -158,9 +158,9 @@ export default function AssignedQuizzes({ onPracticeSimilar, onPracticeMissed, o
           <p className="pa-section-sub">Quizzes your teacher published for your grade and section. One attempt each.</p>
         </div>
         <div className="pa-assigned-counts">
-          <span><strong>{counts.open}</strong> open</span>
-          <span><strong>{counts.completed}</strong> done</span>
-          {counts.overdue > 0 && <span className="is-warning"><strong>{counts.overdue}</strong> overdue</span>}
+          <span className="pa-assigned-count"><strong>{counts.open}</strong><small>open</small></span>
+          <span className="pa-assigned-count"><strong>{counts.completed}</strong><small>done</small></span>
+          {counts.overdue > 0 && <span className="pa-assigned-count is-warning"><strong>{counts.overdue}</strong><small>overdue</small></span>}
         </div>
       </div>
 
@@ -185,6 +185,9 @@ export default function AssignedQuizzes({ onPracticeSimilar, onPracticeMissed, o
                 className={`pa-assigned-card is-${status.replace(/\s+/g, '-')}`}
                 onClick={() => open(quiz._id)}
               >
+                <span className="pa-assigned-icon" aria-hidden="true">
+                  <Icon name={status === 'completed' ? 'checkCircle' : status === 'overdue' ? 'alert' : 'clipboardList'} size={18} />
+                </span>
                 <div className="pa-assigned-main">
                   <div className="pa-assigned-title-row">
                     <h4>{quiz.title}</h4>
