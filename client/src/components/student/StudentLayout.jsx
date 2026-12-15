@@ -1,7 +1,16 @@
-import { Navigate, Outlet } from 'react-router-dom';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import AppShell from '../shell/AppShell';
 import CallSystem from '../CallSystem';
+import ShellExitReporter from '../shell/ShellExitReporter';
+import { isExamShell, isShellPathAllowed, SHELL_HOME_PATH } from '../../utils/examShell';
+
+// The native exam shell is exam-only. Keep the shared header (it holds the
+// account menu and Sign Out) but advertise nothing else: a link to a blocked
+// route would just bounce back to the exam list.
+const shellGroups = [
+  { label: 'Exam center', items: [{ to: '/student/exams', label: 'Exams', icon: 'fileText' }] }
+];
 
 const groups = [
   {
@@ -54,12 +63,18 @@ const groups = [
 
 export default function StudentLayout() {
   const { session } = useAuth();
+  const location = useLocation();
   if (!session || session.portal !== 'student') return <Navigate to="/" replace />;
+  // The exam shell is exam-only: a bookmarked or typed portal route must not
+  // open the rest of the student app inside a locked-down sitting.
+  if (isExamShell && !isShellPathAllowed(location.pathname)) {
+    return <Navigate to={SHELL_HOME_PATH} replace />;
+  }
 
   return (
     <AppShell
-      workspace="Student portal"
-      groups={groups}
+      workspace={isExamShell ? 'Exam Center' : 'Student portal'}
+      groups={isExamShell ? shellGroups : groups}
       logo={session.school_logo}
       notification={{
         endpoint: '/notifications',
@@ -69,6 +84,7 @@ export default function StudentLayout() {
       }}
     >
       <CallSystem>
+        <ShellExitReporter />
         <Outlet />
       </CallSystem>
     </AppShell>

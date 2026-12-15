@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams } from 'react-router-dom';
 import api from '../../api';
 import { useRoleFlags } from '../../utils/portal';
@@ -23,6 +23,10 @@ export default function ExamQuestions() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiMsg, setAiMsg] = useState('');
   const [aiGen, setAiGen] = useState(null);
+  const [aiService, setAiService] = useState(null);
+  const [statusReady, setStatusReady] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const generatingRef = useRef(false);
   const [mySubjects, setMySubjects] = useState([]);
   const [aiSubjectId, setAiSubjectId] = useState('');
   const [bankSelection, setBankSelection] = useState([]);
@@ -90,8 +94,10 @@ export default function ExamQuestions() {
     }
   };
 
-  // Check generation status while aiGen.generating is true (initial mount check
-  // re-attaches to a generation that survived a refresh/navigation).
+  // Re-attach to a generation that survived a refresh/navigation, and follow it
+  // until it finishes. The interval is independent of aiGen state on purpose:
+  // re-running this effect on every status object scheduled a fresh immediate
+  // fetch each time, which turned polling into a tight loop.
   useEffect(() => {
     let cancelled = false;
     let timer;
@@ -100,31 +106,66 @@ export default function ExamQuestions() {
         const res = await api.get(`/exams/${examId}/generation-status`);
         if (cancelled) return;
         const g = res.data.aiGenerating || {};
-        setAiGen({ generating: !!g.generating, error: g.error || '', generated: g.generated || 0, finishedAt: g.finishedAt || null });
-        if (g.generating === true) {
-          if (!aiLoading) setAiLoading(true);
-          timer = setTimeout(check, 1500);
-        } else if (aiGen && aiGen.generating === true) {
-          // transitioned from generating -> done/failed
-          fetchData();
+        const wasGenerating = generatingRef.current;
+        generatingRef.current = !!g.generating;
+        setAiGen({
+          generating: !!g.generating,
+          cancelled: !!g.cancelled,
+          cancelRequested: !!g.cancelRequested,
+          count: g.count || 0,
+          error: g.error || '',
+          generated: g.generated || 0,
+          finishedAt: g.finishedAt || null
+        });
+        setStatusReady(true);
+        if (g.generating) {
+          setAiLoading(true);
+        } else {
           setAiLoading(false);
-          if (!aiMsg) setAiMsg(g.error ? `Generation failed: ${g.error}` : `Generated ${g.generated || 0} question(s).`);
+          if (wasGenerating) {
+            fetchData();
+            if (g.cancelled) setAiMsg('Generation stopped. No questions were saved.');
+            else if (g.error) setAiMsg(`Generation failed: ${g.error}`);
+            else setAiMsg(`Generated ${g.generated || 0} question(s).`);
+          } else if (g.cancelled) {
+            setAiMsg('Generation stopped. No questions were saved.');
+          }
         }
       } catch (e) {
         // A swallowed 404 here is what made "Generate with AI" look like it did
-        // nothing at all. Stop polling and say what happened.
+        // nothing at all. Say what happened and stop treating the job as live.
         if (cancelled) return;
+        setStatusReady(true);
         setAiLoading(false);
-        if (aiGen && aiGen.generating) {
-          setAiGen(prev => ({ ...prev, generating: false }));
-          setAiMsg(e.response?.data?.error
-            || (e.response?.status === 404 ? 'This exam no longer exists.' : 'Could not check generation status.'));
-        }
+        generatingRef.current = false;
+        setAiGen(prev => (prev ? { ...prev, generating: false } : prev));
+        setAiMsg(e.response?.data?.error
+          || (e.response?.status === 404 ? 'This exam no longer exists.' : 'Could not check generation status.'));
       }
     };
-    if (!aiGen || aiGen.generating === true) check();
-    return () => { cancelled = true; if (timer) clearTimeout(timer); };
-  }, [examId, aiGen]);
+    check();
+    timer = setInterval(check, 1500);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [examId]);
+
+  // Provider readiness, re-checked when the teacher switches model.
+  useEffect(() => {
+    let cancelled = false;
+    const suffix = aiModel ? `?model=${encodeURIComponent(aiModel)}` : '';
+    api.get(`/exams/ai-status${suffix}`)
+      .then(res => { if (!cancelled) setAiService(res.data); })
+      .catch(err => {
+        if (cancelled) return;
+        setAiService({
+          online: false,
+          hasModel: false,
+          provider: 'ollama',
+          model: '',
+          message: err.response?.data?.error || 'The BnexusAI service could not be reached.'
+        });
+      });
+    return () => { cancelled = true; };
+  }, [aiModel]);
 
   const resetForm = () => {
     setForm({ questionText: '', questionType: 'mcq', options: ['', '', '', ''], correctAnswer: '', points: 1 });
@@ -170,6 +211,27 @@ export default function ExamQuestions() {
     try { await api.delete(`/admin/questions/${qid}`); fetchData(); } catch {}
   };
 
+  const stopGeneration = async () => {
+    setStopping(true);
+    try {
+      await api.post(`/exams/${examId}/generation-stop`);
+      generatingRef.current = false;
+      setAiLoading(false);
+      setAiGen({ generating: false, cancelled: true });
+      setAiMsg('Generation stopped. No questions were saved.');
+    } catch (err) {
+      setAiMsg(err.response?.data?.error || 'Could not stop generation.');
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  const submitAi = (e) => {
+    e.preventDefault();
+    if (aiGen && aiGen.generating) stopGeneration();
+    else generateAI(e);
+  };
+
   const generateAI = async (e) => {
     e.preventDefault();
     setAiLoading(true);
@@ -210,7 +272,11 @@ export default function ExamQuestions() {
       </div>
 
       <div className="flex gap-2 mb-4">
-        {[['questions', `Questions (${questions.length})`], ['bank', 'Question Bank'], ['ai', 'AI Generate']]
+        {[
+          ['questions', `Questions (${questions.length})`],
+          ['bank', 'Question Bank'],
+          ['ai', aiGen && aiGen.generating ? 'AI Generate — working' : 'AI Generate']
+        ]
           .filter(([key]) => key === 'questions' || canManage)
           .map(([key, label]) => (
           <button
@@ -222,6 +288,44 @@ export default function ExamQuestions() {
           </button>
         ))}
       </div>
+
+      {!statusReady && canManage && (
+        <div className="text-muted mb-4" style={{ fontSize: 13 }}>Checking generation status…</div>
+      )}
+
+      {canManage && aiMsg && (
+        <div
+          className="mb-4"
+          style={{ color: aiMsg.includes('unavailable') || aiMsg.includes('failed') ? 'var(--danger)' : 'var(--accent)', fontSize: 14 }}
+        >
+          {aiMsg}
+        </div>
+      )}
+
+      {canManage && aiGen && aiGen.generating && tab !== 'ai' && (
+        <div className="glass panel mb-4" role="status">
+          <div className="flex items-center gap-3" style={{ flexWrap: 'wrap' }}>
+            <span className="spinner" style={{ width: 18, height: 18, borderWidth: 2 }} />
+            <div style={{ flex: 1, minWidth: 200 }}>
+              <strong>Writing {aiGen.count || 0} question{(aiGen.count || 0) === 1 ? '' : 's'} with BnexusAI</strong>
+              <div className="text-muted" style={{ fontSize: 12 }}>
+                {aiGen.cancelRequested
+                  ? 'Stopping… the batch will not be saved.'
+                  : 'This keeps running if you leave the page. Questions appear here automatically.'}
+              </div>
+            </div>
+            <button
+              className="btn btn-danger btn-sm"
+              type="button"
+              onClick={stopGeneration}
+              disabled={stopping || aiGen.cancelRequested}
+              aria-label="Stop generation"
+            >
+              Stop
+            </button>
+          </div>
+        </div>
+      )}
 
       {!canManage ? (
         <div className="glass panel mb-4" style={{ borderColor: 'var(--accent)' }}>
@@ -247,7 +351,27 @@ export default function ExamQuestions() {
       {tab === 'ai' && canManage && (
       <div className="glass panel mb-4">
         <h3 className="panel-title">AI Generate Questions</h3>
-        <form onSubmit={generateAI} style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        {!aiService ? (
+          <div className="text-muted mb-2" style={{ fontSize: 13 }}>Checking BnexusAI connection…</div>
+        ) : aiService.online && aiService.hasModel ? (
+          <div className="mb-2" style={{ fontSize: 13 }}>
+            <strong style={{ color: 'var(--success)' }}>BnexusAI · Connected</strong>
+            <span className="text-muted" style={{ fontSize: 12, marginLeft: 8 }}>
+              {`${aiService.model} · ${aiService.provider} ready`}
+            </span>
+          </div>
+        ) : aiService.online ? (
+          <div className="mb-2" style={{ fontSize: 13 }}>
+            <strong style={{ color: 'var(--amber)' }}>BnexusAI · Model unavailable</strong>
+            <div className="text-muted" style={{ fontSize: 12 }}>{aiService.message}</div>
+          </div>
+        ) : (
+          <div className="mb-2" style={{ fontSize: 13 }}>
+            <strong style={{ color: 'var(--danger)' }}>BnexusAI · Temporarily unavailable</strong>
+            <div className="text-muted" style={{ fontSize: 12 }}>{aiService.message}</div>
+          </div>
+        )}
+        <form onSubmit={submitAi} style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
           <div style={{ flex: 1, minWidth: 200 }}>
             <label className="text-muted" style={{ fontSize: 12 }}>Subject (your classes)</label>
             <select
@@ -285,14 +409,34 @@ export default function ExamQuestions() {
             <input type="number" required min={1} max={20} value={aiForm.count} onChange={e => setAiForm({ ...aiForm, count: e.target.value })} />
           </div>
           <ModelSelector onChange={setAiModel} label="Model" />
-          <button className="btn btn-amber" type="submit" disabled={aiLoading || mySubjects.length === 0}>{aiLoading ? 'Generating...' : 'AI Generate'}</button>
+          <button
+            className={`btn ${aiGen && aiGen.generating ? 'btn-danger' : 'btn-amber'}`}
+            type="submit"
+            disabled={
+              stopping
+              || (!aiGen?.generating && (
+                aiLoading
+                || !statusReady
+                || mySubjects.length === 0
+                || !!(aiService && (!aiService.online || !aiService.hasModel))
+              ))
+            }
+          >
+            {aiGen && aiGen.generating
+              ? (stopping || aiGen.cancelRequested ? 'Stopping…' : 'Stop generation')
+              : aiService && !aiService.online
+                ? 'BnexusAI unavailable'
+                : aiService && !aiService.hasModel
+                  ? 'Model unavailable'
+                  : !statusReady
+                    ? 'Checking generation status…'
+                    : aiLoading
+                      ? 'Starting…'
+                      : 'AI Generate'}
+          </button>
         </form>
-        {aiMsg && <div className="mt-2" style={{ color: aiMsg.includes('unavailable') || aiMsg.includes('failed') ? 'var(--danger)' : 'var(--accent)', fontSize: 14 }}>{aiMsg}</div>}
-        {(aiGen && aiGen.generating) && (
-          <div className="mt-2 flex items-center gap-2" style={{ color: 'var(--amber)', fontSize: 14 }}>
-            <span className="spinner" style={{ width: 16, height: 16, borderWidth: 2 }} />
-            Generating in the background — refresh-safe, questions appear here automatically when done.
-          </div>
+        {aiGen && aiGen.generating && aiGen.cancelRequested && (
+          <div className="mt-2 text-muted" style={{ fontSize: 13 }}>Stopping… the batch will not be saved.</div>
         )}
       </div>
       )}

@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import api, { WS_URL } from '../../api';
+import Icon from '../../components/Icon';
 import { VoiceRecorder, VoicePlayer } from '../../components/VoiceMessage';
 import '../pages.css';
+import '../../components/premium.css';
 import '../parent/familyPortal.css';
 
 const TYPE_META = {
@@ -41,6 +44,11 @@ function isOpen(report) {
 }
 
 export default function FamilyPortal() {
+  const location = useLocation();
+  // The dedicated conversations workspace lives one segment below this page in
+  // whichever staff tree opened it (/admin, /teacher, /academics, /registrar).
+  const portalPath = location.pathname.replace(/\/+$/, '') || '/';
+
   const [threads, setThreads] = useState([]);
   const [active, setActive] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -67,7 +75,14 @@ export default function FamilyPortal() {
 
   const loadThreads = () => {
     api.get('/family/staff/threads')
-      .then(res => setThreads(res.data.threads || []))
+      .then(res => {
+        const next = res.data.threads || [];
+        // The open conversation is being read on screen, so it must never
+        // keep an unread badge after a live message arrives.
+        setThreads(activeRef.current
+          ? next.map(t => (String(t.studentId) === String(activeRef.current) ? { ...t, unread: 0 } : t))
+          : next);
+      })
       .catch(e => notify(e.response?.data?.error || 'Failed to load family threads.', true))
       .finally(() => setThreadsLoading(false));
   };
@@ -127,13 +142,18 @@ export default function FamilyPortal() {
         let data;
         try { data = JSON.parse(event.data); } catch { return; }
         if (data.type !== 'family_message' || !data.message) return;
-        if (String(activeRef.current || '') === String(data.message.studentId)) {
+        const isActive = String(activeRef.current || '') === String(data.message.studentId);
+        if (isActive) {
           setMessages(cur => (cur.some(m => m._id === data.message._id) ? cur : [...cur, data.message]));
-        } else {
-          setThreads(cur => cur.map(t => (
-            t.studentId === data.message.studentId ? { ...t, unread: (t.unread || 0) + 1 } : t
-          )));
+          // Opening the thread marks its messages read on the server. Do the
+          // same for a live frame so the badge does not return on reload.
+          api.get(`/family/staff/messages/${data.message.studentId}`)
+            .then(res => setMessages(res.data.messages || []))
+            .catch(() => {});
         }
+        // A brand-new family thread may not be in the list yet, so always
+        // refetch instead of only updating threads that already exist.
+        loadThreads();
       };
     };
 
@@ -210,44 +230,73 @@ export default function FamilyPortal() {
   } : null);
 
   return (
-    <div className="page fade-in">
-      <section className="fp-hero">
-        <div className="fp-hero-kicker">Staff workspace</div>
-        <h1>Family portal</h1>
-        <p>
-          Talk to families and follow up on the students the system has flagged for frequent absence,
-          low marks, grade decline or an unanswered absence alert.
-        </p>
-        <div className="fp-hero-stats">
-          <div className="fp-hero-stat">
-            <b>{threads.length}</b>
-            <span>Family threads</span>
-          </div>
-          <div className="fp-hero-stat">
-            <b style={{ color: unreadCount ? 'var(--primary)' : undefined }}>{unreadCount}</b>
-            <span>Unread messages</span>
-          </div>
-          <div className="fp-hero-stat">
-            <b style={{ color: openCount ? 'var(--danger)' : 'var(--accent)' }}>{openCount}</b>
-            <span>Students flagged</span>
-          </div>
-          <div className="fp-hero-stat">
-            <b style={{ color: criticalCount ? 'var(--danger)' : undefined }}>{criticalCount}</b>
-            <span>Critical flags</span>
+    <div className="pm-page fade-in">
+      <section className="pm-hero">
+        <div className="pm-hero-copy">
+          <span className="pm-kicker"><span className="pm-kicker-dot" />Staff workspace</span>
+          <h1 className="pm-title">Family portal</h1>
+          <p className="pm-subtitle">
+            Talk to families and follow up on the students the system has flagged for frequent absence,
+            low marks, grade decline or an unanswered absence alert.
+          </p>
+          <div className="pm-chips">
+            <span className={`pm-chip ${unreadCount ? 'is-warning' : 'is-ok'}`}>
+              <Icon name={unreadCount ? 'bell' : 'checkCircle'} size={13} />
+              {unreadCount ? `${unreadCount} unread` : 'Inbox clear'}
+            </span>
+            <span className="pm-chip">{openCount} students flagged</span>
           </div>
         </div>
       </section>
 
+      <div className="pm-stat-grid">
+        <div className="pm-stat pm-tone-blue">
+          <span className="pm-stat-icon"><Icon name="chat" size={18} /></span>
+          <div className="pm-stat-body">
+            <span className="pm-stat-value">{threads.length}</span>
+            <span className="pm-stat-label">Family threads</span>
+            <span className="pm-stat-hint">Conversations with families</span>
+          </div>
+        </div>
+        <div className={`pm-stat ${unreadCount ? 'pm-tone-amber' : 'pm-tone-green'}`}>
+          <span className="pm-stat-icon"><Icon name={unreadCount ? 'bell' : 'checkCircle'} size={18} /></span>
+          <div className="pm-stat-body">
+            <span className="pm-stat-value">{unreadCount}</span>
+            <span className="pm-stat-label">Unread messages</span>
+            <span className="pm-stat-hint">{unreadCount ? 'Waiting for a reply' : 'All caught up'}</span>
+          </div>
+        </div>
+        <div className={`pm-stat ${openCount ? 'pm-tone-red' : 'pm-tone-green'}`}>
+          <span className="pm-stat-icon"><Icon name="alert" size={18} /></span>
+          <div className="pm-stat-body">
+            <span className="pm-stat-value">{openCount}</span>
+            <span className="pm-stat-label">Students flagged</span>
+            <span className="pm-stat-hint">Open attention reports</span>
+          </div>
+        </div>
+        <div className={`pm-stat ${criticalCount ? 'pm-tone-red' : 'pm-tone-violet'}`}>
+          <span className="pm-stat-icon"><Icon name="alertTriangle" size={18} /></span>
+          <div className="pm-stat-body">
+            <span className="pm-stat-value">{criticalCount}</span>
+            <span className="pm-stat-label">Critical flags</span>
+            <span className="pm-stat-hint">Need urgent follow-up</span>
+          </div>
+        </div>
+      </div>
+
       {msg && <div className={`alert ${msgError ? 'alert-error' : 'alert-info'}`}>{msg}</div>}
 
-      <div className="fp-split">
-        <div className="fp-card">
+      <div className="fp-split fp-messaging">
+        <div className="pm-panel">
           <div className="fp-section-head" style={{ margin: '0 0 12px' }}>
             <div>
               <h2 className="fp-section-title" style={{ fontSize: 15 }}>Family threads</h2>
               <p className="fp-section-sub">Choose a family to read and reply.</p>
             </div>
-            <button className="btn btn-ghost btn-sm" onClick={loadThreads} disabled={threadsLoading}>Refresh</button>
+            <div className="fp-row">
+              <Link className="btn btn-outline btn-sm" to={portalPath + '/chat'}>Open conversations</Link>
+              <button className="btn btn-ghost btn-sm" onClick={loadThreads} disabled={threadsLoading}>Refresh</button>
+            </div>
           </div>
 
           {threadsLoading ? (
@@ -289,7 +338,7 @@ export default function FamilyPortal() {
           )}
         </div>
 
-        <div className="fp-card">
+        <div className="pm-panel fp-conversation">
           <div className="fp-section-head" style={{ margin: '0 0 12px' }}>
             <div>
               <h2 className="fp-section-title" style={{ fontSize: 15 }}>
@@ -412,7 +461,7 @@ export default function FamilyPortal() {
           <div className="fp-skeleton" />
         </div>
       ) : filteredAttention.length === 0 ? (
-        <div className="fp-card">
+        <div className="pm-panel">
           <div className="fp-empty">
             <div className="fp-empty-icon" aria-hidden="true">✅</div>
             <div className="fp-empty-title">No students need attention</div>

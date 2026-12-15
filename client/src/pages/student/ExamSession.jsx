@@ -4,6 +4,13 @@ import api, { WS_URL } from '../../api';
 import { useAuth } from '../../context/AuthContext';
 import ExamCalculator from '../../components/ExamCalculator';
 import CalculatorUnlock from '../../components/CalculatorUnlock';
+import {
+  setExamActive,
+  markShellAlive,
+  onShellLifecycle,
+  onShellFlush,
+  nativeLifecycleEvent
+} from '../../utils/examShell';
 import '../pages.css';
 
 export default function ExamSession() {
@@ -78,6 +85,20 @@ export default function ExamSession() {
       api.post('/exams/proctor/events', { sessionId: sid, events: [{ type, ...extra }] }).catch(() => {});
     }
   }, [sendWS]);
+
+  // Push what is on screen to the server immediately. The native shell asks for
+  // this before Windows closes the app and whenever focus is taken away, on top
+  // of the regular five-second sync. Never throws: a failed flush keeps the
+  // answers in state and the next sync retries them.
+  const flushAnswers = useCallback(() => {
+    const sid = sessionDataRef.current?.session?._id;
+    if (!sid || submittedRef.current) return Promise.resolve();
+    return api.post('/exams/sync', {
+      sessionId: sid,
+      elapsedSeconds: syncCounterRef.current,
+      answers: answersRef.current
+    }).catch(() => {});
+  }, []);
 
   // The single submit path, declared before anything that can trigger it and
   // reading the live answers from a ref rather than a captured snapshot.
@@ -249,6 +270,9 @@ export default function ExamSession() {
       if (now - lastSyncRef.current < 5000) return;
       lastSyncRef.current = now;
       syncCounterRef.current++;
+      // A cheap liveness stamp for the shell's forced-exit report: if this app
+      // is killed, the next launch can say how recently the paper was alive.
+      markShellAlive();
       const sid = sessionDataRef.current?.session?._id;
       if (sid) {
         setSyncStatus('syncing');
@@ -368,6 +392,54 @@ export default function ExamSession() {
     };
   }, [data, submitted, recordViolation, resetIdleTimer, handleInteract]);
 
+  // Tell the native exam shell that a paper is on screen. In a browser every
+  // helper here is a no-op. This is what turns on the kiosk window,
+  // always-on-top, the close guard and the app-switch block while the paper is
+  // open; it is cleared on submit and unmount so the machine is never trapped.
+  useEffect(() => {
+    if (!data || submitted) return;
+    const proctorOn = data.exam?.proctorEnabled !== false;
+    if (proctorOn && data.exam?.requireProctorExtension === true && extensionState !== 'present') return;
+    if (proctorOn && !data.session?.monitoringConsentAt && !monitoringAck) return;
+    setExamActive(true, {
+      sessionId: data.session?._id,
+      examId: data.session?.examId || data.exam?._id || examId,
+      studentId:
+        data.session?.studentId ||
+        authSession?.student_id ||
+        authSession?.student?.student_id,
+      authToken: localStorage.getItem('token') || authSession?.token || '',
+      proctorEnabled: proctorOn
+    });
+  }, [data, submitted, monitoringAck, extensionState, authSession, examId]);
+
+  // Leaving the page (submit, route change or the result screen) drops the
+  // native guard. Deliberately no dependencies: this is unmount only.
+  useEffect(() => () => setExamActive(false), []);
+
+  // Native shell observations and its flush request. The page already reports
+  // blur/minimize/visibility itself, so nativeLifecycleEvent returns null for
+  // those; they still trigger an immediate save. Shell-only signals (refused
+  // close, blocked shortcut, popup, second launch) go to the same proctoring
+  // catalogue as a page event.
+  useEffect(() => {
+    if (!data || submitted) return undefined;
+    const offLifecycle = onShellLifecycle((kind) => {
+      if (kind === 'screen-lock' || kind === 'suspend' || kind === 'session-end'
+        || kind === 'blur' || kind === 'minimize' || kind === 'hide') {
+        flushAnswers();
+        return;
+      }
+      const event = nativeLifecycleEvent(kind);
+      if (event) reportEvent(event.type, { detail: event.detail });
+    });
+    const offFlush = onShellFlush(() => flushAnswers());
+    return () => {
+      offLifecycle();
+      offFlush();
+    };
+  }, [data, submitted, flushAnswers, reportEvent]);
+
   const acknowledgeMonitoring = async () => {
     const sid = sessionDataRef.current?.session?._id;
     try {
@@ -445,6 +517,9 @@ export default function ExamSession() {
           <p className="text-muted" style={{ fontSize: 13, marginBottom: 14 }}>
             This exam is monitored. Your activity — switching tabs or windows, opening other pages,
             copying or pasting, blocked shortcuts and going idle — is recorded and reported to your invigilator.
+            If this device has a camera, it is checked for phones being used to photograph the paper, and a
+            still image of a detected phone is attached to your exam record. If the camera is covered,
+            blocked, frozen or switched off during the exam, that is also reported to the invigilator.
           </p>
           <p className="text-muted" style={{ fontSize: 13, marginBottom: 18 }}>
             Nothing is decided automatically from this record; your invigilator reviews it. By starting you
@@ -527,6 +602,40 @@ export default function ExamSession() {
           Proctoring active. Tab-switching, window changes, copying, paste, blocked shortcuts and prolonged idle
           are recorded and reported to your invigilator — for review, not automatic penalties.
         </div>
+      )}
+
+      {data.reference && (
+        <section className="glass card" style={{ marginBottom: 20 }}>
+          <div className="flex items-center gap-3 mb-3">
+            <div style={{ fontSize: 20 }}>📄</div>
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 15 }}>
+                {data.reference.title || (data.reference.type === 'constants' ? 'Constants and formulas' : 'Reading passage')}
+              </div>
+              <div className="text-muted" style={{ fontSize: 12 }}>
+                Reference material for this paper
+              </div>
+            </div>
+          </div>
+          {data.reference.content && (
+            <div style={{
+              whiteSpace: 'pre-wrap', lineHeight: 1.7, fontSize: 14,
+              background: 'rgba(148,163,184,.12)', borderRadius: 8, padding: '12px 16px'
+            }}>
+              {data.reference.content}
+            </div>
+          )}
+          {data.reference.constants && (
+            <div style={{
+              marginTop: data.reference.content ? 12 : 0,
+              whiteSpace: 'pre-wrap', lineHeight: 1.7, fontSize: 14,
+              fontFamily: 'monospace', background: 'rgba(148,163,184,.12)',
+              borderRadius: 8, padding: '12px 16px'
+            }}>
+              {data.reference.constants}
+            </div>
+          )}
+        </section>
       )}
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>

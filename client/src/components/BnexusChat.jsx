@@ -5,6 +5,55 @@ import useVoiceSession from './useVoiceSession';
 import BnexusVoiceOverlay from './BnexusVoice';
 import './bnexus.css';
 
+// The personal memory fields the user can edit. The server also learns a few of
+// these automatically from explicit self-description ("call me Sam", "reply in
+// Amharic", "remember that ...").
+const DEFAULT_MEMORY = {
+  name: '',
+  preferredName: '',
+  job: '',
+  hobbies: '',
+  goals: '',
+  subjects: '',
+  language: '',
+  responseStyle: '',
+  notes: '',
+  model: '',
+  facts: []
+};
+
+const MEMORY_FIELDS = [
+  { key: 'name', label: 'Name', placeholder: 'Your full name' },
+  { key: 'preferredName', label: 'Preferred name', placeholder: 'What should I call you?' },
+  { key: 'job', label: 'Job / role', placeholder: 'e.g. Science teacher' },
+  { key: 'goals', label: 'Goals', placeholder: 'What are you working towards?' },
+  { key: 'hobbies', label: 'Interests', placeholder: 'e.g. football, reading' },
+  { key: 'subjects', label: 'Subjects', placeholder: 'e.g. physics, mathematics' }
+];
+
+const MEMORY_LANGUAGES = [
+  'Amharic', 'Afaan Oromoo', 'English', 'Spanish', 'French', 'Arabic',
+  'Somali', 'Tigrinya', 'Swahili', 'German', 'Italian', 'Chinese', 'Hindi'
+];
+
+const MEMORY_STYLES = [
+  ['concise', 'Short and to the point'],
+  ['detailed', 'Thorough, with explanation'],
+  ['step-by-step', 'Step by step'],
+  ['bullets', 'Short bullet points'],
+  ['simple', 'Simple, plain language'],
+  ['formal', 'Formal, professional tone'],
+  ['friendly', 'Warm, friendly tone']
+];
+
+function memoryState(memory) {
+  return {
+    ...DEFAULT_MEMORY,
+    ...memory,
+    facts: Array.isArray(memory?.facts) ? memory.facts : []
+  };
+}
+
 // Conversations are stored per user under one key. Each entry is a full thread
 // ({ id, title, messages }) so follow-up questions stay in the SAME history
 // until the user clicks "+ New Conversation". A legacy flat array is migrated
@@ -63,11 +112,12 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
   });
   const [input, setInput] = useState('');
   const [typing, setTyping] = useState(false);
-  const [memory, setMemory] = useState({ name: '', job: '', hobbies: '', notes: '' });
+  const [memory, setMemory] = useState(() => memoryState());
   const [showMemory, setShowMemory] = useState(false);
   const [conversations, setConversations] = useState(() => loadConversations(keyPrefix).conversations);
   const [convId, setConvId] = useState(() => loadConversations(keyPrefix).current);
   const [quickActions, setQuickActions] = useState([]);
+  const [insights, setInsights] = useState([]);
   const [acting, setActing] = useState(null);
   const [streaming, setStreaming] = useState(null);
   // The server's process steps ("Understanding request…", "Answering…") played as
@@ -220,12 +270,13 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
 
   useEffect(() => {
     api.post('/bnexus', { action: 'load_memory' }).then(res => {
-      if (res.data.memory) {
-        setMemory(res.data.memory);
-      }
+      if (res.data.memory) setMemory(memoryState(res.data.memory));
     }).catch(() => {});
     api.post('/bnexus', { action: 'quick_actions' }).then(res => {
       if (Array.isArray(res.data.actions)) setQuickActions(res.data.actions);
+    }).catch(() => {});
+    api.post('/bnexus', { action: 'insights' }).then(res => {
+      if (Array.isArray(res.data.items)) setInsights(res.data.items);
     }).catch(() => {});
   }, []);
 
@@ -454,6 +505,11 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
       setTyping(false);
       stopSteps();
       setSteps(null);
+      // The server may have learned something from this turn ("call me Sam").
+      // Refresh the local copy so the Memory & Personalization panel is current.
+      api.post('/bnexus', { action: 'load_memory' }).then(res => {
+        if (res.data.memory) setMemory(memoryState(res.data.memory));
+      }).catch(() => {});
     }
   };
 
@@ -509,8 +565,17 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
 
   const saveMemory = async () => {
     try {
-      await api.post('/bnexus', { action: 'save_memory', memory });
+      const res = await api.post('/bnexus', { action: 'save_memory', memory });
+      if (res.data.memory) setMemory(memoryState(res.data.memory));
       setShowMemory(false);
+    } catch {}
+  };
+
+  const forgetMemory = async () => {
+    if (!window.confirm('Clear everything BnexusAI remembers about you?')) return;
+    try {
+      const res = await api.post('/bnexus', { action: 'clear_memory' });
+      setMemory(memoryState(res.data.memory));
     } catch {}
   };
 
@@ -558,6 +623,22 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
                   ? 'I run on this school\'s real data. Ask about your marks and what to study, get homework help, or ask how anything in EduOS works.'
                   : 'I hold the whole school in view. Ask about marks, exams and performance, get insights, or ask how anything in EduOS works.'}
               </p>
+              {insights.length > 0 && (
+                <div className="bnexus-insights">
+                  {insights.slice(0, 4).map((it) => (
+                    <button
+                      key={it.id}
+                      className={`bnexus-insight-card tone-${it.tone || 'info'}`}
+                      disabled={isBusy}
+                      onClick={() => runText(it.prompt || it.title)}
+                    >
+                      <span className="bnexus-insight-title">{it.title}</span>
+                      <span className="bnexus-insight-body">{it.body}</span>
+                      <span className="bnexus-insight-cta">Ask BnexusAI</span>
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className="bnexus-suggestions">
                 {(quickActions.length ? quickActions : fallbackActions(userType)).map((a, i) => (
                   <button
@@ -621,17 +702,83 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
 
       {showMemory && (
         <div className="modal-overlay" style={{ alignItems: 'flex-start', overflowY: 'auto', padding: '32px 16px' }} onClick={() => setShowMemory(false)}>
-          <div className="modal glass" style={{ margin: 'auto', maxWidth: '100%' }} onClick={e => e.stopPropagation()}>
-            <h3 style={{ marginBottom: 16 }}>Memory & Personalization</h3>
-            {['name', 'job', 'hobbies', 'notes'].map(f => (
-              <div key={f} style={{ marginBottom: 12 }}>
-                <label className="lb" style={{ textTransform: 'capitalize' }}>{f}</label>
-                <input value={memory[f]} onChange={e => setMemory({ ...memory, [f]: e.target.value })} />
+          <div className="modal glass bnexus-memory-modal" onClick={e => e.stopPropagation()}>
+            <h3 style={{ marginBottom: 6 }}>Memory & Personalization</h3>
+            <p className="text-muted bnexus-memory-intro">
+              BnexusAI uses this to greet you, match your language and answer style, and keep your
+              goals in view. It never changes what you are allowed to do.
+            </p>
+
+            <div className="bnexus-memory-grid">
+              {MEMORY_FIELDS.map(field => (
+                <div key={field.key}>
+                  <label className="lb">{field.label}</label>
+                  <input
+                    value={memory[field.key] || ''}
+                    placeholder={field.placeholder}
+                    onChange={e => setMemory({ ...memory, [field.key]: e.target.value })}
+                  />
+                </div>
+              ))}
+
+              <div>
+                <label className="lb">Reply language</label>
+                <select
+                  value={memory.language || ''}
+                  onChange={e => setMemory({ ...memory, language: e.target.value })}
+                >
+                  <option value="">No preference</option>
+                  {memory.language && !MEMORY_LANGUAGES.includes(memory.language) && (
+                    <option value={memory.language}>{memory.language}</option>
+                  )}
+                  {MEMORY_LANGUAGES.map(language => (
+                    <option key={language} value={language}>{language}</option>
+                  ))}
+                </select>
               </div>
-            ))}
-            <div className="flex gap-2" style={{ justifyContent: 'flex-end' }}>
-              <button className="btn btn-ghost" onClick={() => setShowMemory(false)}>Cancel</button>
-              <button className="btn btn-primary" onClick={saveMemory}>Save</button>
+
+              <div>
+                <label className="lb">Answer style</label>
+                <select
+                  value={memory.responseStyle || ''}
+                  onChange={e => setMemory({ ...memory, responseStyle: e.target.value })}
+                >
+                  <option value="">No preference</option>
+                  {memory.responseStyle && !MEMORY_STYLES.some(([value]) => value === memory.responseStyle) && (
+                    <option value={memory.responseStyle}>{memory.responseStyle}</option>
+                  )}
+                  {MEMORY_STYLES.map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="bnexus-memory-notes">
+              <label className="lb">Notes</label>
+              <textarea
+                rows={3}
+                value={memory.notes || ''}
+                placeholder="Anything else you want me to keep in mind."
+                onChange={e => setMemory({ ...memory, notes: e.target.value })}
+              />
+            </div>
+
+            {Array.isArray(memory.facts) && memory.facts.length > 0 && (
+              <div className="bnexus-memory-facts">
+                <span className="lb">Learned automatically</span>
+                <ul>
+                  {memory.facts.map((fact, index) => <li key={`${index}-${fact}`}>{fact}</li>)}
+                </ul>
+              </div>
+            )}
+
+            <div className="bnexus-memory-actions">
+              <button className="btn btn-ghost" onClick={forgetMemory}>Forget everything</button>
+              <div className="flex gap-2">
+                <button className="btn btn-ghost" onClick={() => setShowMemory(false)}>Cancel</button>
+                <button className="btn btn-primary" onClick={saveMemory}>Save</button>
+              </div>
             </div>
           </div>
         </div>
@@ -818,13 +965,36 @@ function Block({ block }) {
           {String(block.body || '').split('\n').filter(Boolean).map((line, i) => <p key={i}>{line}</p>)}
         </div>
       );
+    case 'report':
+      return (
+        <div className="bnexus-report">
+          {block.title && <strong>{block.title}</strong>}
+          <p className="bnexus-report-meta">
+            {[block.role, block.generatedAt ? new Date(block.generatedAt).toLocaleString() : ''].filter(Boolean).join(' · ')}
+          </p>
+          {(block.sections || []).map((section, i) => (
+            <section key={i} className="bnexus-report-section">
+              <h6>{section.title}</h6>
+              {section.summary && <p>{section.summary}</p>}
+              {(section.blocks || []).map((b, j) => <Block key={j} block={b} />)}
+            </section>
+          ))}
+        </div>
+      );
     case 'action':
       return (
         <div className="bnexus-action">
           {block.title && <strong>{block.title}</strong>}
           <p>{block.body}</p>
-          {(block.actions || []).map((a, i) => a.kind === 'link' ? (
-            <a key={i} className="btn btn-primary btn-sm" href={a.href}>{a.label} →</a>
+          {(block.actions || []).map((a, i) => ['link', 'download'].includes(a.kind) ? (
+            <a
+              key={i}
+              className="btn btn-primary btn-sm"
+              href={a.href}
+              download={a.kind === 'download' ? (a.filename || '') : undefined}
+            >
+              {a.label} →
+            </a>
           ) : (
             <button key={i} className="btn btn-primary btn-sm" onClick={a.onClick || (() => {})}>{a.label}</button>
           ))}

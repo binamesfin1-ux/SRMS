@@ -29,6 +29,8 @@ const WORKSPACE_HOME = {
   academics: '/academics/dashboard',
   registrar: '/registrar/dashboard',
   cafeteria_manager: '/cafeteria/meal-station',
+  homeroom_teacher: '/teacher/dashboard',
+  subject_teacher: '/teacher/dashboard',
   parent: '/parent/dashboard',
   superadmin: '/superadmin/dashboard'
 };

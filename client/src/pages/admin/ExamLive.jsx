@@ -3,6 +3,7 @@ import { useParams, Link } from 'react-router-dom';
 import api, { WS_URL } from '../../api';
 import { useAuth } from '../../context/AuthContext';
 import { usePortalBase } from '../../utils/portal';
+import EvidenceThumb from '../../components/EvidenceThumb';
 import '../pages.css';
 
 import { labelOf, severityOf, severityTone, sourceLabel } from '../../utils/proctor';
@@ -228,6 +229,9 @@ export default function ExamLive() {
                               <EType key={i} type={ev.type} />
                             ))}
                           </div>
+                          {(row.cheatEvents || []).filter((ev) => ev.evidenceUrl).slice(-1).map((ev, i) => (
+                            <EvidenceThumb key={`ev-${i}`} url={ev.evidenceUrl} />
+                          ))}
                         </div>
                       ) : (
                         <span className="text-muted" style={{ color: '#10b981' }}>Clean</span>
@@ -284,6 +288,7 @@ function TimelineView({ timeline, loading, onRefresh }) {
                   {e.title && <div className="text-muted" style={{ fontSize: 11 }}>{e.title}</div>}
                   {e.keyCombo && <div className="text-muted" style={{ fontSize: 11 }}>Keys: {e.keyCombo}</div>}
                   {e.detail && <div className="text-muted" style={{ fontSize: 11 }}>{e.detail}</div>}
+                  {e.evidenceUrl && <div style={{ marginTop: 6 }}><EvidenceThumb url={e.evidenceUrl} /></div>}
                 </td>
               </tr>
             ))}

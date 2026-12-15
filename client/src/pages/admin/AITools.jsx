@@ -9,22 +9,36 @@ import '../pages.css';
 const TABS = [
   { key: 'chat', label: 'AI Chat' },
   { key: 'lesson', label: 'Lesson Plan' },
-  { key: 'summarize', label: 'Notes Summarizer' },
   { key: 'feedback', label: 'Grading Feedback' },
-  { key: 'insights', label: 'Performance Insights' },
-  { key: 'translate', label: 'Translate' }
+  { key: 'insights', label: 'Performance Insights' }
 ];
 
-const LANGUAGES = [
-  { value: 'am', label: 'Amharic' },
-  { value: 'om', label: 'Afaan Oromoo' },
-  { value: 'en', label: 'English' },
-  { value: 'es', label: 'Spanish' },
-  { value: 'fr', label: 'French' }
-];
+// Each role only sees the tools it is meant to use. Directors keep the two
+// oversight tools (chat and performance insights); teachers get the classroom
+// helpers (lesson plans and grading feedback). Notes summarising and translation
+// belong to the student workspace, so they are never offered here.
+const ROLE_TABS = {
+  admin: ['chat', 'insights'],
+  director: ['chat', 'insights'],
+  homeroom_teacher: ['chat', 'lesson', 'feedback'],
+  subject_teacher: ['chat', 'lesson', 'feedback'],
+  academics: ['chat', 'insights'],
+  registrar: ['chat'],
+  cafeteria_manager: ['chat']
+};
+
+const ROLE_BLURB = {
+  admin: 'Ask BnexusAI anything, or review school performance insights.',
+  director: 'Ask BnexusAI anything, or review school performance insights.',
+  homeroom_teacher: 'Ask BnexusAI anything, build a lesson plan, or grade student work with feedback.',
+  subject_teacher: 'Ask BnexusAI anything, build a lesson plan, or grade student work with feedback.'
+};
 
 export default function AITools() {
   const { session } = useAuth();
+  const role = session?.role;
+  const allowedKeys = ROLE_TABS[role] || ['chat'];
+  const tabs = TABS.filter(t => allowedKeys.includes(t.key));
   const [tab, setTab] = useState('chat');
   const [model, setModel] = useState('');
   const [aiStatus, setAiStatus] = useState(null);
@@ -35,11 +49,6 @@ export default function AITools() {
   const [lp, setLp] = useState({ subject: '', grade: '', topic: '', duration: 40 });
   const [lpTable, setLpTable] = useState('');
 
-  // Summarizer form
-  const [smText, setSmText] = useState('');
-  const [smStyle, setSmStyle] = useState('summary');
-  const [smOut, setSmOut] = useState('');
-
   // Feedback form
   const [fb, setFb] = useState({ question: '', studentAnswer: '', rubric: '' });
   const [fbOut, setFbOut] = useState(null);
@@ -49,11 +58,6 @@ export default function AITools() {
   const [inGrade, setInGrade] = useState('');
   const [inSection, setInSection] = useState('');
   const [inOut, setInOut] = useState('');
-
-  // Translate form
-  const [trText, setTrText] = useState('');
-  const [trLang, setTrLang] = useState('am');
-  const [trOut, setTrOut] = useState('');
 
   useEffect(() => {
     api.get('/ai/status').then(res => setAiStatus(res.data)).catch(() => {});
@@ -90,8 +94,7 @@ export default function AITools() {
         <div>
           <h2 className="page-title">AI Tools</h2>
           <p style={{ fontSize: 13, color: 'var(--text-muted)', margin: 0 }}>
-            Ask the BnexusAI assistant anything, or use the helpers for lesson plans, summaries, grading
-            feedback, insights and translation.
+            {ROLE_BLURB[role] || 'Ask the BnexusAI assistant anything.'}
             {offline && ' The AI is currently offline.'}
           </p>
         </div>
@@ -99,7 +102,7 @@ export default function AITools() {
       </div>
 
       <div className="flex flex-wrap gap-2" style={{ marginBottom: 16 }}>
-        {TABS.map(t => (
+        {tabs.map(t => (
           <button
             key={t.key}
             className={`btn btn-sm ${tab === t.key ? 'btn-primary' : 'btn-ghost'}`}
@@ -152,34 +155,6 @@ export default function AITools() {
               <div style={{ marginTop: 16 }} dangerouslySetInnerHTML={{ __html: sanitizeHtml(lpTable) }} />
               <button className="btn btn-outline btn-sm" style={{ marginTop: 12 }} onClick={() => downloadHtml(lpTable, 'lesson-plan.html')}>Download as HTML</button>
             </>
-          )}
-        </div>
-      )}
-
-      {tab === 'summarize' && (
-        <div className="glass card" style={{ marginBottom: 16 }}>
-          <div className="panel-title">Summarise Notes</div>
-          <div className="flex flex-wrap gap-4" style={{ alignItems: 'flex-end', marginBottom: 10 }}>
-            <div style={{ width: 220 }}>
-              <label className="ai-label">Output style</label>
-              <select value={smStyle} onChange={e => setSmStyle(e.target.value)}>
-                <option value="summary">Short summary</option>
-                <option value="bullets">Bullet points</option>
-                <option value="simplify">Simplify / easier language</option>
-              </select>
-            </div>
-          </div>
-          <textarea rows={6} value={smText} onChange={e => setSmText(e.target.value)} placeholder="Paste the notes or textbook passage here…" style={{ width: '100%', marginBottom: 10 }} />
-          <button className="btn btn-primary" disabled={busy || !smText.trim()} onClick={() => run(async () => {
-            const res = await api.post('/ai/summarize', { text: smText, style: smStyle });
-            setSmOut(res.data.reply);
-          })}>
-            {busy ? 'Summarising…' : 'Summarise'}
-          </button>
-          {smOut && (
-            <div style={{ marginTop: 16, padding: 14, borderRadius: 10, background: 'rgba(255,255,255,.06)', fontSize: 14, lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
-              {smOut}
-            </div>
           )}
         </div>
       )}
@@ -252,32 +227,6 @@ export default function AITools() {
           {inOut && (
             <div style={{ marginTop: 16, padding: 14, borderRadius: 10, background: 'rgba(255,255,255,.06)', fontSize: 14, lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
               {inOut}
-            </div>
-          )}
-        </div>
-      )}
-
-      {tab === 'translate' && (
-        <div className="glass card" style={{ marginBottom: 16 }}>
-          <div className="panel-title">Translate</div>
-          <div className="flex flex-wrap gap-4" style={{ alignItems: 'flex-end', marginBottom: 10 }}>
-            <div style={{ width: 220 }}>
-              <label className="ai-label">Translate to</label>
-              <select value={trLang} onChange={e => setTrLang(e.target.value)}>
-                {LANGUAGES.map(l => <option key={l.value} value={l.value}>{l.label}</option>)}
-              </select>
-            </div>
-          </div>
-          <textarea rows={5} value={trText} onChange={e => setTrText(e.target.value)} placeholder="Text to translate (e.g. a note, a letter to parents, a short announcement)…" style={{ width: '100%', marginBottom: 10 }} />
-          <button className="btn btn-primary" disabled={busy || !trText.trim()} onClick={() => run(async () => {
-            const res = await api.post('/ai/translate', { text: trText, targetLang: trLang });
-            setTrOut(res.data.reply);
-          })}>
-            {busy ? 'Translating…' : 'Translate'}
-          </button>
-          {trOut && (
-            <div style={{ marginTop: 16, padding: 14, borderRadius: 10, background: 'rgba(255,255,255,.06)', fontSize: 14, lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
-              {trOut}
             </div>
           )}
         </div>

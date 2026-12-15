@@ -3,6 +3,7 @@ import { useAuth } from '../../../context/AuthContext';
 import { useRoleFlags } from '../../../utils/portal';
 import Icon from '../../../components/Icon';
 import api, { WS_URL } from '../../../api';
+import EvidenceThumb from '../../../components/EvidenceThumb';
 import ExamDetailDrawer from './ExamDetailDrawer';
 import { labelOf, severityOf, severityTone, sourceLabel } from '../../../utils/proctor';
 import './examOversight.css';
@@ -54,6 +55,7 @@ function TimelineView({ timeline, loading, onRefresh }) {
               <span className="exam-ov-card__item-title">{ev.name || ev.studentId} · {labelOf(ev.type)}</span>
               <span className="exam-ov-card__item-sub">{ev.studentId}{ev.grade ? ` · Grade ${ev.grade}` : ''}{ev.section ? ` · Sec ${ev.section}` : ''} · {sourceLabel(ev.source)} · {ev.at ? new Date(ev.at).toLocaleString() : '—'}</span>
               {(ev.detail || ev.note) && <span className="exam-ov-card__item-sub">{ev.detail || ev.note}</span>}
+              {ev.evidenceUrl && <span style={{ marginTop: 6 }}><EvidenceThumb url={ev.evidenceUrl} /></span>}
             </div>
             <EType type={ev.type} />
           </div>
@@ -527,6 +529,11 @@ export default function ExamOversight() {
                                 <span className={`exam-ov-chip ${row.cheatFlags > 3 ? 'exam-ov-chip--red' : row.cheatFlags > 0 ? 'exam-ov-chip--amber' : 'exam-ov-chip--green'}`}>
                                   {row.cheatFlags || 0} {row.cheatFlags === 1 ? 'flag' : 'flags'}
                                 </span>
+                                {(row.cheatEvents || []).filter((ev) => ev.evidenceUrl).slice(-1).map((ev, i) => (
+                                  <div key={`ev-${i}`} style={{ marginTop: 6 }}>
+                                    <EvidenceThumb url={ev.evidenceUrl} />
+                                  </div>
+                                ))}
                               </td>
                               <td><button className="exam-ov-btn" onClick={() => flagSession(row)}><Icon name="shield" size={14} /> Flag</button></td>
                             </tr>

@@ -13,6 +13,7 @@ function homeFor(session) {
   if (session.portal === 'parent') return '/parent/dashboard';
   if (session.portal === 'applicant') return '/applicant';
   if (session.portal === 'superadmin') return '/superadmin/dashboard';
+  if (session.role === 'homeroom_teacher' || session.role === 'subject_teacher') return '/teacher/dashboard';
   return '/admin/dashboard';
 }
 

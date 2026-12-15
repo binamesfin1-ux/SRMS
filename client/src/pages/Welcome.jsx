@@ -103,7 +103,7 @@ const modules = [
     icon: 'grad',
     title: 'Academics & Curriculum',
     tag: 'Owned by the academic coordinator',
-    body: 'The academic coordinator owns the structure of the school: subjects per grade and stream, EES weighting for grades 11–12, pass marks, grade scales, academic years, terms and semesters.',
+    body: 'The academic coordinator owns the structure of each school: subjects for every grade from 1 to 12, streams where they apply, EES weighting for grades 11–12, pass marks, grade scales, academic years, terms and semesters.',
     points: ['Subject catalogue per grade and stream', 'Pass rules and grade scales', 'Curriculum coverage per class', 'Academic years, terms and semesters']
   },
   {
@@ -286,8 +286,8 @@ const faqs = [
     a: 'Yes. Records live centrally rather than on individual machines, which is what makes the same number visible to every role and what makes backup and recovery possible.'
   },
   {
-    q: 'Can the platform run inside the school network?',
-    a: 'Yes. EduOS is a self-hosted web application: the server and database run on a machine the school controls, and staff devices connect to it over the local network or the internet.'
+    q: 'Can EduOS run inside a school network?',
+    a: 'Yes. EduOS can be deployed as a self-hosted web application: the server and database run on infrastructure the school controls, and staff devices connect over the local network or the internet.'
   }
 ];
 
@@ -309,11 +309,11 @@ const contactCards = [
     action: 'Open developer profile'
   },
   {
-    icon: 'pin',
-    label: 'School office',
-    value: 'Nejo Ifa Boru Secondary School',
-    detail: 'Nejo, Oromia, Ethiopia. Students and families should contact their school administrator first for account and result queries.',
-    action: 'Nejo, Oromia, Ethiopia'
+    icon: 'building',
+    label: 'Your school office',
+    value: 'Every school, its own workspace',
+    detail: 'Each school manages its own accounts, results and family access. Contact your school administrator first for account and result queries.',
+    action: 'Managed by each school'
   },
   {
     icon: 'key',
@@ -435,16 +435,17 @@ export default function Welcome() {
       <header className="w-hero">
         <div className="container w-hero-grid">
           <div className="w-hero-copy fade-up delay-1">
-            <span className="w-badge"><span className="w-badge-dot" /> School operations, documented end to end</span>
+            <span className="w-badge"><span className="w-badge-dot" /> Multi-school SaaS · Grades 1–12</span>
             <h1 className="w-hero-title">
               Every result. Every decision.<br />
               <span className="grad-hl">One accountable record.</span>
             </h1>
             <p className="w-hero-lead">
-              EduOS is the operating system for a secondary school. It runs the subject
-              catalogue, the exam room, the marks grid, the report card and the conversation
-              with families — and it keeps a record of where every number came from, so a
-              disputed mark is answered with evidence instead of an argument.
+              EduOS is a multi-school operating system for every grade from 1 to 12. It runs
+              the subject catalogue, the exam room, the marks grid, the report card and the
+              conversation with families across every school on the platform — and it keeps a
+              record of where every number came from, so a disputed mark is answered with
+              evidence instead of an argument.
             </p>
             <p className="w-hero-sub">
               Each staff member gets a workspace built for their job, and nobody sees more than
@@ -472,7 +473,7 @@ export default function Welcome() {
             <div
               className="w-ledger"
               role="img"
-              aria-label="Illustrative mark ledger showing a grade 11 mathematics score of 87.5 calculated from an exam, with a correction from 82 and both teachers notified."
+              aria-label="Illustrative mark ledger showing a grade 8 mathematics score of 87.5 calculated from an exam, with a correction from 82 and both teachers notified."
             >
               <div className="w-ledger-top">
                 <span className="w-ledger-title"><Icon name="clipboardList" size={15} /> Mark ledger</span>
@@ -483,7 +484,7 @@ export default function Welcome() {
                 <span className="w-student-avatar">HT</span>
                 <span className="w-student-meta">
                   <b>Hana Tesfaye</b>
-                  <span>Grade 11 · Natural Science</span>
+                  <span>Grade 8 · Section A</span>
                 </span>
                 <span className="w-student-subject">Mathematics</span>
               </div>
@@ -527,8 +528,8 @@ export default function Welcome() {
         </div>
 
         <div className="container w-trust">
-          <span className="w-trust-label">Designed with and running at</span>
-          <span className="w-trust-school"><BrandMark size={18} /> Nejo Ifa Boru Secondary School</span>
+          <span className="w-trust-label">Built for schools of every size</span>
+          <span className="w-trust-school"><BrandMark size={18} /> Multi-school SaaS · Grades 1–12</span>
           <span className="w-trust-sep">·</span>
           <span className="w-trust-item"><Icon name="zap" size={14} /> No installation on staff devices</span>
           <span className="w-trust-sep">·</span>
@@ -945,11 +946,11 @@ export default function Welcome() {
               <span className="brand-grad">EduOS</span>
             </Link>
             <p>
-              A school result management system built around the academic year — curriculum,
-              exams, marks, report cards, families and the audit trail that connects them.
+              A multi-school SaaS platform for every grade from 1 to 12 — curriculum, exams,
+              marks, report cards, families and the audit trail that connects them.
             </p>
             <span className="w-footer-by">
-              Created by <Link to="/developer">Biniam Mesfin</Link> for Nejo Ifa Boru Secondary School.
+              Created by <Link to="/developer">Biniam Mesfin</Link>, a student at Nejo Ifa Boru.
             </span>
           </div>
 
@@ -970,15 +971,15 @@ export default function Welcome() {
             <h4>Contact</h4>
             <ul>
               <li><a href="mailto:binamesfin1@gmail.com">binamesfin1@gmail.com</a></li>
-              <li><a href="#contact">School office details</a></li>
-              <li><span className="w-footer-muted">Nejo, Oromia, Ethiopia</span></li>
+              <li><a href="#contact">Support &amp; school onboarding</a></li>
+              <li><span className="w-footer-muted">Based in Nejo, Oromia, Ethiopia</span></li>
             </ul>
           </div>
         </div>
 
         <div className="container w-footer-bottom">
-          <span>© {new Date().getFullYear()} EduOS · Student Result Management System</span>
-          <span>Built with React, Node.js and MongoDB · Runs locally or on the school network</span>
+          <span>© {new Date().getFullYear()} EduOS · Multi-School Management Platform</span>
+          <span>Built with React, Node.js and MongoDB · Cloud or school-network deployment</span>
         </div>
       </footer>
     </div>

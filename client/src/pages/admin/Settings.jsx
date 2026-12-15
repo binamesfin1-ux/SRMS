@@ -82,6 +82,14 @@ const SEARCH_ENTRIES = [
     label: 'Configuration health',
     description: 'Check duplicate subject configurations and school details.',
     keywords: 'health duplicate subjects school identifier record'
+  },
+  {
+    id: 'ai-provider',
+    section: 'advanced',
+    anchor: 'set-ai-title',
+    label: 'AI provider',
+    description: 'Use the shared platform model or bring this school’s own API key.',
+    keywords: 'ai provider api key openai anthropic gemini deepseek groq model bnexus'
   }
 ];
 
@@ -777,6 +785,7 @@ export default function Settings() {
                 lastSaved={lastSaved}
                 isDirector={isDirector}
                 base={base}
+                onSaved={markSaved}
               />
             )}
           </main>

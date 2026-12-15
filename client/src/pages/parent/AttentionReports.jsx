@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../../api';
+import Icon from '../../components/Icon';
 import '../pages.css';
+import '../../components/premium.css';
 import './familyPortal.css';
 
 const TYPE_META = {
@@ -103,33 +105,59 @@ export default function ParentAttentionReports() {
   }, [filtered]);
 
   return (
-    <div className="page fade-in">
-      <section className="fp-hero">
-        <div className="fp-hero-kicker">Automatic reports</div>
-        <h1>Attention reports</h1>
-        <p>
-          The school system checks attendance and marks every day. When a child needs support,
-          a report appears here with what happened and what you can do next — no request needed.
-        </p>
-        <div className="fp-hero-stats">
-          <div className="fp-hero-stat">
-            <b style={{ color: openCount ? 'var(--danger)' : 'var(--accent)' }}>{openCount}</b>
-            <span>Open reports</span>
-          </div>
-          <div className="fp-hero-stat">
-            <b style={{ color: criticalCount ? 'var(--danger)' : undefined }}>{criticalCount}</b>
-            <span>Critical</span>
-          </div>
-          <div className="fp-hero-stat">
-            <b>{acknowledgedCount}</b>
-            <span>Acknowledged</span>
-          </div>
-          <div className="fp-hero-stat">
-            <b>{children.length}</b>
-            <span>{children.length === 1 ? 'Child linked' : 'Children linked'}</span>
+    <div className="pm-page fade-in">
+      <section className="pm-hero">
+        <div className="pm-hero-copy">
+          <span className="pm-kicker"><span className="pm-kicker-dot" />Automatic reports</span>
+          <h1 className="pm-title">Attention reports</h1>
+          <p className="pm-subtitle">
+            The school system checks attendance and marks every day. When a child needs support,
+            a report appears here with what happened and what you can do next — no request needed.
+          </p>
+          <div className="pm-chips">
+            <span className={`pm-chip ${openCount ? 'is-warning' : 'is-ok'}`}>
+              <Icon name={openCount ? 'alert' : 'checkCircle'} size={13} />
+              {openCount ? `${openCount} open` : 'All reviewed'}
+            </span>
+            <span className="pm-chip">{children.length} {children.length === 1 ? 'child' : 'children'} linked</span>
           </div>
         </div>
       </section>
+
+      <div className="pm-stat-grid">
+        <div className={`pm-stat ${openCount ? 'pm-tone-red' : 'pm-tone-green'}`}>
+          <span className="pm-stat-icon"><Icon name={openCount ? 'alert' : 'checkCircle'} size={18} /></span>
+          <div className="pm-stat-body">
+            <span className="pm-stat-value">{openCount}</span>
+            <span className="pm-stat-label">Open reports</span>
+            <span className="pm-stat-hint">{openCount ? 'Need your reply' : 'Everything reviewed'}</span>
+          </div>
+        </div>
+        <div className={`pm-stat ${criticalCount ? 'pm-tone-red' : 'pm-tone-green'}`}>
+          <span className="pm-stat-icon"><Icon name="alertTriangle" size={18} /></span>
+          <div className="pm-stat-body">
+            <span className="pm-stat-value">{criticalCount}</span>
+            <span className="pm-stat-label">Critical</span>
+            <span className="pm-stat-hint">Highest severity</span>
+          </div>
+        </div>
+        <div className="pm-stat pm-tone-blue">
+          <span className="pm-stat-icon"><Icon name="checkCircle" size={18} /></span>
+          <div className="pm-stat-body">
+            <span className="pm-stat-value">{acknowledgedCount}</span>
+            <span className="pm-stat-label">Acknowledged</span>
+            <span className="pm-stat-hint">Already seen by you</span>
+          </div>
+        </div>
+        <div className="pm-stat pm-tone-violet">
+          <span className="pm-stat-icon"><Icon name="users" size={18} /></span>
+          <div className="pm-stat-body">
+            <span className="pm-stat-value">{children.length}</span>
+            <span className="pm-stat-label">{children.length === 1 ? 'Child linked' : 'Children linked'}</span>
+            <span className="pm-stat-hint">Students on this account</span>
+          </div>
+        </div>
+      </div>
 
       {err && <div className="alert alert-error">{err}</div>}
 

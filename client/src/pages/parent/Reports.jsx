@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../../api';
+import Icon from '../../components/Icon';
 import ReportCardDocument from '../../components/report/ReportCardDocument';
 import '../pages.css';
+import '../../components/premium.css';
 import './familyPortal.css';
 
 const TYPE_LABEL = {
@@ -44,29 +46,52 @@ export default function ParentReports() {
   const selectedCard = cards.find(card => card._id === openCardId) || cards[0] || null;
 
   return (
-    <div className="page fade-in">
-      <section className="fp-hero">
-        <div className="fp-hero-kicker">Records</div>
-        <h1>Reports</h1>
-        <p>
-          The official report cards the school has published for your children, plus the
-          automatic attention reports that explain where support may be needed.
-        </p>
-        <div className="fp-hero-stats">
-          <div className="fp-hero-stat">
-            <b>{cards.length}</b>
-            <span>Published report cards</span>
-          </div>
-          <div className="fp-hero-stat">
-            <b style={{ color: openCards.length ? 'var(--danger)' : 'var(--accent)' }}>{openCards.length}</b>
-            <span>Open attention reports</span>
-          </div>
-          <div className="fp-hero-stat">
-            <b>{children.length}</b>
-            <span>{children.length === 1 ? 'Child linked' : 'Children linked'}</span>
+    <div className="pm-page fade-in">
+      <section className="pm-hero">
+        <div className="pm-hero-copy">
+          <span className="pm-kicker"><span className="pm-kicker-dot" />Records</span>
+          <h1 className="pm-title">Reports</h1>
+          <p className="pm-subtitle">
+            The official report cards the school has published for your children, plus the
+            automatic attention reports that explain where support may be needed.
+          </p>
+          <div className="pm-chips">
+            <span className="pm-chip is-accent"><Icon name="award" size={13} />{cards.length} published</span>
+            <span className={`pm-chip ${openCards.length ? 'is-warning' : 'is-ok'}`}>
+              <Icon name={openCards.length ? 'alert' : 'checkCircle'} size={13} />
+              {openCards.length ? `${openCards.length} open reports` : 'Nothing open'}
+            </span>
+            <span className="pm-chip">{children.length} {children.length === 1 ? 'child' : 'children'} linked</span>
           </div>
         </div>
       </section>
+
+      <div className="pm-stat-grid">
+        <div className="pm-stat pm-tone-violet">
+          <span className="pm-stat-icon"><Icon name="award" size={18} /></span>
+          <div className="pm-stat-body">
+            <span className="pm-stat-value">{cards.length}</span>
+            <span className="pm-stat-label">Published report cards</span>
+            <span className="pm-stat-hint">Official school records</span>
+          </div>
+        </div>
+        <div className={`pm-stat ${openCards.length ? 'pm-tone-amber' : 'pm-tone-green'}`}>
+          <span className="pm-stat-icon"><Icon name={openCards.length ? 'alert' : 'checkCircle'} size={18} /></span>
+          <div className="pm-stat-body">
+            <span className="pm-stat-value">{openCards.length}</span>
+            <span className="pm-stat-label">Open attention reports</span>
+            <span className="pm-stat-hint">{openCards.length ? 'Still need your reply' : 'All reviewed'}</span>
+          </div>
+        </div>
+        <div className="pm-stat pm-tone-blue">
+          <span className="pm-stat-icon"><Icon name="users" size={18} /></span>
+          <div className="pm-stat-body">
+            <span className="pm-stat-value">{children.length}</span>
+            <span className="pm-stat-label">{children.length === 1 ? 'Child linked' : 'Children linked'}</span>
+            <span className="pm-stat-hint">Students on this account</span>
+          </div>
+        </div>
+      </div>
 
       <div className="fp-section-head">
         <div>

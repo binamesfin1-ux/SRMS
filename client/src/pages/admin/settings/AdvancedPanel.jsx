@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import Icon from '../../../components/Icon';
+import AISettingsPanel from './AISettingsPanel';
 
 function formatWhen(value) {
   if (!value) return 'Not recorded yet';
@@ -15,7 +16,7 @@ function formatWhen(value) {
   });
 }
 
-export default function AdvancedPanel({ school, session, stats, subjects, lastSaved, isDirector, base }) {
+export default function AdvancedPanel({ school, session, stats, subjects, lastSaved, isDirector, base, onSaved }) {
   const duplicateGroups = useMemo(() => {
     const groups = new Map();
     for (const subject of subjects) {
@@ -105,6 +106,10 @@ export default function AdvancedPanel({ school, session, stats, subjects, lastSa
           </ul>
         )}
       </div>
+
+      {isDirector && base === '/admin' && (
+        <AISettingsPanel onSaved={onSaved} />
+      )}
 
       <div className="set-card">
         <div className="set-card-head">

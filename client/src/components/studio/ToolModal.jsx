@@ -10,9 +10,22 @@ const TOOL_META = {
   flashcards: { icon: 'layers', title: 'Flashcard Generator', hint: 'Revise with a deck you can flip through.' },
   explain_mistake: { icon: 'alertCircle', title: 'Explain My Mistake', hint: 'Turn a wrong answer into understanding.' },
   summarize: { icon: 'fileText', title: 'Chapter Summary', hint: 'Turn long text into clear revision points.' },
+  translate: { icon: 'globe', title: 'Translate', hint: 'Translate a note or passage into another language.' },
   exam_plan: { icon: 'calendar', title: 'Exam Preparation Coach', hint: 'A practical revision plan for your exam.' },
   study_session: { icon: 'activity', title: 'Study Coach', hint: 'A guided session with checkpoints.' }
 };
+
+const TRANSLATE_LANGS = [
+  { code: 'am', label: 'Amharic' },
+  { code: 'om', label: 'Afaan Oromoo' },
+  { code: 'en', label: 'English' },
+  { code: 'es', label: 'Spanish' },
+  { code: 'fr', label: 'French' }
+];
+
+function langLabel(code) {
+  return TRANSLATE_LANGS.find((l) => l.code === code)?.label || code;
+}
 
 function errorText(err) {
   return err?.response?.data?.error || 'BnexusAI could not complete that. Please try again.';
@@ -49,6 +62,7 @@ function ToolBody({ tool, context, defaultSubject, model, onClose, onSave }) {
   const [count, setCount] = useState(6);
   const [style, setStyle] = useState('summary');
   const [text, setText] = useState('');
+  const [targetLang, setTargetLang] = useState('am');
   const [question, setQuestion] = useState('');
   const [attempt, setAttempt] = useState('');
   const [expected, setExpected] = useState('');
@@ -101,7 +115,7 @@ function ToolBody({ tool, context, defaultSubject, model, onClose, onSave }) {
       <p className="studio-tool-hint">{meta?.hint}</p>
 
       <div className="studio-tool-form">
-        {tool !== 'summarize' && (
+        {tool !== 'summarize' && tool !== 'translate' && (
           <Field label="Subject">
             {subjects.length ? (
               <select value={subject} onChange={e => setSubject(e.target.value)}>
@@ -155,6 +169,19 @@ function ToolBody({ tool, context, defaultSubject, model, onClose, onSave }) {
           </Field>
         )}
 
+        {tool === 'translate' && (
+          <>
+            <Field label="Text to translate">
+              <textarea rows={6} value={text} onChange={e => setText(e.target.value)} placeholder="Paste the note, message or passage you want translated…" />
+            </Field>
+            <Field label="Translate to">
+              <select value={targetLang} onChange={e => setTargetLang(e.target.value)}>
+                {TRANSLATE_LANGS.map(l => <option key={l.code} value={l.code}>{l.label}</option>)}
+              </select>
+            </Field>
+          </>
+        )}
+
         {tool === 'explain_mistake' && (
           <>
             <Field label="The question"><textarea rows={2} value={question} onChange={e => setQuestion(e.target.value)} placeholder="What was asked?" /></Field>
@@ -196,6 +223,7 @@ function ToolBody({ tool, context, defaultSubject, model, onClose, onSave }) {
               if (tool === 'flashcards') return run('/studio/tools/flashcards', { topic, difficulty, count });
               if (tool === 'explain_mistake') return run('/studio/tools/explain_mistake', { question, attempt, expected });
               if (tool === 'summarize') return run('/studio/tools/summarize', { text, style });
+              if (tool === 'translate') return run('/studio/tools/translate', { text, targetLang });
               if (tool === 'exam_plan') return run('/studio/tools/exam_plan', { topics: topic, difficult, examDate, minutes });
               return run('/studio/tools/study_session', { topic, objective, minutes });
             }}
@@ -225,11 +253,11 @@ function ToolBody({ tool, context, defaultSubject, model, onClose, onSave }) {
 
       {result && tool === 'flashcards' && <FlashcardDeck cards={result.cards} onSave={() => onSave({ kind: 'flashcards', title: `Flashcards · ${topic || subject}`, subject, topic, payload: { cards: result.cards } })} />}
 
-      {result && (tool === 'explain_mistake' || tool === 'summarize') && (
+      {result && (tool === 'explain_mistake' || tool === 'summarize' || tool === 'translate') && (
         <div className="studio-tool-result">
           <Markdown>{result.text}</Markdown>
           <button type="button" className="btn btn-outline btn-sm"
-            onClick={() => onSave({ kind: tool === 'summarize' ? 'summary' : 'explanation', title: `${tool === 'summarize' ? 'Summary' : 'Mistake analysis'} · ${subject}`, subject, topic, body: result.text })}>
+            onClick={() => onSave({ kind: tool === 'summarize' ? 'summary' : tool === 'translate' ? 'translation' : 'explanation', title: `${tool === 'summarize' ? 'Summary' : tool === 'translate' ? `Translation · ${langLabel(targetLang)}` : 'Mistake analysis'} · ${subject}`, subject, topic, body: result.text })}>
             <Icon name="star" size={13} /> Save to my library
           </button>
         </div>

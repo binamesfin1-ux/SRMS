@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../../api';
+import Icon from '../../components/Icon';
 import { useAuth } from '../../context/AuthContext';
 import '../pages.css';
+import '../../components/premium.css';
 import './familyPortal.css';
 
 const TYPE_META = {
@@ -76,42 +78,66 @@ export default function ParentDashboard() {
   if (!data) return <div className="page fade-in"><div className="spinner" /></div>;
 
   return (
-    <div className="page fade-in">
-      <section className="fp-hero">
-        <div className="fp-hero-kicker">Family portal</div>
-        <h1>Welcome back, {name}</h1>
-        <p>
-          Everything your children need from school in one place — what needs your attention,
-          how they are doing, and every report the school has published.
-        </p>
-
-        <div className="fp-hero-stats">
-          <div className="fp-hero-stat">
-            <b>{children.length}</b>
-            <span>{children.length === 1 ? 'Child linked' : 'Children linked'}</span>
-          </div>
-          <div className="fp-hero-stat">
-            <b style={{ color: openAttention.length ? 'var(--danger)' : 'var(--accent)' }}>{openAttention.length}</b>
-            <span>Needs your attention</span>
-          </div>
-          <div className="fp-hero-stat">
-            <b>{attendanceAvg != null ? `${attendanceAvg}%` : '—'}</b>
-            <span>Average attendance</span>
-          </div>
-          <div className="fp-hero-stat">
-            <b>{cards.length}</b>
-            <span>Published report cards</span>
+    <div className="pm-page fade-in">
+      <section className="pm-hero">
+        <div className="pm-hero-copy">
+          <span className="pm-kicker"><span className="pm-kicker-dot" />Family portal</span>
+          <h1 className="pm-title">Welcome back, {name}</h1>
+          <p className="pm-subtitle">
+            Everything your children need from school in one place — what needs your attention,
+            how they are doing, and every report the school has published.
+          </p>
+          <div className="pm-chips">
+            <span className={`pm-chip ${openAttention.length ? 'is-warning' : 'is-ok'}`}>
+              <Icon name={openAttention.length ? 'alert' : 'checkCircle'} size={13} />
+              {openAttention.length ? `${openAttention.length} need attention` : 'Nothing needs attention'}
+            </span>
+            <span className="pm-chip">{children.length} {children.length === 1 ? 'child' : 'children'} linked</span>
           </div>
         </div>
-
         {openAttention.length > 0 && (
-          <div className="fp-hero-actions">
-            <button className="btn btn-primary btn-sm" onClick={() => navigate('/parent/attention-reports')}>
-              Review {openAttention.length} attention report{openAttention.length === 1 ? '' : 's'}
+          <div className="pm-hero-actions">
+            <button className="btn btn-primary" onClick={() => navigate('/parent/attention-reports')}>
+              <Icon name="alert" size={15} /> Review {openAttention.length} report{openAttention.length === 1 ? '' : 's'}
             </button>
           </div>
         )}
       </section>
+
+      <div className="pm-stat-grid">
+        <div className="pm-stat pm-tone-blue">
+          <span className="pm-stat-icon"><Icon name="users" size={18} /></span>
+          <div className="pm-stat-body">
+            <span className="pm-stat-value">{children.length}</span>
+            <span className="pm-stat-label">{children.length === 1 ? 'Child linked' : 'Children linked'}</span>
+            <span className="pm-stat-hint">Students on this account</span>
+          </div>
+        </div>
+        <div className={`pm-stat ${openAttention.length ? 'pm-tone-red' : 'pm-tone-green'}`}>
+          <span className="pm-stat-icon"><Icon name={openAttention.length ? 'alert' : 'checkCircle'} size={18} /></span>
+          <div className="pm-stat-body">
+            <span className="pm-stat-value">{openAttention.length}</span>
+            <span className="pm-stat-label">Needs attention</span>
+            <span className="pm-stat-hint">{openAttention.length ? 'Open reports to review' : 'Nothing open'}</span>
+          </div>
+        </div>
+        <div className="pm-stat pm-tone-green">
+          <span className="pm-stat-icon"><Icon name="calendar" size={18} /></span>
+          <div className="pm-stat-body">
+            <span className="pm-stat-value">{attendanceAvg != null ? `${attendanceAvg}%` : '—'}</span>
+            <span className="pm-stat-label">Average attendance</span>
+            <span className="pm-stat-hint">Across linked children</span>
+          </div>
+        </div>
+        <div className="pm-stat pm-tone-violet">
+          <span className="pm-stat-icon"><Icon name="award" size={18} /></span>
+          <div className="pm-stat-body">
+            <span className="pm-stat-value">{cards.length}</span>
+            <span className="pm-stat-label">Report cards</span>
+            <span className="pm-stat-hint">Published by the school</span>
+          </div>
+        </div>
+      </div>
 
       {data.rejection && (
         <section

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import api from '../api';
+import api, { assetUrl } from '../api';
 import Icon from './Icon';
 import { usePortalBase } from '../utils/portal';
 import './NotificationCenter.css';
@@ -33,13 +33,7 @@ function extractUrl(text) {
   const m = (text || '').match(/(https?:\/\/[^\s]+\.(jpg|jpeg|png|gif|webp|mp4|webm|mov|pdf)(\?[^\s]*)?)/i);
   return m ? m[0] : null;
 }
-function lazyUrl(base, rel) {
-  if (!rel) return '';
-  try {
-    if (/^(https?:)?\/\//.test(rel)) return rel;
-    return base + rel;
-  } catch { return rel; }
-}
+
 
 export default function NotificationCenter({ isAdmin }) {
   const [items, setItems] = useState([]);
@@ -54,7 +48,6 @@ export default function NotificationCenter({ isAdmin }) {
   // identity, which retriggers the load effect and loops forever.
   const busyRef = useRef(false);
   const step = 30;
-  const base = window.location.origin;
   const navigate = useNavigate();
   const portalBase = usePortalBase();
 
@@ -114,16 +107,23 @@ export default function NotificationCenter({ isAdmin }) {
   const allItems = unreadWarnings.length ? [...items] : items;
 
   const renderAttachment = (n) => {
-    const url = n.filePath ? lazyUrl(base, n.filePath) : extractUrl(n.content || '');
+    const url = n.filePath ? assetUrl(n.filePath) : extractUrl(n.content || '');
     if (!url) return null;
     if (isImageUrl(url)) {
-      return <img src={url} alt="attachment" style={{ width: '100%', maxHeight: 320, objectFit: 'contain', borderRadius: 10, marginBottom: 12, border: '1px solid var(--card-border)' }} />;
+      return <img src={url} alt={n.fileName || 'attachment'} style={{ width: '100%', maxHeight: 320, objectFit: 'contain', borderRadius: 10, marginBottom: 12, border: '1px solid var(--card-border)' }} />;
     }
     if (isVideoUrl(url)) {
       return <video src={url} controls style={{ width: '100%', maxHeight: 320, borderRadius: 10, marginBottom: 12 }} />;
     }
     return (
-      <a className="nc-dl-card" href={url} target="_blank" rel="noopener noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+      <a
+        className="nc-dl-card"
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={(e) => e.stopPropagation()}
+        style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginBottom: 12 }}
+      >
         <Icon name="export" size={16} />
         {n.fileName ? `Download: ${n.fileName}` : 'Download Attachment'}
       </a>

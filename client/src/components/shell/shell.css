@@ -342,8 +342,25 @@
   color: inherit; font: inherit;
 }
 .tray-item:hover { background: var(--surface-hover); }
+.tray-item-wrap { border-bottom: 1px solid var(--divider); }
+.tray-item-wrap .tray-item { border-bottom: 0; }
 .tray-item.is-unread { background: color-mix(in srgb, var(--shell-accent) 8%, transparent); }
 .tray-item.is-warning { border-left: 3px solid var(--danger); }
+.tray-attachment {
+  display: inline-flex; align-items: center; gap: 5px;
+  max-width: calc(100% - 70px);
+  margin: 0 14px 10px 56px;
+  padding: 5px 8px;
+  border: 1px solid var(--card-border);
+  border-radius: 7px;
+  background: var(--surface-hover);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tray-attachment:hover { color: var(--primary); }
 .tray-icon {
   width: 32px; height: 32px; flex: 0 0 32px;
   display: inline-flex; align-items: center; justify-content: center;

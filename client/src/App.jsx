@@ -91,7 +91,19 @@ const AdminAnalyticsReport = lazy(() => import('./pages/admin/AnalyticsReport'))
 const AdminProctorReport = lazy(() => import('./pages/admin/ProctorReport'));
 const AdminPolls = lazy(() => import('./pages/admin/Polls'));
 const AdminFamilyPortal = lazy(() => import('./pages/admin/FamilyPortal'));
+// Full-height family conversations workspace. The portal page links here; it
+// reuses the same staff thread endpoints, so both views stay in sync.
+const AdminFamilyChat = lazy(() => import('./pages/admin/FamilyChat'));
 const AdminAbsence = lazy(() => import('./pages/admin/AbsenceManage'));
+// Teaching workspace. The teacher tree mirrors the shared staff pages but keeps
+// its own dashboard, schedule, exams, assignments and leave screens, so a
+// teaching account never opens the director's school-wide versions.
+import TeacherLayout from './components/teacher/TeacherLayout';
+const TeacherDashboard = lazy(() => import('./pages/teacher/Dashboard'));
+const TeacherAssignments = lazy(() => import('./pages/teacher/Assignments'));
+const TeacherSchedule = lazy(() => import('./pages/teacher/Schedule'));
+const TeacherAbsence = lazy(() => import('./pages/teacher/Absence'));
+const TeacherExams = lazy(() => import('./pages/teacher/Exams'));
 import AcademicsLayout from './components/academics/AcademicsLayout';
 const AcademicsDashboard = lazy(() => import('./pages/academics/Dashboard'));
 const AcademicStructure = lazy(() => import('./pages/academics/Structure'));
@@ -225,7 +237,7 @@ export default function App() {
         <Route index element={<Navigate to="dashboard" replace />} />
         {/* Each staff workspace belongs to one role; typing the URL does not
             move somebody into another role's area. */}
-        <Route path="dashboard" element={<RoleRoute roles={['admin', 'homeroom_teacher', 'subject_teacher']}><AdminDashboard /></RoleRoute>} />
+        <Route path="dashboard" element={<RoleRoute roles={['admin', 'director']}><AdminDashboard /></RoleRoute>} />
         <Route path="students" element={<AdminStudents />} />
         <Route path="transfers" element={<RegistrarTransfers />} />
         <Route path="student-add" element={<AdminStudentAdd />} />
@@ -282,10 +294,40 @@ export default function App() {
         <Route path="proctor-report" element={<AdminProctorReport />} />
         <Route path="polls" element={<AdminPolls />} />
         <Route path="family-portal" element={<AdminFamilyPortal />} />
+        <Route path="family-portal/chat" element={<AdminFamilyChat />} />
         <Route path="absence" element={<AdminAbsence />} />
         <Route path="academics" element={<Navigate to="/academics/dashboard" replace />} />
         <Route path="notifications" element={<NotificationCenter isAdmin />} />
 <Route path="profile" element={<StaffProfile />} />
+      </Route>
+
+      {/* Teaching workspace — the homeroom and subject teachers' own tree. It
+          is outside /admin so the director's sidebar, school-wide counters and
+          management screens are never rendered for a teaching account. */}
+      <Route path="/teacher" element={<Protected allowed={['admin']}><TeacherLayout /></Protected>}>
+        <Route index element={<Navigate to="dashboard" replace />} />
+        <Route path="dashboard" element={<TeacherDashboard />} />
+        <Route path="class-list" element={<AdminClassList />} />
+        <Route path="marks-entry" element={<AdminMarksEntry />} />
+        <Route path="report-cards" element={<AdminReportCards />} />
+        <Route path="attendance" element={<AdminAttendance />} />
+        <Route path="absence" element={<TeacherAbsence />} />
+        <Route path="my-schedule" element={<TeacherSchedule />} />
+        <Route path="exams" element={<TeacherExams />} />
+        <Route path="exam-questions/:examId" element={<AdminExamQuestions />} />
+        <Route path="exam-results/:examId" element={<AdminExamResults />} />
+        <Route path="exam-live/:examId" element={<AdminExamLive />} />
+        <Route path="practice-quizzes" element={<AdminPracticeQuizzes />} />
+        <Route path="assignments" element={<TeacherAssignments />} />
+        <Route path="learning-resources" element={<AdminLearningResources />} />
+        <Route path="ai-tools" element={<AdminAiTools />} />
+        <Route path="student-marks/:id" element={<AdminStudentMarks />} />
+        <Route path="chat" element={<StaffChat />} />
+        <Route path="family-portal" element={<AdminFamilyPortal />} />
+        <Route path="family-portal/chat" element={<AdminFamilyChat />} />
+        <Route path="events" element={<AdminEvents />} />
+        <Route path="notifications" element={<NotificationCenter isAdmin />} />
+        <Route path="profile" element={<StaffProfile />} />
       </Route>
 
       {/* Academics workspace — the academic coordinator's own area. It reuses the
@@ -330,6 +372,7 @@ export default function App() {
         <Route path="chat" element={<StaffChat />} />
         <Route path="chat-monitor" element={<AdminChatMonitor />} />
         <Route path="family-portal" element={<AdminFamilyPortal />} />
+        <Route path="family-portal/chat" element={<AdminFamilyChat />} />
         <Route path="settings" element={<AdminSettings />} />
         <Route path="bnexus" element={<AdminBnexus />} />
         <Route path="ai-tools" element={<AdminAiTools />} />
@@ -350,6 +393,7 @@ export default function App() {
         <Route path="id-cards" element={<IdCards />} />
         <Route path="chat" element={<StaffChat />} />
         <Route path="family-portal" element={<AdminFamilyPortal />} />
+        <Route path="family-portal/chat" element={<AdminFamilyChat />} />
         <Route path="polls" element={<AdminPolls />} />
         <Route path="absence" element={<AdminAbsence />} />
         <Route path="my-ratings" element={<AdminMyRatings />} />

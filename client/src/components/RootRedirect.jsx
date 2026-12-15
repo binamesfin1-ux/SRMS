@@ -11,6 +11,8 @@ export function staffLanding(session) {
     case 'registrar': return '/registrar';
     case 'academics': return '/academics';
     case 'cafeteria_manager': return '/cafeteria';
+    case 'homeroom_teacher': return '/teacher';
+    case 'subject_teacher': return '/teacher';
     default: return '/admin/dashboard';
   }
 }

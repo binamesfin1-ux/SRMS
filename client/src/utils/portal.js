@@ -12,6 +12,10 @@ export function portalBase(session) {
   if (session?.role === 'registrar') return '/registrar';
   if (session?.role === 'academics') return '/academics';
   if (session?.role === 'cafeteria_manager') return '/cafeteria';
+  // Teaching staff have their own workspace too, so a link built on a shared
+  // page (class list, marks, exams) stays under /teacher instead of sending
+  // the teacher into the director's tree.
+  if (session?.role === 'homeroom_teacher' || session?.role === 'subject_teacher') return '/teacher';
   return '/admin';
 }
 

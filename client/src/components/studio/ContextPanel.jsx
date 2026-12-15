@@ -12,7 +12,7 @@ const TOOLS = [
 
 const KIND_ICON = {
   flashcards: 'layers', quiz: 'clipboardList', summary: 'fileText',
-  plan: 'calendar', explanation: 'alertCircle', note: 'fileText'
+  plan: 'calendar', explanation: 'alertCircle', note: 'fileText', translation: 'globe'
 };
 
 function Section({ title, action, children }) {

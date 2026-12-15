@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import api from '../../api';
+import api, { assetUrl } from '../../api';
 import Icon from '../Icon';
 
 const TYPE_ICONS = {
@@ -160,18 +160,29 @@ export default function NotificationTray({ endpoint = '/notifications', markEndp
             ))}
 
             {items.map((n) => (
-              <button
-                type="button"
-                key={n._id}
-                className={`tray-item${n.isRead ? '' : ' is-unread'}`}
-                onClick={() => openItem(n)}
-              >
-                <span className="tray-icon"><Icon name={iconFor(n.type)} size={15} /></span>
-                <span className="tray-body">
-                  <p>{n.title || n.content || n.message || 'Notification'}</p>
-                  <small>{n.createdAt ? new Date(n.createdAt).toLocaleString() : ''}</small>
-                </span>
-              </button>
+              <div key={n._id} className="tray-item-wrap">
+                <button
+                  type="button"
+                  className={`tray-item${n.isRead ? '' : ' is-unread'}`}
+                  onClick={() => openItem(n)}
+                >
+                  <span className="tray-icon"><Icon name={iconFor(n.type)} size={15} /></span>
+                  <span className="tray-body">
+                    <p>{n.title || n.content || n.message || 'Notification'}</p>
+                    <small>{n.createdAt ? new Date(n.createdAt).toLocaleString() : ''}</small>
+                  </span>
+                </button>
+                {n.fileName && n.filePath && (
+                  <a
+                    className="tray-attachment"
+                    href={assetUrl(n.filePath)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <Icon name="file" size={12} />{n.fileName}
+                  </a>
+                )}
+              </div>
             ))}
           </div>
 

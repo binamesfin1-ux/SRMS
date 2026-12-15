@@ -79,104 +79,24 @@ const directorWorkspaces = {
   ]
 };
 
-const homeroomGroups = [
-  {
-    label: 'Overview',
-    items: [
-      { to: '/admin/dashboard', label: 'Dashboard', icon: 'dashboard' }
-    ]
-  },
-  {
-    label: 'My class',
-    items: [
-      { to: '/admin/class-list', label: 'Class List', icon: 'clipboard' },
-      { to: '/admin/marks-entry', label: 'Marks Entry', icon: 'clipboardList' },
-      { to: '/admin/report-cards', label: 'Report Cards', icon: 'scrollText' },
-      { to: '/admin/attendance', label: 'Attendance', icon: 'listChecks' },
-      { to: '/admin/absence', label: 'Leave & Absence', icon: 'calendarOff' }
-    ]
-  },
-  {
-    label: 'Teaching',
-    items: [
-      { to: '/admin/my-schedule', label: 'My Schedule', icon: 'clock' },
-      { to: '/admin/exams', label: 'My Exams', icon: 'presentation' },
-      { to: '/admin/practice-quizzes', label: 'Practice Quizzes', icon: 'helpCircle' },
-      { to: '/admin/learning-resources', label: 'Learning Resources', icon: 'bookOpen' },
-      { to: '/admin/ai-tools', label: 'AI Tools', icon: 'bot' }
-    ]
-  },
-  {
-    label: 'Communication',
-    items: [
-      { to: '/admin/chat', label: 'Messages', icon: 'chat' },
-      { to: '/admin/family-portal', label: 'Family Portal', icon: 'usersRound' },
-    ]
-  },
-  {
-    label: 'Account',
-    items: [{ to: '/admin/profile', label: 'Me', icon: 'user', avatar: true }]
-  }
-];
-
-// Subject teachers reach question authoring from My Exams → Questions, so the
-// old bare "exam-questions" entry (which had no :examId and rendered a blank
-// page) is gone.
-const subjectGroups = [
-  {
-    label: 'Overview',
-    items: [
-      { to: '/admin/dashboard', label: 'Dashboard', icon: 'dashboard' }
-    ]
-  },
-  {
-    label: 'Teaching',
-    items: [
-      { to: '/admin/my-schedule', label: 'My Schedule', icon: 'clock' },
-      { to: '/admin/marks-entry', label: 'Marks Entry', icon: 'clipboardList' },
-      { to: '/admin/exams', label: 'My Exams', icon: 'presentation' },
-      { to: '/admin/practice-quizzes', label: 'Practice Quizzes', icon: 'helpCircle' },
-      { to: '/admin/learning-resources', label: 'Learning Resources', icon: 'bookOpen' },
-      { to: '/admin/ai-tools', label: 'AI Tools', icon: 'bot' }
-    ]
-  },
-  {
-    label: 'Communication',
-    items: [
-      { to: '/admin/chat', label: 'Messages', icon: 'chat' },
-      { to: '/admin/family-portal', label: 'Family Portal', icon: 'usersRound' },
-    ]
-  },
-  {
-    label: 'Account',
-    items: [{ to: '/admin/profile', label: 'Me', icon: 'user', avatar: true }]
-  }
-];
-
 export default function AdminLayout() {
   const { session } = useAuth();
   if (!session || session.portal !== 'admin') return <Navigate to="/" replace />;
 
-  const role = session.role;
-  // Academics, the registrar and the cafeteria manager have their own workspaces,
-  // so they never land in the director's sidebar at all.
-  if (role === 'academics' || role === 'registrar' || role === 'cafeteria_manager') {
-    return <Navigate to={staffLanding(session)} replace />;
-  }
+  // This tree is the director's office. Academics, the registrar, the cafeteria
+  // manager and teaching staff each have their own workspace, so they are sent
+  // there instead of inheriting the director's sidebar.
+  const isDirector = session.role === 'admin' || session.role === 'director';
+  if (!isDirector) return <Navigate to={staffLanding(session)} replace />;
 
-  const isDirector = role === 'admin' || role === 'director';
   // The director always gets both workspace links: which of their pages are open
   // to the director is decided inside each workspace by the academics and
   // registrar roles (see utils/oversight.js), not hidden from here.
-  const groups = isDirector
-    ? [...directorGroups, directorWorkspaces]
-    : role === 'homeroom_teacher' ? homeroomGroups : subjectGroups;
-
-  const workspace = isDirector ? "Director's office" : role === 'homeroom_teacher' ? 'Homeroom' : 'Teaching';
+  const groups = [...directorGroups, directorWorkspaces];
 
   return (
     <AppShell
-      workspace={workspace}
+      workspace="Director's office"
       groups={groups}
       logo={session.school_logo}
       notification={{

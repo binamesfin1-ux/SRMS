@@ -18,6 +18,10 @@ export const PROCTOR_LABELS = {
   context_menu: 'Right-click menu',
   idle: 'Went idle',
   fullscreen_exit: 'Left fullscreen',
+  camera_phone: 'Phone detected by camera',
+  camera_covered: 'Camera view covered or blocked',
+  camera_unavailable: 'Camera monitoring unavailable',
+  forced_exit: 'Exam app closed during the exam',
   admin_flag: 'Flagged by invigilator'
 };
 
@@ -37,6 +41,10 @@ export const PROCTOR_SEVERITY = {
   context_menu: 0,
   idle: 2,
   fullscreen_exit: 1,
+  camera_phone: 3,
+  camera_covered: 3,
+  camera_unavailable: 1,
+  forced_exit: 3,
   admin_flag: 3
 };
 
@@ -59,7 +67,8 @@ export function severityTone(severity) {
 export const SOURCE_LABELS = {
   page: 'Page',
   extension: 'Extension',
-  admin: 'Invigilator'
+  admin: 'Invigilator',
+  shell: 'Exam app'
 };
 
 export function sourceLabel(source) {
