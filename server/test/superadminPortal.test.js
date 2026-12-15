@@ -366,6 +366,39 @@ test('the security overview lists owners and recent owner actions', async () => 
   assert.ok(res.data.recentActions.some((a) => a.action === 'school_create'));
 });
 
+// ---------- Payments console ----------
+
+test('the owner payments console reads every panel the page loads', async () => {
+  const { cookie } = await owner('billing_owner');
+  for (const path of [
+    '/api/superadmin/analytics',
+    '/api/superadmin/subscriptions',
+    '/api/superadmin/payments',
+    '/api/superadmin/payment-plans',
+    '/api/superadmin/overview',
+    '/api/superadmin/providers'
+  ]) {
+    const res = await request('GET', path, { cookie });
+    assert.equal(res.status, 200, `${path} -> ${res.status} ${JSON.stringify(res.data)}`);
+  }
+
+  const created = await request('POST', '/api/superadmin/payment-plans', {
+    cookie, body: { name: 'Console Plan', monthlyFee: 750, graceDays: 5 }
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const plan = created.data.plan;
+  assert.equal(plan.name, 'Console Plan');
+  assert.equal(plan.monthlyFee, 750);
+
+  const plans = await request('GET', '/api/superadmin/payment-plans', { cookie });
+  assert.ok(plans.data.plans.some(p => p.name === 'Console Plan'));
+
+  const removed = await request('DELETE', `/api/superadmin/payment-plans/${plan._id}`, { cookie });
+  assert.equal(removed.status, 200, JSON.stringify(removed.data));
+  const PaymentPlan = require('../src/models').PaymentPlan;
+  await PaymentPlan.deleteMany({ name: 'Console Plan' });
+});
+
 // ---------- Separation of the new endpoints ----------
 
 test('the new owner endpoints are closed to school staff and anonymous callers', async () => {

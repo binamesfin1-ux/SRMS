@@ -13,8 +13,13 @@ const cbeBirr = require('../services/cbeBirr');
 router.post('/telebirr/callback', async (req, res) => {
   try {
     const result = teleBirr.verifyCallback(req.body, req.headers);
-    console.log('[telebirr-callback]', JSON.stringify(result));
+    console.log('[telebirr-callback]', JSON.stringify({ ...result, raw: undefined }));
 
+    // An unsigned callback is just an anonymous POST. Without this gate anyone
+    // who knows a reference could mark a pending payment as paid.
+    if (!result.verified) {
+      return res.status(401).json({ status: 'ignored', reason: 'unverified' });
+    }
     if (!result.success) {
       return res.status(200).json({ status: 'ignored', reason: 'not_success' });
     }
@@ -45,9 +50,12 @@ router.post('/telebirr/callback', async (req, res) => {
 // CBE Birr callback.
 router.post('/cbebirr/callback', async (req, res) => {
   try {
-    const result = cbeBirr.verifyCallback(req.body);
-    console.log('[cbebirr-callback]', JSON.stringify(result));
+    const result = cbeBirr.verifyCallback(req.body, req.headers);
+    console.log('[cbebirr-callback]', JSON.stringify({ ...result, raw: undefined }));
 
+    if (!result.verified) {
+      return res.status(401).json({ status: 'ignored', reason: 'unverified' });
+    }
     if (!result.success) {
       return res.status(200).json({ status: 'ignored', reason: 'not_success' });
     }

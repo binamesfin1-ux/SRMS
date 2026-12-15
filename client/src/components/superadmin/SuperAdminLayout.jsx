@@ -18,7 +18,8 @@ const groups = [
     label: 'School administration',
     items: [
       { to: '/superadmin/schools', label: 'School Registry', icon: 'building' },
-      { to: '/superadmin/directors', label: 'Director Assignment', icon: 'award' }
+      { to: '/superadmin/directors', label: 'Director Assignment', icon: 'award' },
+      { to: '/superadmin/payments', label: 'Payments', icon: 'creditCard' }
     ]
   },
   {

@@ -32,6 +32,7 @@ const StudentTimetable = lazy(() => import('./pages/student/Timetable'));
 const StudentAssignments = lazy(() => import('./pages/student/Assignments'));
 const StudentCalendar = lazy(() => import('./pages/student/Calendar'));
 const StudentAnalytics = lazy(() => import('./pages/student/Analytics'));
+const StudentSubjectAnalytics = lazy(() => import('./pages/student/SubjectAnalytics'));
 const StudentNewLeave = lazy(() => import('./pages/student/NewLeave'));
 const StudentAiTutor = lazy(() => import('./pages/student/AiTutor'));
 const StudentCommunityPolicy = lazy(() => import('./pages/student/CommunityPolicy'));
@@ -90,6 +91,7 @@ const AdminAiTools = lazy(() => import('./pages/admin/AITools'));
 const AdminAnalyticsReport = lazy(() => import('./pages/admin/AnalyticsReport'));
 const AdminProctorReport = lazy(() => import('./pages/admin/ProctorReport'));
 const AdminPolls = lazy(() => import('./pages/admin/Polls'));
+const AdminBilling = lazy(() => import('./pages/admin/Billing'));
 const AdminFamilyPortal = lazy(() => import('./pages/admin/FamilyPortal'));
 // Full-height family conversations workspace. The portal page links here; it
 // reuses the same staff thread endpoints, so both views stay in sync.
@@ -140,6 +142,7 @@ const SuperAdminSettings = lazy(() => import('./pages/superadmin/PlatformSetting
 const SuperAdminConfigHistory = lazy(() => import('./pages/superadmin/ConfigHistory'));
 const SuperAdminAccounts = lazy(() => import('./pages/superadmin/PlatformAccounts'));
 const SuperAdminSecurity = lazy(() => import('./pages/superadmin/Security'));
+const SuperAdminPayments = lazy(() => import('./pages/superadmin/Payments'));
 import ErrorBoundary from './components/ErrorBoundary';
 import NotificationCenter from './components/NotificationCenter';
 
@@ -220,6 +223,8 @@ export default function App() {
         <Route path="assignments" element={<StudentAssignments />} />
         <Route path="calendar" element={<StudentCalendar />} />
 <Route path="analytics" element={<StudentAnalytics />} />
+        {/* Per-subject breakdown used by the sidebar + parent analytics. */}
+        <Route path="subject-analytics" element={<StudentSubjectAnalytics />} />
         <Route path="leave" element={<StudentNewLeave />} />
 <Route path="polls" element={<StudentPolls />} />
         {/* BnexusAI chat lives inside AI Tools now; old bookmarks still work. */}
@@ -294,6 +299,7 @@ export default function App() {
         <Route path="proctor-report" element={<AdminProctorReport />} />
         <Route path="polls" element={<AdminPolls />} />
         <Route path="family-portal" element={<AdminFamilyPortal />} />
+        <Route path="billing" element={<AdminBilling />} />
         <Route path="family-portal/chat" element={<AdminFamilyChat />} />
         <Route path="absence" element={<AdminAbsence />} />
         <Route path="academics" element={<Navigate to="/academics/dashboard" replace />} />
@@ -427,6 +433,7 @@ export default function App() {
       {/* Superadmin — one layout so profile and password pages carry the same
           navigation the dashboard does. */}
       <Route path="/superadmin" element={<Protected allowed={['superadmin']}><SuperAdminLayout /></Protected>}>
+        <Route path="payments" element={<SuperAdminPayments />} />
         <Route index element={<Navigate to="dashboard" replace />} />
         <Route path="dashboard" element={<SuperAdminDashboard />} />
         <Route path="schools" element={<SuperAdminSchools />} />

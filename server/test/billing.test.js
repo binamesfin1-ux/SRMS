@@ -49,6 +49,40 @@ test('a suspended school blocks students/teachers but the director can still log
   await School.updateOne({ _id: schoolId }, { $set: { suspended: false, suspensionReason: '' } });
 });
 
+test('provider callbacks are mounted but refuse unsigned payloads', async () => {
+  const { Payment } = await getModels();
+  const schoolId = new mongoose.Types.ObjectId(ctx.seeded.schoolId);
+  const payment = await Payment.create({
+    schoolId, amount: 150, currency: 'ETB', method: 'TeleBirr',
+    reference: `CB_${Date.now()}`, status: 'pending', provider: 'teleBirr'
+  });
+
+  // A forged success payload (no HMAC) must not verify anything.
+  const tele = await request('POST', '/api/payments/telebirr/callback', {
+    body: { status: 'Success', reference: payment.reference, amount: 150 }
+  });
+  assert.equal(tele.status, 401);
+  assert.equal(tele.data.reason, 'unverified');
+
+  const cbe = await request('POST', '/api/payments/cbebirr/callback', {
+    body: { status: 'success', reference: payment.reference, amount: 150 }
+  });
+  assert.equal(cbe.status, 401);
+  assert.equal(cbe.data.reason, 'unverified');
+
+  const unchanged = await Payment.findById(payment._id).lean();
+  assert.equal(unchanged.status, 'pending');
+  await Payment.deleteOne({ _id: payment._id });
+});
+
+test('the owner payments console is mounted and closed to school staff', async () => {
+  const director = await login('admin', { schoolId: ctx.seeded.schoolId });
+  const analytics = await request('GET', '/api/superadmin/analytics', { cookie: director.cookie });
+  assert.equal(analytics.status, 403);
+  const plans = await request('GET', '/api/superadmin/payment-plans', { cookie: director.cookie });
+  assert.equal(plans.status, 403);
+});
+
 test('verifying a payment clears suspension and notifies admins only', async () => {
   const { School, Subscription, Payment, payments } = await getModels();
   const schoolId = new mongoose.Types.ObjectId(ctx.seeded.schoolId);

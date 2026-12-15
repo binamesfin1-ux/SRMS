@@ -50,7 +50,8 @@ const directorGroups = [
   {
     label: 'Finance',
     items: [
-      { to: '/admin/ads', label: 'Ads', icon: 'megaphone' }
+      { to: '/admin/ads', label: 'Ads', icon: 'megaphone' },
+      { to: '/admin/billing', label: 'Billing', icon: 'creditCard' }
     ]
   },
   {

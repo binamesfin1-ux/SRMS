@@ -162,6 +162,8 @@ const learningRoutes = require('./routes/learning');
 const bnexusRoutes = require('./routes/bnexus');
 const notificationRoutes = require('./routes/notifications');
 const superAdminRoutes = require('./routes/superadmin');
+const superAdminPaymentsRoutes = require('./routes/superadminPayments');
+const paymentCallbackRoutes = require('./routes/paymentCallbacks');
 const miscRoutes = require('./routes/misc');
 const featuresRoutes = require('./routes/features');
 const eventRoutes = require('./routes/events');
@@ -233,6 +235,12 @@ app.use('/api/learning', learningRoutes);
 app.use('/api/bnexus', blockStudyAiDuringExam, bnexusRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/superadmin', superAdminRoutes);
+// Owner billing console. Mounted after the registry router so existing school
+// suspend/reactivate endpoints keep their behaviour; plans, receipts, revenue
+// and the billing pass come from here.
+app.use('/api/superadmin', superAdminPaymentsRoutes);
+// Provider webhooks. Public by design, and only accepted with a valid signature.
+app.use('/api/payments', paymentCallbackRoutes);
 // Mounted before the generic /api router below so its paths cannot be shadowed.
   app.use('/api/profile', profileRoutes);
   app.use('/api/transfer', transferRoutes);

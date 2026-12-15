@@ -6,6 +6,7 @@
 // moment the credentials + a public callback URL are present. When absent we
 // respond honestly (no fake success).
 
+const crypto = require('crypto');
 const https = require('https');
 const http = require('http');
 
@@ -121,13 +122,30 @@ async function initiatePayment({ amount, reference, description, _schoolId }) {
   };
 }
 
-function verifyCallback(body) {
+function callbackSecret() {
+  return ENV.CBE_CALLBACK_SECRET || ENV.CBE_CLIENT_SECRET || '';
+}
+
+function safeEqual(a, b) {
+  const left = Buffer.from(String(a));
+  const right = Buffer.from(String(b));
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+
+function verifyCallback(body, headers = {}) {
   const b = typeof body === 'string' ? (() => { try { return JSON.parse(body); } catch  { return {}; } })() : (body || {});
+  const secret = callbackSecret();
+  let verified = false;
+  if (secret) {
+    const expected = crypto.createHmac('sha256', secret).update(JSON.stringify(b) || '').digest('hex');
+    const actual = String(headers['x-cbe-signature'] || headers['x-cbe-birr-signature'] || '').toLowerCase();
+    verified = Boolean(actual) && safeEqual(actual, expected);
+  }
   const status = String(b.status || b.paymentStatus || b.state || '').toLowerCase();
   const success = /(success|paid|completed|confirmed|approved)/.test(status);
   return {
     provider: 'cbeBirr',
-    verified: true,
+    verified,
     success,
     txnId: String(b.transactionId || b.orderId || b.reference || ''),
     reference: String(b.externalReference || b.reference || b.orderId || ''),
