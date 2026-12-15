@@ -48,6 +48,15 @@ describe('Router reachability contract', () => {
     }
   });
 
+  it('keeps billing code but does not advertise it in this competition build', () => {
+    // The pages and their APIs stay installed for later, but no sidebar offers
+    // them while the project is being judged.
+    assert.ok(app.includes('<Route path="billing" element={<AdminBilling />} />'));
+    assert.ok(app.includes('<Route path="payments" element={<SuperAdminPayments />} />'));
+    assert.ok(!read('client/src/components/admin/AdminLayout.jsx').includes("'/admin/billing'"));
+    assert.ok(!read('client/src/components/superadmin/SuperAdminLayout.jsx').includes("'/superadmin/payments'"));
+  });
+
   it('gives the suspended director a real billing page', () => {
     const auth = read('server/src/routes/auth.js');
     assert.ok(auth.includes("'/admin/billing'"), 'login must redirect a suspended director to billing');

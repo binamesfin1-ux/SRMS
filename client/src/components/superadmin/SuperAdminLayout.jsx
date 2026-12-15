@@ -18,8 +18,10 @@ const groups = [
     label: 'School administration',
     items: [
       { to: '/superadmin/schools', label: 'School Registry', icon: 'building' },
-      { to: '/superadmin/directors', label: 'Director Assignment', icon: 'award' },
-      { to: '/superadmin/payments', label: 'Payments', icon: 'creditCard' }
+      { to: '/superadmin/directors', label: 'Director Assignment', icon: 'award' }
+      // The owner payments console is still routed at /superadmin/payments.
+      // It is hidden from navigation for the competition build and comes back
+      // here when billing is switched on.
     ]
   },
   {

@@ -50,8 +50,9 @@ const directorGroups = [
   {
     label: 'Finance',
     items: [
-      { to: '/admin/ads', label: 'Ads', icon: 'megaphone' },
-      { to: '/admin/billing', label: 'Billing', icon: 'creditCard' }
+      { to: '/admin/ads', label: 'Ads', icon: 'megaphone' }
+      // Billing stays routed at /admin/billing but is not advertised while this
+      // build is entered as a competition project; restore the link afterwards.
     ]
   },
   {
