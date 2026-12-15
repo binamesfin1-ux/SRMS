@@ -1,0 +1,386 @@
+// Hidden camera monitor for the exam shell.
+//
+// Runs in a dedicated window with no visible UI. It keeps the camera stream
+// local, runs the bundled COCO-SSD model at a low frame rate, and only sends a
+// still image when a `cell phone` is confirmed in two consecutive frames. It
+// also watches the frame quality so a covered, blocked, frozen or disconnected
+// camera is reported instead of silently leaving the sitting unmonitored.
+//
+// The main process performs the upload, so the student's page never sees the
+// stream or the token.
+//
+// The model is bundled (desktop/models) and served through the `exam-model://`
+// protocol, so this works on a lab network with no internet access.
+
+const { ipcRenderer } = require('electron');
+const tf = require('@tensorflow/tfjs-core');
+// Register both backends. WebGL is used when the renderer has it; CPU is the
+// fallback for a machine with WebGL disabled by group policy.
+require('@tensorflow/tfjs-backend-cpu');
+try {
+  require('@tensorflow/tfjs-backend-webgl');
+} catch {
+  /* CPU backend remains available */
+}
+const cocoSsd = require('@tensorflow-models/coco-ssd');
+const { createPhoneWatch } = require('./phone');
+const { summarizePixels, classifyFrame, createCoverWatch } = require('./cameraQuality');
+
+const MODEL_URL = 'exam-model://model/ssdlite_mobilenet_v2/model.json';
+const FRAME_INTERVAL_MS = 1200;
+const COVERAGE_INTERVAL_MS = 2000;
+const REACQUIRE_INTERVAL_MS = 15000;
+const FROZEN_AFTER_MS = 8000;
+const MIN_COVERED_MS = 4000;
+const REPEAT_COVERED_MS = 60000;
+const MIN_SCORE = 0.5;
+const CONFIRMATIONS = 2;
+const COOLDOWN_MS = 12000;
+const CAPTURE_WIDTH = 640;
+const CAPTURE_HEIGHT = 480;
+const SAMPLE_WIDTH = 64;
+const SAMPLE_HEIGHT = 48;
+
+let stopped = false;
+let stream = null;
+let video = null;
+let canvas = null;
+let sampleCanvas = null;
+let sampleCtx = null;
+let model = null;
+let phoneWatch = null;
+let detectTimer = null;
+let coverageTimer = null;
+let unavailableSent = false;
+let acquiring = false;
+let nextAcquireAt = 0;
+let lastVideoTime = -1;
+let lastProgressAt = 0;
+let coverWatch = createCoverWatch({
+  minCoveredMs: MIN_COVERED_MS,
+  repeatMs: REPEAT_COVERED_MS
+});
+
+function send(channel, payload) {
+  try {
+    ipcRenderer.send(channel, payload);
+  } catch {
+    /* main process is going away */
+  }
+}
+
+function reportUnavailable(reason) {
+  if (unavailableSent) return;
+  unavailableSent = true;
+  send('exam-camera:unavailable', String(reason || 'camera-unavailable').slice(0, 120));
+}
+
+function stopStream() {
+  if (!stream) return;
+  const current = stream;
+  stream = null;
+  try {
+    current.getTracks().forEach((track) => track.stop());
+  } catch {
+    /* already stopped */
+  }
+}
+
+function shutdown() {
+  stopped = true;
+  if (detectTimer) {
+    clearTimeout(detectTimer);
+    detectTimer = null;
+  }
+  if (coverageTimer) {
+    clearInterval(coverageTimer);
+    coverageTimer = null;
+  }
+  stopStream();
+}
+
+ipcRenderer.on('exam-camera:stop', shutdown);
+
+function whenDomReady() {
+  if (document.readyState === 'loading') {
+    return new Promise((resolve) => {
+      document.addEventListener('DOMContentLoaded', resolve, { once: true });
+    });
+  }
+  return Promise.resolve();
+}
+
+async function selectBackend() {
+  try {
+    const webgl = await tf.setBackend('webgl');
+    if (webgl) {
+      await tf.ready();
+      if (tf.getBackend() === 'webgl') return 'webgl';
+    }
+  } catch {
+    /* driver/policy refused WebGL; fall through to CPU */
+  }
+  await tf.setBackend('cpu');
+  await tf.ready();
+  return tf.getBackend();
+}
+
+function createMediaElements() {
+  video = document.createElement('video');
+  video.muted = true;
+  video.autoplay = true;
+  video.playsInline = true;
+  video.setAttribute('playsinline', '');
+  video.style.display = 'none';
+
+  canvas = document.createElement('canvas');
+  canvas.width = CAPTURE_WIDTH;
+  canvas.height = CAPTURE_HEIGHT;
+  canvas.style.display = 'none';
+
+  // A tiny second canvas is sampled for cover/tamper detection. Drawing and
+  // reading 64x48 is cheap enough to do every two seconds even on a lab PC.
+  sampleCanvas = document.createElement('canvas');
+  sampleCanvas.width = SAMPLE_WIDTH;
+  sampleCanvas.height = SAMPLE_HEIGHT;
+  sampleCanvas.style.display = 'none';
+  sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+
+  const host = document.body || document.documentElement;
+  host.appendChild(video);
+  host.appendChild(canvas);
+  host.appendChild(sampleCanvas);
+}
+
+function captureStill() {
+  const width = video.videoWidth || CAPTURE_WIDTH;
+  const height = video.videoHeight || CAPTURE_HEIGHT;
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  if (!context) return '';
+  context.drawImage(video, 0, 0, width, height);
+
+  // A visible timestamp makes the still useful on its own when it is exported
+  // from the proctoring report. The authoritative time is still the server's
+  // event timestamp.
+  const stamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
+  const fontSize = Math.max(14, Math.round(width / 36));
+  context.font = `${fontSize}px sans-serif`;
+  const padding = 8;
+  const textWidth = context.measureText(stamp).width;
+  context.fillStyle = 'rgba(0, 0, 0, 0.6)';
+  context.fillRect(
+    width - textWidth - padding * 3,
+    height - fontSize - padding * 2,
+    textWidth + padding * 2,
+    fontSize + padding
+  );
+  context.fillStyle = '#ffffff';
+  context.fillText(stamp, width - textWidth - padding * 2, height - padding * 2);
+
+  return canvas.toDataURL('image/jpeg', 0.8);
+}
+
+function acquireStream() {
+  return navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: {
+      width: { ideal: CAPTURE_WIDTH },
+      height: { ideal: CAPTURE_HEIGHT },
+      facingMode: 'user'
+    }
+  });
+}
+
+function attachStream(next) {
+  stopStream();
+  stream = next;
+  video.srcObject = next;
+  video.play().catch(() => {
+    /* muted autoplay should be allowed; coverage waits for dimensions */
+  });
+}
+
+async function waitForDimensions() {
+  if (video.videoWidth) return;
+  await new Promise((resolve) => {
+    const done = () => resolve();
+    video.addEventListener('loadedmetadata', done, { once: true });
+    setTimeout(done, 4000);
+  });
+}
+
+// Re-open the camera after a driver disable, unplug or OS privacy toggle. A
+// physically covered lens keeps its track alive, so this is only for a camera
+// that disappeared; it retries slowly so a PC with no camera does not spin.
+async function ensureStream() {
+  if (stopped || acquiring) return false;
+  acquiring = true;
+  try {
+    const next = await acquireStream();
+    if (stopped) {
+      next.getTracks().forEach((track) => track.stop());
+      return false;
+    }
+    attachStream(next);
+    coverWatch.reset();
+    if (phoneWatch) phoneWatch.reset();
+    lastVideoTime = -1;
+    lastProgressAt = Date.now();
+    unavailableSent = false;
+    if (!detectTimer) detectTimer = setTimeout(detectTick, 400);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    acquiring = false;
+  }
+}
+
+function reportCovered(watch, stats, now) {
+  const result = watch.observe(classifyFrame(stats), now);
+  if (!result.report) return;
+  send('exam-camera:covered', {
+    reason: result.reason,
+    mean: stats ? Math.round(stats.mean) : null,
+    std: stats ? Math.round(stats.std * 10) / 10 : null,
+    edge: stats ? Math.round(stats.edge * 10) / 10 : null
+  });
+}
+
+function reportDisconnected(watch, reason, now) {
+  const result = watch.observe(reason, now);
+  if (!result.report) return;
+  send('exam-camera:covered', { reason: result.reason });
+}
+
+function maybeReacquire(now) {
+  if (now < nextAcquireAt) return;
+  nextAcquireAt = now + REACQUIRE_INTERVAL_MS;
+  void ensureStream();
+}
+
+function checkCoverage() {
+  if (stopped || !video) return;
+  const now = Date.now();
+
+  if (video.readyState < 2 || !video.videoWidth) {
+    reportDisconnected(coverWatch, 'camera-disconnected', now);
+    maybeReacquire(now);
+    return;
+  }
+
+  const currentTime = video.currentTime;
+  if (currentTime !== lastVideoTime) {
+    lastVideoTime = currentTime;
+    lastProgressAt = now;
+  } else if (lastProgressAt && now - lastProgressAt > FROZEN_AFTER_MS) {
+    reportDisconnected(coverWatch, 'camera-frozen', now);
+    maybeReacquire(now);
+    return;
+  }
+
+  if (!sampleCtx) {
+    reportDisconnected(coverWatch, 'camera-disconnected', now);
+    return;
+  }
+
+  try {
+    sampleCtx.drawImage(video, 0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
+    const image = sampleCtx.getImageData(0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
+    const stats = summarizePixels(image.data, SAMPLE_WIDTH, SAMPLE_HEIGHT);
+    reportCovered(coverWatch, stats, now);
+  } catch {
+    reportDisconnected(coverWatch, 'camera-disconnected', now);
+    maybeReacquire(now);
+  }
+}
+
+async function detectTick() {
+  detectTimer = null;
+  if (stopped) return;
+  try {
+    if (model && video && video.readyState >= 2 && video.videoWidth > 0) {
+      const predictions = await model.detect(video, 8, 0.35);
+      const hit = phoneWatch.observe(predictions, Date.now());
+      if (hit.trigger) {
+        const dataUrl = captureStill();
+        if (dataUrl) {
+          send('exam-camera:phone', {
+            dataUrl,
+            score: hit.score,
+            labels: ['cell phone']
+          });
+        }
+      }
+    }
+  } catch {
+    // A transient decode/back-end error must not stop the monitor. The next
+    // frame tries again; a fatal model error already reported above.
+  }
+  if (!stopped) detectTimer = setTimeout(detectTick, FRAME_INTERVAL_MS);
+}
+
+async function start() {
+  await whenDomReady();
+  if (stopped) return;
+
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+    reportUnavailable('camera:unsupported');
+    return;
+  }
+
+  let first;
+  try {
+    first = await acquireStream();
+  } catch (err) {
+    reportUnavailable(`camera:${(err && err.name) || 'unavailable'}`);
+    return;
+  }
+  if (stopped) {
+    first.getTracks().forEach((track) => track.stop());
+    return;
+  }
+
+  createMediaElements();
+  attachStream(first);
+  await waitForDimensions();
+  if (stopped) {
+    stopStream();
+    return;
+  }
+
+  try {
+    await selectBackend();
+    model = await cocoSsd.load({ base: 'lite_mobilenet_v2', modelUrl: MODEL_URL });
+  } catch (err) {
+    reportUnavailable(`model:${String((err && err.message) || err).slice(0, 90)}`);
+    stopStream();
+    return;
+  }
+  if (stopped) {
+    stopStream();
+    return;
+  }
+
+  phoneWatch = createPhoneWatch({
+    minScore: MIN_SCORE,
+    confirmations: CONFIRMATIONS,
+    cooldownMs: COOLDOWN_MS
+  });
+  coverWatch = createCoverWatch({
+    minCoveredMs: MIN_COVERED_MS,
+    repeatMs: REPEAT_COVERED_MS
+  });
+  lastVideoTime = -1;
+  lastProgressAt = Date.now();
+
+  coverageTimer = setInterval(checkCoverage, COVERAGE_INTERVAL_MS);
+  detectTimer = setTimeout(detectTick, 400);
+}
+
+start().catch((err) => {
+  reportUnavailable(`start:${String((err && err.message) || err).slice(0, 90)}`);
+  stopStream();
+});

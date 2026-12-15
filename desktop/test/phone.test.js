@@ -1,0 +1,81 @@
+const { test, describe } = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  PHONE_CLASS,
+  findPhone,
+  createPhoneWatch
+} = require('../src/phone');
+
+// A phone must be confirmed over more than one frame, and one phone must not
+// create an endless stream of snapshots. These tests pin that behaviour without
+// needing a camera or the detector model.
+
+describe('findPhone', () => {
+  test('ignores other classes and low-confidence hits', () => {
+    assert.equal(findPhone(null), null);
+    assert.equal(findPhone([]), null);
+    assert.equal(findPhone([
+      { class: 'person', score: 0.99, bbox: [1, 2, 3, 4] },
+      { class: PHONE_CLASS, score: 0.2, bbox: [1, 2, 3, 4] }
+    ]), null);
+  });
+
+  test('keeps the strongest phone and a primitive bounding box', () => {
+    const hit = findPhone([
+      { class: PHONE_CLASS, score: 0.61, bbox: [10, 20, 30, 40] },
+      { class: PHONE_CLASS, score: 0.92, bbox: [1, 2, 3, 4] }
+    ]);
+    assert.equal(hit.score, 0.92);
+    assert.deepEqual(hit.bbox, [1, 2, 3, 4]);
+  });
+
+  test('uses a custom score floor', () => {
+    assert.equal(findPhone([{ class: PHONE_CLASS, score: 0.4 }], 0.3).score, 0.4);
+    assert.equal(findPhone([{ class: PHONE_CLASS, score: 0.4 }], 0.5), null);
+  });
+});
+
+describe('createPhoneWatch', () => {
+  test('one frame is not enough; two consecutive frames trigger once', () => {
+    const watch = createPhoneWatch({ confirmations: 2, cooldownMs: 1000 });
+    const phone = [{ class: PHONE_CLASS, score: 0.9, bbox: [1, 2, 3, 4] }];
+
+    assert.equal(watch.observe(phone, 1000).trigger, false);
+    const second = watch.observe(phone, 1001);
+    assert.equal(second.trigger, true);
+    assert.equal(second.score, 0.9);
+
+    // After a report the streak restarts; the same phone needs confirmation
+    // again rather than firing every frame.
+    assert.equal(watch.observe(phone, 1002).trigger, false);
+  });
+
+  test('a clear frame resets the streak', () => {
+    const watch = createPhoneWatch({ confirmations: 2, cooldownMs: 0 });
+    const phone = [{ class: PHONE_CLASS, score: 0.9 }];
+
+    assert.equal(watch.observe(phone, 1).trigger, false);
+    assert.equal(watch.observe([], 2).trigger, false);
+    assert.equal(watch.observe(phone, 3).trigger, false, 'streak restarted');
+    assert.equal(watch.observe(phone, 4).trigger, true);
+  });
+
+  test('the cooldown suppresses repeated reports of the same phone', () => {
+    const watch = createPhoneWatch({ confirmations: 1, cooldownMs: 5000 });
+    const phone = [{ class: PHONE_CLASS, score: 0.9 }];
+
+    assert.equal(watch.observe(phone, 1000).trigger, true);
+    assert.equal(watch.observe(phone, 2000).trigger, false);
+    assert.equal(watch.observe(phone, 2000).cooldown, true);
+    assert.equal(watch.observe(phone, 7000).trigger, true);
+  });
+
+  test('reset clears both the streak and the cooldown', () => {
+    const watch = createPhoneWatch({ confirmations: 1, cooldownMs: 5000 });
+    const phone = [{ class: PHONE_CLASS, score: 0.9 }];
+
+    assert.equal(watch.observe(phone, 1000).trigger, true);
+    watch.reset();
+    assert.equal(watch.observe(phone, 1000).trigger, true);
+  });
+});
