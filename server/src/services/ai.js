@@ -246,7 +246,10 @@ async function queryOpenAIDetailed(prompt, model = OPENAI_MODEL, opts = {}) {
       max_tokens: numPredict
     }, {
       headers: { Authorization: `Bearer ${OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
-      timeout: opts.timeout || OPENAI_TIMEOUT
+      timeout: opts.timeout || OPENAI_TIMEOUT,
+      // Background jobs pass the per-exam abort signal so a stop can cancel a
+      // request that is already in flight.
+      signal: opts.signal
     });
     const text = res.data?.choices?.[0]?.message?.content || '';
     return { ok: !!text, text, error: text ? '' : 'The provider returned an empty response.' };
@@ -296,13 +299,22 @@ async function queryOllamaDetailed(prompt, model = DEFAULT_MODEL, opts = {}) {
     // accepts the lowercase form — an uppercase send 404s and makes the model look
     // dead while the other model works. Normalize here so both stay usable:
     // phi3:latest is untouched, gemma4:31B-cloud → gemma4:31b-cloud.
-    const res = await axios.post(`${OLLAMA_BASE}/api/generate`, {
+    const body = {
       model: String(model).toLowerCase(),
       prompt,
       stream: false,
       keep_alive: opts.keepAlive || '30m',
-      options: { temperature: 0.7, num_predict: numPredict }
-    }, { timeout: opts.timeout || 90000 });
+      options: {
+        temperature: 0.7,
+        num_predict: numPredict,
+        ...(opts.numCtx ? { num_ctx: opts.numCtx } : {})
+      }
+    };
+    // Exam generation asks for strict JSON and disables thinking tokens so the
+    // whole budget goes to the paper instead of a hidden reasoning trace.
+    if (opts.format) body.format = opts.format;
+    if (opts.think !== undefined) body.think = !!opts.think;
+    const res = await axios.post(`${OLLAMA_BASE}/api/generate`, body, { timeout: opts.timeout || 90000, signal: opts.signal });
     const text = (res.data && res.data.response) || '';
     return { ok: !!text, text, error: text ? '' : 'The model returned an empty response.' };
   } catch (err) {
@@ -552,38 +564,162 @@ Respond ONLY valid JSON: {"flagged": bool, "classification":"Safe|Bullying|Roman
   };
 }
 
-async function generateMCQQuestions({ subject, grade, difficulty, count, model }) {
-  const prompt = `Generate ${count} multiple-choice questions for a school exam.
-Subject: ${subject}
-Grade: ${grade}
-Difficulty: ${difficulty}
-Requirements:
-- Each question has EXACTLY 4 options
-- Exactly 1 correct option
-- Age-appropriate content
-- correct_answer must be the EXACT option text (not A/B/C/D)
-- Respond ONLY as a valid JSON array:
-[{"question_text":"...", "options":["a","b","c","d"], "correct_answer":"exact option text", "points":1}]`;
-  const raw = await queryOllama(prompt, model, { timeout: 90000 });
-  const parsed = extractJson(raw);
-  if (!Array.isArray(parsed)) return [];
-  const questions = [];
-  for (const q of parsed) {
-    if (q.question_text && Array.isArray(q.options) && q.options.length === 4 && q.correct_answer) {
-      // Never guess an answer key: a question whose correct answer cannot be
-      // matched to one of its options is dropped, rather than silently defaulting
-      // to the first option (which would mark many exams wrong).
-      const correctAnswer = matchCorrectAnswer(q.correct_answer, q.options);
-      if (correctAnswer) {
-        questions.push({
-          questionText: q.question_text,
-          options: q.options,
-          correctAnswer,
-          points: parseInt(q.points) || 1
-        });
-      }
+// Exam topics arrive either as a comma-separated paste or an array. Keep the
+// author's first spelling, drop blanks/duplicates case-insensitively, and cap
+// the list so a runaway paste cannot fill the prompt.
+function examTopics(input) {
+  const parts = Array.isArray(input) ? input : String(input == null ? '' : input).split(',');
+  const seen = new Set();
+  const out = [];
+  for (const part of parts) {
+    const text = String(part == null ? '' : part).trim();
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(text);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+function clipReference(value, max) {
+  const text = String(value == null ? '' : value).trim();
+  if (!text) return '';
+  if (text.length <= max) return text;
+  return `${text.slice(0, max)}\n[The rest was cut off.]`;
+}
+
+function examQuestionTotal(count) {
+  const requested = parseInt(count, 10);
+  if (!Number.isFinite(requested) || requested < 1) return 5;
+  return Math.min(requested, 20);
+}
+
+// One prompt builder for every exam paper, so the passage, constants sheet and
+// topic list can never bleed into each other or be silently omitted.
+function buildExamQuestionPrompt({
+  subject, grade, difficulty, count, topics, passage, constants, referenceTitle
+} = {}) {
+  const total = examQuestionTotal(count);
+  const lines = [
+    `Write ${total} multiple-choice questions for a school exam.`,
+    `Subject: ${subject || 'General'}`
+  ];
+  if (grade !== undefined && grade !== null && grade !== '') lines.push(`Grade: ${grade}`);
+  if (difficulty) lines.push(`Difficulty: ${difficulty}`);
+  const topicList = examTopics(topics);
+  if (topicList.length) lines.push(`Topics: ${topicList.join(', ')}`);
+
+  const passageText = clipReference(passage, 6000);
+  if (passageText) {
+    lines.push(
+      '',
+      `READING PASSAGE${referenceTitle ? ` — ${referenceTitle}` : ''}:`,
+      passageText,
+      'Every question must be answerable from the reading passage alone.'
+    );
+  }
+  const constantsText = clipReference(constants, 3000);
+  if (constantsText) {
+    lines.push('', 'CONSTANTS AND FORMULAS:', constantsText);
+  }
+
+  lines.push(
+    '',
+    'Requirements:',
+    '- Each question has exactly 4 options',
+    '- exactly 1 correct option',
+    '- Age-appropriate content, no duplicate options and no duplicate questions',
+    '- Provide "correct_index" (0-3) and "correct_answer" (the exact option text)',
+    '- Respond ONLY as a valid JSON array:',
+    '[{"question_text":"...","options":["a","b","c","d"],"correct_index":0,"correct_answer":"exact option text","points":1}]'
+  );
+  return lines.join('\n');
+}
+
+// Resolve the many shapes a model can return (plain array, {questions,answers},
+// {items:[...]}) into the one row shape the exam screens store. Unsafe rows are
+// dropped rather than guessed: four distinct options, a resolvable key, no
+// duplicate text, and points clamped to a sensible range.
+function normalizeGeneratedExamQuestions(input, maxCount = 20) {
+  const container = input && !Array.isArray(input) && typeof input === 'object' ? input : null;
+  let rows = Array.isArray(input) ? input : null;
+  if (!rows && container) {
+    if (Array.isArray(container.questions)) rows = container.questions;
+    else {
+      const key = Object.keys(container).find((k) => Array.isArray(container[k]));
+      if (key) rows = container[key];
     }
   }
+  if (!Array.isArray(rows)) return [];
+  const fallbackAnswers = container && Array.isArray(container.answers) ? container.answers : [];
+  const requested = parseInt(maxCount, 10);
+  const limit = Math.max(1, Math.min(Number.isFinite(requested) ? requested : 20, 50));
+  const out = [];
+  const seen = new Set();
+
+  for (let i = 0; i < rows.length && out.length < limit; i += 1) {
+    const raw = rows[i];
+    if (!raw || typeof raw !== 'object') continue;
+    const text = String(
+      raw.question_text ?? raw.questionText ?? raw.question ?? raw.text ?? raw.prompt ?? ''
+    ).trim();
+    const textKey = text.toLowerCase().replace(/\s+/g, ' ');
+    if (!text || seen.has(textKey)) continue;
+
+    const optionsRaw = raw.options ?? raw.choices;
+    if (!Array.isArray(optionsRaw) || optionsRaw.length !== 4) continue;
+    const options = optionsRaw.map((o) => String(o == null ? '' : o).trim());
+    if (options.some((o) => !o)) continue;
+    const distinct = new Set(options.map((o) => o.toLowerCase().replace(/\s+/g, ' ')));
+    if (distinct.size !== 4) continue;
+
+    let correctAnswer = null;
+    const indexRaw = raw.correct_index ?? raw.correctIndex;
+    if (indexRaw !== undefined && indexRaw !== null && indexRaw !== '') {
+      const idx = parseInt(indexRaw, 10);
+      if (Number.isInteger(idx) && idx >= 0 && idx < 4) correctAnswer = options[idx];
+    }
+    if (!correctAnswer) {
+      const answerRaw = raw.correct_answer ?? raw.correctAnswer ?? raw.correct ?? raw.answer ?? fallbackAnswers[i];
+      correctAnswer = matchCorrectAnswer(answerRaw, options);
+    }
+    if (!correctAnswer) continue;
+
+    const requestedPoints = parseInt(raw.points, 10);
+    const points = Number.isFinite(requestedPoints) && requestedPoints > 0
+      ? Math.min(requestedPoints, 5)
+      : 1;
+    seen.add(textKey);
+    out.push({ questionText: text, options, correctAnswer, points });
+  }
+  return out;
+}
+
+async function generateMCQQuestions({
+  subject, grade, difficulty, count, model, topics, passage, constants, referenceTitle, signal
+}) {
+  const total = examQuestionTotal(count);
+  const prompt = buildExamQuestionPrompt({
+    subject, grade, difficulty, count: total, topics, passage, constants, referenceTitle
+  });
+  // A passage or constants sheet needs a wider window; ordinary papers stay on
+  // the smaller one so local models keep their usual speed.
+  const referenceChars = String(passage || '').length + String(constants || '').length;
+  const numCtx = referenceChars > 2000 ? 16384 : 4096;
+  const numPredict = Math.max(1024, Math.min(8192, total * 320));
+  const result = await queryOllamaDetailed(prompt, model, {
+    timeout: 90000,
+    signal,
+    numPredict,
+    numCtx,
+    format: 'json',
+    think: false
+  });
+  if (!result.ok) throw new Error(result.error || 'The AI model could not answer.');
+  const questions = normalizeGeneratedExamQuestions(extractJson(result.text), total);
+  if (!questions.length) throw new Error('The AI returned no usable questions for this paper.');
   return questions;
 }
 
@@ -1122,6 +1258,9 @@ module.exports = {
   checkIdentityOverride,
   moderateMessage,
   generateMCQQuestions,
+  examTopics,
+  buildExamQuestionPrompt,
+  normalizeGeneratedExamQuestions,
   generatePracticeQuiz,
   normalizeCorrect,
   matchCorrectAnswer,

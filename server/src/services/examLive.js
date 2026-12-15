@@ -59,7 +59,13 @@ async function computeLiveProgress(sessionId) {
     answered,
     totalQuestions: questions.length,
     cheatFlags: session.cheatFlags || 0,
-    cheatEvents: session.cheatEvents || [],
+    cheatEvents: (session.cheatEvents || []).map((raw) => {
+      const ev = raw && typeof raw.toObject === 'function' ? raw.toObject() : { ...raw };
+      ev.evidenceUrl = ev.evidenceFile
+        ? `/api/exams/proctor/evidence/${session._id}/${encodeURIComponent(ev.evidenceFile)}`
+        : '';
+      return ev;
+    }),
     // Calculator usage, reported separately from cheatFlags so an invigilator
     // can see who opened it without it counting towards the 10-strike
     // auto-submit. Never includes password attempts.

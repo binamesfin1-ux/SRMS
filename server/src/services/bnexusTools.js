@@ -18,6 +18,11 @@ const { dataQualityReport, dataQualityText, dataQualityBlocks } = require('./bne
 const { buildSchoolAnalytics } = require('./schoolAnalytics');
 const { ctxCan, PERMISSIONS } = require('./bnexusContext');
 const { explainFeature } = require('./bnexusKnowledge');
+const { tools: academicTools } = require('./bnexusAcademicTools');
+const { actions: actionTools } = require('./bnexusActions');
+const { buildSchoolHealthReport, allowedRoles: healthRoles } = require('./bnexusDiagnostics');
+const { previewExport, createExport, MAX_ROWS: EXPORT_MAX_ROWS } = require('./bnexusExports');
+const { CAPABILITIES } = require('./bnexusCapabilities');
 
 const MAX_ROWS = 20;
 const ATT_WINDOW = 90;
@@ -110,6 +115,15 @@ function studentCore(s) {
     academicYear: s.academicYear || '',
     admissionDate: s.admissionDate || null
   };
+}
+
+// A listing's table is the answer; keep the summary factual too so even the
+// offline fallback (which only uses the summary) names the students instead of
+// just reporting a count.
+function summarizeStudents(students) {
+  const shown = students.slice(0, 12).map(s => `${s.firstName} ${s.lastName} (${s.studentId}, ${s.grade}-${s.section})`);
+  const more = students.length > shown.length ? `; and ${students.length - shown.length} more` : '';
+  return shown.join('; ') + more;
 }
 
 async function studentsScoped(schoolId, grade, section) {
@@ -424,7 +438,7 @@ async function searchStudents(ctx, args = {}) {
       .select('firstName lastName studentId grade section stream status academicYear admissionDate isSuspended').sort({ grade: 1, lastName: 1 }).limit(MAX_ROWS + 1).lean();
     return makeResult({
       tool: 'search_students', affected: students.length,
-      summary: `Found ${students.length} student(s).`,
+      summary: `Found ${students.length} student(s): ${summarizeStudents(students)}.`,
       blocks: [{
         type: 'table', title: 'Student search results', columns: ['ID', 'Name', 'Class', 'Stream', 'Status', 'Academic year'],
         rows: students.slice(0, MAX_ROWS).map(s => [s.studentId, `${s.firstName} ${s.lastName}`, `${s.grade}-${s.section}`, s.stream || '—', s.status || 'active', s.academicYear || '—'])
@@ -437,7 +451,7 @@ async function searchStudents(ctx, args = {}) {
   const label = [args.grade ? `Grade ${args.grade}` : '', args.section ? `Section ${args.section}` : '', args.status ? args.status : ''].filter(Boolean).join(' · ') || 'all active grades';
   return makeResult({
     tool: 'search_students', affected: students.length,
-    summary: `${students.length} student(s) in scope (${label}).`,
+    summary: `${students.length} student(s) in scope (${label}): ${summarizeStudents(students)}.`,
     blocks: [{
       type: 'table', title: `Students — ${label}`, columns: ['ID', 'Name', 'Class', 'Status'],
       rows: students.slice(0, MAX_ROWS).map(s => [s.studentId, `${s.firstName} ${s.lastName}`, `${s.grade}-${s.section}`, s.status || 'active'])
@@ -504,19 +518,26 @@ async function getStudentHistory(ctx, args = {}) {
 
 async function admissionsTool(ctx) {
   if (!ctx.isRegistrar) return denied(ctx.roleLabel, 'admissions', 'Admissions belongs to the registrar workspace.');
-  const regs = await Registration.find({ schoolId: ctx.schoolId }).sort({ createdAt: -1 }).limit(MAX_ROWS + 1).select('studentInfo status grade section createdAt').lean();
-  const counts = {
-    pending: 0, approved: 0, rejected: 0, incomplete: 0, total: regs.length
-  };
-  regs.forEach(r => { counts[r.status] = (counts[r.status] || 0) + 1; });
+  const [regs, statusRows] = await Promise.all([
+    Registration.find({ schoolId: ctx.schoolId }).sort({ createdAt: -1 }).limit(MAX_ROWS + 1).select('studentInfo status grade section createdAt').lean(),
+    Registration.aggregate([
+      { $match: { schoolId: ctx.schoolId } },
+      { $group: { _id: '$status', count: { $sum: 1 } } }
+    ])
+  ]);
+  const counts = { pending: 0, under_review: 0, additional_info_required: 0, approved: 0, rejected: 0, incomplete: 0, total: 0 };
+  statusRows.forEach(r => {
+    counts[r._id] = r.count;
+    counts.total += r.count;
+  });
   return makeResult({
-    tool: 'admissions', affected: regs.length,
-    summary: `Admission requests on file: ${regs.length} (latest ${MAX_ROWS}). ${counts.pending} pending.`,
+    tool: 'admissions', affected: counts.total,
+    summary: `Admission requests on file: ${counts.total}. ${counts.pending} pending, ${counts.under_review} under review, ${counts.additional_info_required} need more information, ${counts.incomplete} draft(s), ${counts.approved} approved.`,
     blocks: [
-      { type: 'stats', items: [{ label: 'Latest requests', value: regs.length }, { label: 'Pending', value: counts.pending }, { label: 'Approved', value: counts.approved }] },
+      { type: 'stats', items: [{ label: 'Total', value: counts.total }, { label: 'Pending review', value: counts.pending + counts.under_review + counts.additional_info_required }, { label: 'Incomplete', value: counts.incomplete }, { label: 'Approved', value: counts.approved }] },
       {
         type: 'table', title: 'Admission requests', columns: ['Applicant', 'Grade', 'Status', 'Submitted'],
-        rows: regs.slice(0, MAX_ROWS).map(r => [`${r.studentInfo?.firstName || ''} ${r.studentInfo?.lastName || ''}`.trim() || '—', r.grade ?? r.studentInfo?.grade ?? '—', r.status, firstDate(r.createdAt)])
+        rows: regs.slice(0, MAX_ROWS).map(r => [r.studentInfo?.fullName || '—', r.grade ?? '—', r.status, firstDate(r.createdAt)])
       }
     ]
   });
@@ -558,13 +579,18 @@ async function schoolPerformance(ctx) {
   const p = analytics.performance;
   const top = (analytics.topPerformers || []).slice(0, 5);
   const weak = (analytics.subjects || []).filter(s => s.passRate != null && s.passRate < 50).slice(0, 5);
+  // Breakdown fields (e.g. failed: { count, male, female }) must never reach a
+  // summary string or a table/stat cell: React would crash on [object Object].
+  const failedCount = p.failed && typeof p.failed === 'object'
+    ? (p.failed.count ?? p.failed.total ?? null)
+    : (p.failed ?? 0);
   return makeResult({
     tool: 'school_performance', affected: t.students || 0,
-    summary: `School performance: ${t.students} students, ${t.subjects} subjects, ${p.passRate == null ? 'no marks yet' : p.passRate + '% pass rate'}. Failed: ${p.failed}. Top: ${top.map(x => x.name).join(', ') || 'n/a'}.`,
+    summary: `School performance: ${t.students} students, ${t.subjects} subjects, ${p.passRate == null ? 'no marks yet' : round2(p.passRate) + '% pass rate'}. Failed: ${failedCount ?? '—'}. Top: ${top.map(x => x.name).join(', ') || 'n/a'}.`,
     blocks: [
       { type: 'stats', items: [
         { label: 'Students', value: t.students }, { label: 'Subject average', value: p.schoolAverage == null ? '—' : `${round2(p.schoolAverage)}%` },
-        { label: 'Pass rate', value: p.passRate == null ? '—' : `${round2(p.passRate)}%` }, { label: 'Failed', value: p.failed ?? 0 },
+        { label: 'Pass rate', value: p.passRate == null ? '—' : `${round2(p.passRate)}%` }, { label: 'Failed', value: failedCount ?? 0 },
         { label: 'Teachers', value: t.teachers }, { label: 'Exams run', value: t.examsRun }
       ] },
       ...(top.length ? [{ type: 'table', title: 'Top performers', columns: ['Name', 'Grade', 'Average'], rows: top.map(x => [x.name, `${x.grade}-${x.section || ''}`, `${round2(x.avg)}%`]) }] : []),
@@ -630,60 +656,301 @@ async function schoolOverview(ctx) {
   });
 }
 
+// ---- Diagnostics and reports -------------------------------------------------
+
+async function schoolHealthCheck(ctx) {
+  if (!healthRoles(ctx.role)) {
+    return denied(ctx.roleLabel, 'school_health_check', 'School diagnostics are available to academic leadership, the registrar and directors. Teaching and student accounts get their own scoped reports instead.');
+  }
+  const report = await buildSchoolHealthReport({ schoolId: ctx.schoolId, role: ctx.role });
+  if (!report) {
+    return denied(ctx.roleLabel, 'school_health_check', 'School diagnostics are not available to your role.');
+  }
+  return {
+    ok: true,
+    tool: 'school_health_check',
+    level: 1,
+    affected: report.affected,
+    requiresConfirmation: false,
+    summary: report.summary,
+    blocks: report.blocks,
+    findings: report.findings,
+    checks: report.checks,
+    scope: report.scope,
+    counts: report.counts
+  };
+}
+
+// Report previews are composed from the same read tools the role can already
+// run, so every section is real, already-authorized data. Nothing is published
+// and no new permission is introduced by previewing a report.
+const REPORT_SECTIONS = {
+  student: [
+    ['self_profile', 'Profile'],
+    ['self_marks', 'Results'],
+    ['self_attendance', 'Attendance'],
+    ['self_timetable', 'Timetable'],
+    ['self_assignments', 'Assignments']
+  ],
+  homeroom_teacher: [
+    ['my_class', 'Class overview'],
+    ['my_subject_marks', 'Subject performance'],
+    ['at_risk', 'Students needing attention'],
+    ['my_timetable', 'Teaching timetable']
+  ],
+  subject_teacher: [
+    ['my_class', 'Class overview'],
+    ['my_subject_marks', 'Subject performance'],
+    ['at_risk', 'Students needing attention'],
+    ['my_timetable', 'Teaching timetable']
+  ],
+  registrar: [
+    ['pending_applications', 'Admissions queue'],
+    ['admissions', 'Admissions summary'],
+    ['data_quality', 'Data quality'],
+    ['enrollment_analysis', 'Enrollment']
+  ],
+  academics: [
+    ['school_performance', 'Performance'],
+    ['attendance_analysis', 'Attendance'],
+    ['exams_awaiting_marks', 'Exams awaiting marks'],
+    ['data_quality', 'Data quality'],
+    ['school_health_check', 'Readiness']
+  ],
+  admin: [
+    ['school_overview', 'School overview'],
+    ['school_performance', 'Performance'],
+    ['attendance_analysis', 'Attendance'],
+    ['data_quality', 'Data quality'],
+    ['school_health_check', 'Readiness']
+  ],
+  director: [
+    ['school_overview', 'School overview'],
+    ['school_performance', 'Performance'],
+    ['attendance_analysis', 'Attendance'],
+    ['data_quality', 'Data quality'],
+    ['school_health_check', 'Readiness']
+  ]
+};
+
+async function reportPreview(ctx) {
+  const defs = REPORT_SECTIONS[ctx.role] || [];
+  if (!defs.length) {
+    return denied(ctx.roleLabel, 'report_preview', 'A report preview is not available for your role.');
+  }
+  const sections = [];
+  for (const [tool, title] of defs) {
+    const fn = REPORT_TOOL_FNS[tool];
+    if (typeof fn !== 'function') continue;
+    const result = await fn(ctx);
+    if (!result || !result.ok) continue;
+    sections.push({
+      tool,
+      title,
+      summary: result.summary || '',
+      blocks: result.blocks || []
+    });
+  }
+  if (!sections.length) {
+    return {
+      ok: false,
+      reason: 'not_found',
+      tool: 'report_preview',
+      summary: 'No authorized data was available to build a report preview.',
+      blocks: []
+    };
+  }
+  return {
+    ok: true,
+    tool: 'report_preview',
+    level: 1,
+    affected: sections.length,
+    requiresConfirmation: false,
+    summary: `Report preview for ${ctx.roleLabel}: ${sections.length} live section(s) — ${sections.map((section) => section.title).join(', ')}.`,
+    blocks: [{
+      type: 'report',
+      title: 'Report preview',
+      role: ctx.roleLabel,
+      generatedAt: new Date().toISOString(),
+      sections
+    }]
+  };
+}
+
+const REPORT_TOOL_FNS = {
+  self_profile: selfProfile,
+  self_marks: selfMarks,
+  self_attendance: selfAttendance,
+  self_timetable: academicTools.self_timetable,
+  self_assignments: academicTools.self_assignments,
+  my_class: myClass,
+  my_subject_marks: mySubjectMarks,
+  at_risk: atRisk,
+  my_timetable: academicTools.my_timetable,
+  pending_applications: academicTools.pending_applications,
+  admissions: admissionsTool,
+  data_quality: dataQuality,
+  enrollment_analysis: enrollmentAnalysis,
+  school_performance: schoolPerformance,
+  attendance_analysis: attendanceAnalysis,
+  exams_awaiting_marks: academicTools.exams_awaiting_marks,
+  school_overview: schoolOverview,
+  school_health_check: schoolHealthCheck
+};
+
 // ---- Level 2: prepare (never commits). Confirmation is enforced before the
 // downstream action is exposed, and every confirmation is audited. -------------
 
-async function exportPreview(ctx, args = {}) {
-  if (!ctx.isDirector) return denied(ctx.roleLabel, 'export_preview', 'Data export is a director-only action.');
-  const q = { schoolId: ctx.schoolId };
-  if (args.grade != null) q.grade = Number(args.grade);
-  if (args.section) q.section = args.section;
-  const students = await Student.find(q).select('firstName lastName studentId grade section').lean();
-  const marks = await Mark.countDocuments({ schoolId: ctx.schoolId, ...(args.grade != null ? {} : {}) });
-  const byGrade = {};
-  students.forEach(s => { byGrade[s.grade] = (byGrade[s.grade] || 0) + 1; });
-  const scopeLabel = [args.grade ? `Grade ${args.grade}` : '', args.section ? `Section ${args.section}` : ''].filter(Boolean).join(', ') || 'All grades';
-  return makeResult({
-    tool: 'export_preview', level: 2, affected: students.length, requiresConfirmation: true,
-    summary: `Export preview: ${scopeLabel} — ${students.length} student records. ${marks} total mark records on file. Confirmation required before downloading.`,
+async function exportPreview(ctx, args = {}, options = {}) {
+  if (!ctx.isDirector && ctx.role !== 'director') {
+    return denied(ctx.roleLabel, 'export_preview', 'Data export is a director-only action.');
+  }
+
+  // Confirmed pass: generate the real CSV through the shared Export Center and
+  // hold it behind a one-time, user- and school-bound token.
+  if (options.confirmed) {
+    const created = await createExport({
+      schoolId: ctx.schoolId,
+      userId: ctx.identity.id,
+      args
+    });
+    if (!created.ok) {
+      return {
+        ok: false,
+        reason: created.reason || 'invalid',
+        tool: 'export_preview',
+        summary: created.message || 'The export could not be generated.',
+        blocks: [{
+          type: 'insight',
+          tone: 'warning',
+          title: 'Export not generated',
+          lines: [created.message || 'The export could not be generated.']
+        }]
+      };
+    }
+    return {
+      ok: true,
+      tool: 'export_preview',
+      level: 2,
+      affected: created.count,
+      direct: true,
+      reversible: false,
+      summary: `Export ready: ${created.filename} with ${created.count} row(s). The download link expires in 10 minutes and works once.`,
+      blocks: [{
+        type: 'insight',
+        tone: 'success',
+        title: 'Export ready',
+        lines: [
+          `Dataset: ${created.datasetLabel}`,
+          `Rows: ${created.count}`,
+          `File: ${created.filename}`,
+          'The download is logged in the AI audit trail and can only be used once.'
+        ]
+      }],
+      export: {
+        token: created.token,
+        filename: created.filename,
+        count: created.count,
+        dataset: created.datasetLabel
+      }
+    };
+  }
+
+  // First pass: show the exact scope from the same dataset definition the Export
+  // page uses. No file is generated and no download link is exposed yet.
+  const preview = await previewExport({ schoolId: ctx.schoolId, args });
+  const count = preview.count || 0;
+  if (count > EXPORT_MAX_ROWS) {
+    return {
+      ok: false,
+      reason: 'too_large',
+      tool: 'export_preview',
+      summary: `That export has ${count.toLocaleString()} rows, above the ${EXPORT_MAX_ROWS.toLocaleString()}-row limit. Narrow the scope and try again.`,
+      blocks: [{
+        type: 'insight',
+        tone: 'warning',
+        title: 'Export too large',
+        lines: [`${count.toLocaleString()} rows requested; the limit is ${EXPORT_MAX_ROWS.toLocaleString()}.`, 'Add a grade or section filter and try again.']
+      }]
+    };
+  }
+  if (!count) {
+    // Still a valid preview: the scope is real, it just currently has no rows.
+    // Confirming would generate nothing, so the warning says so up front.
+    return {
+      ok: true,
+      tool: 'export_preview',
+      level: 2,
+      affected: 0,
+      requiresConfirmation: true,
+      reversible: false,
+      summary: `Export preview: ${preview.datasetLabel} — no records match this scope. Adjust the grade, section or dataset before confirming.`,
+      blocks: [{
+        type: 'insight',
+        tone: 'warning',
+        title: 'Nothing to export',
+        lines: ['No records match that scope. Adjust the grade, section or dataset and try again.']
+      }]
+    };
+  }
+
+  return {
+    ok: true,
+    tool: 'export_preview',
+    level: 2,
+    affected: count,
+    requiresConfirmation: true,
+    reversible: false,
+    summary: `Export preview: ${preview.datasetLabel} — ${count} record(s). Confirmation required before a CSV is generated.`,
     blocks: [
-      { type: 'insight', title: 'Export preview', tone: 'info', lines: [`Scope: ${scopeLabel}`, `Students to include: ${students.length}`, 'Format: CSV (students.csv / marks.csv via Overview → Export).', 'Leaving EduProject with school data is director-only and requires explicit confirmation.'] },
-      { type: 'table', title: 'Students by grade', columns: ['Grade', 'Students'], rows: Object.entries(byGrade).sort((a, b) => a[0] - b[0]).map(([g, n]) => [g, n]) }
+      {
+        type: 'insight',
+        title: 'Export preview',
+        tone: 'info',
+        lines: [
+          `Dataset: ${preview.datasetLabel}`,
+          `Records: ${count}`,
+          'Format: CSV, using the same fields and school isolation as the Export page.',
+          'No file exists until you confirm. The finished download is one-time and expires in 10 minutes.'
+        ]
+      },
+      {
+        type: 'table',
+        title: 'Fields included',
+        columns: ['Field'],
+        rows: preview.fields.map((field) => [field.label])
+      }
     ]
-  });
+  };
 }
 
 // ---- role-scoped capability list (for quick actions UI + LLM context) --------
 
 function availableTools(ctx) {
-  const all = [
-    { tool: 'self_profile', roles: ['student'], label: 'My profile', prompt: 'Show me my profile.' },
-    { tool: 'self_marks', roles: ['student'], label: 'My results', prompt: 'How am I doing this semester?' },
-    { tool: 'self_attendance', roles: ['student'], label: 'My attendance', prompt: 'Show my attendance and absences.' },
-    { tool: 'self_performance', roles: ['student'], label: 'Explain my performance', prompt: 'How has my performance changed?' },
-    { tool: 'self_subjects', roles: ['student'], label: 'My subjects', prompt: 'What subjects am I taking?' },
-    { tool: 'self_history', roles: ['student'], label: 'My academic history', prompt: 'Explain my academic history.' },
-    { tool: 'self_practice', roles: ['student'], label: 'My practice scores', prompt: 'How are my practice quizzes going?' },
-    { tool: 'my_class', roles: ['homeroom_teacher', 'subject_teacher'], label: 'My class', prompt: 'Give me an overview of my class.' },
-    { tool: 'my_subject_marks', roles: ['homeroom_teacher', 'subject_teacher'], label: 'My subject performance', prompt: 'How are my students doing in my subject?' },
-    { tool: 'at_risk', roles: ['homeroom_teacher', 'subject_teacher'], label: 'Students needing attention', prompt: 'Which of my students need academic attention?' },
-    { tool: 'search_students', roles: ['registrar', 'academics', 'admin', 'director'], label: 'Search students', prompt: 'Find students in Grade 10 section A.' },
-    { tool: 'get_student', roles: ['registrar', 'academics', 'admin', 'director'], label: 'Student record', prompt: 'Summarize a student record.' },
-    { tool: 'admissions', roles: ['registrar'], label: 'Admissions', prompt: 'Summarize admission requests.' },
-    { tool: 'transfers', roles: ['registrar'], label: 'Transfers', prompt: 'List transfer records.' },
-    { tool: 'data_quality', roles: ['registrar', 'academics', 'admin', 'director'], label: 'Data quality', prompt: 'Find incomplete student records and data issues.' },
-    { tool: 'school_performance', roles: ['academics', 'admin', 'director'], label: 'Performance analysis', prompt: 'Summarize school performance.' },
-    { tool: 'attendance_analysis', roles: ['academics', 'admin', 'director', 'registrar'], label: 'Attendance analysis', prompt: 'Analyze attendance trends.' },
-    { tool: 'enrollment_analysis', roles: ['academics', 'admin', 'director', 'registrar'], label: 'Enrollment analysis', prompt: 'Compare enrollment and admissions.' },
-    { tool: 'school_overview', roles: ['admin', 'director'], label: 'School overview', prompt: 'Give me an overview of the school.' },
-    { tool: 'export_preview', roles: ['admin', 'director'], label: 'Export data', prompt: 'Prepare an export of Grade 10 attendance and marks.' },
-    { tool: 'feature_help', roles: ['student', 'homeroom_teacher', 'subject_teacher', 'academics', 'registrar', 'admin', 'director'], label: 'How to use EduOS', prompt: 'How do I use the study planner and practice quiz?' }
-  ];
-  return all.filter(t => t.roles.includes(ctx.role)).map(t => ({ tool: t.tool, label: t.label, prompt: t.prompt }));
+  // The capability registry is the single source of truth for what a role may
+  // discover. The tool layer still performs the authoritative checks at call
+  // time, so this list can never grant access by itself.
+  return CAPABILITIES
+    .filter((capability) => capability.roles.includes(ctx.role))
+    .map((capability) => ({
+      tool: capability.tool,
+      label: capability.label,
+      prompt: capability.prompt,
+      risk: capability.risk,
+      level: capability.level,
+      confirmation: !!capability.confirmation
+    }));
 }
 
 module.exports = {
   tools: {
+    ...academicTools,
+    // Confirmed write/navigation actions share the exact permission matrix and
+    // domain services the UI uses. Their third argument is the engine's
+    // { confirmed: true } commit pass.
+    ...actionTools,
+    school_health_check: schoolHealthCheck,
+    report_preview: reportPreview,
     self_profile: selfProfile, self_marks: selfMarks, self_performance: selfPerformance,
     self_attendance: selfAttendance, self_subjects: selfSubjects, self_history: selfHistory,
     self_practice: async (ctx) => {

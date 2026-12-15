@@ -2,7 +2,7 @@ require('dotenv').config();
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 const {
-  School, Admin, SuperAdmin, Student, Subject, Mark, PassRule,
+  School, Admin, SuperAdmin, Student, Parent, Subject, Mark, PassRule,
   Exam, ExamQuestion, Notification, Room, RoomParticipant, Message,
   RatingCriteria
 } = require('./models');
@@ -91,6 +91,21 @@ async function seed() {
     mustChangePassword: false
   });
   console.log('Student created: STU1001 / student123');
+
+  // 5a. One family account linked to the first student, so the Family Portal is
+  // usable immediately after seeding. Registration normally generates a random
+  // guardian password and emails it; the demo account uses a fixed one instead.
+  await Parent.create({
+    schoolId: school._id,
+    username: 'parent',
+    fullName: 'Abebe Kebede Guardian',
+    email: 'parent@example.com',
+    phone: '0911000000',
+    studentIds: [student.studentId],
+    passwordHash: await bcrypt.hash('parent123', 10),
+    mustChangePassword: false
+  });
+  console.log('Parent created: parent / parent123');
 
   // 5b. A second student (so chat / realtime features can be exercised)
   await Student.create({
@@ -222,6 +237,7 @@ async function seed() {
   console.log('Director login: director / director123');
   console.log('Teacher login: hroom / teacher123');
   console.log('Student login: STU1001 / student123');
+  console.log('Parent login: parent / parent123');
   console.log('Super admin: superadmin / SuperAdmin@123');
 
   await mongoose.disconnect();

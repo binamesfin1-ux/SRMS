@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const {
   Parent, Student, Subject, Mark, Attendance, Registration,
-  FamilyMessage, FamilyReport, FamilyAttentionReport
+  FamilyMessage, FamilyThread, FamilyReport, FamilyAttentionReport, Admin
 } = require('../models');
 const { requireParent, requireStudent, requireAdmin, isTeacher, isRegistrar } = require('../middleware/auth');
 const { makeUploader } = require('../utils/upload');
@@ -356,6 +356,301 @@ function familySnippet(content, term) {
   return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
 }
 
+// ---------- Family conversations (thread-based) ----------
+// A family picks the school authority it wants to speak with; only that staff
+// member sees the thread. The separate `child` thread is private to the family
+// and their own child. Both are keyed by a thread id, never by student id, so
+// two conversations about the same student cannot bleed into one another.
+const mongoose = require('mongoose');
+
+const FAMILY_STAFF_ROLES = [
+  'homeroom_teacher', 'subject_teacher', 'academics', 'registrar', 'admin', 'director'
+];
+const FAMILY_MESSAGE_MAX = 4000;
+
+function familyThreadJson(thread, extras = {}) {
+  const last = thread.lastMessageAt
+    ? {
+      content: thread.lastContent || '',
+      isVoice: !!thread.lastIsVoice,
+      senderType: thread.lastSenderType || '',
+      createdAt: thread.lastMessageAt
+    }
+    : null;
+  return {
+    _id: String(thread._id),
+    threadId: String(thread._id),
+    kind: thread.kind,
+    studentId: thread.studentId,
+    staffId: thread.staffId || '',
+    staffName: thread.staffName || '',
+    staffRole: thread.staffRole || '',
+    last,
+    ...extras
+  };
+}
+
+async function familyStudentMap(schoolId, studentIds) {
+  if (!studentIds.length) return new Map();
+  const rows = await Student.find({ schoolId, studentId: { $in: studentIds } })
+    .select('studentId firstName lastName grade section profileImage')
+    .lean();
+  return new Map(rows.map((row) => [row.studentId, row]));
+}
+
+function familyStudentExtras(student) {
+  if (!student) return {};
+  const fullName = `${student.firstName || ''} ${student.lastName || ''}`.trim() || student.studentId;
+  return {
+    fullName,
+    grade: student.grade,
+    section: student.section || '',
+    profileImage: student.profileImage || ''
+  };
+}
+
+function familyThreadStudentExtras(thread, studentMap) {
+  return familyStudentExtras(studentMap.get(thread.studentId));
+}
+
+async function findFamilyThread(req, threadId) {
+  if (!mongoose.isValidObjectId(threadId)) return null;
+  return FamilyThread.findOne({ _id: threadId, schoolId: req.session.school_id });
+}
+
+async function recordThreadMessage(thread, payload) {
+  const message = await FamilyMessage.create({
+    schoolId: thread.schoolId,
+    studentId: thread.studentId,
+    threadId: String(thread._id),
+    ...payload
+  });
+  thread.lastMessageAt = message.createdAt;
+  thread.lastContent = message.content || '';
+  thread.lastSenderType = message.senderType;
+  thread.lastIsVoice = !!message.isVoice;
+  await thread.save();
+  return message;
+}
+
+function familyWsPayload(thread, message, from) {
+  return { type: 'family_message', threadId: String(thread._id), studentId: thread.studentId, message, from };
+}
+
+router.get('/chat/contacts', requireParent, async (req, res) => {
+  try {
+    const schoolId = req.session.school_id;
+    const studentIds = req.parent.studentIds || [];
+    const [staff, children] = await Promise.all([
+      Admin.find({ schoolId, isActive: { $ne: false }, role: { $in: FAMILY_STAFF_ROLES } })
+        .select('fullName role department')
+        .sort({ fullName: 1 })
+        .lean(),
+      Student.find({ schoolId, studentId: { $in: studentIds } })
+        .select('studentId firstName lastName grade section profileImage')
+        .lean()
+    ]);
+    res.json({
+      staff: staff.map((member) => ({
+        _id: String(member._id),
+        fullName: member.fullName || '',
+        role: member.role,
+        department: member.department || ''
+      })),
+      children: children.map((child) => ({
+        ...child,
+        fullName: `${child.firstName || ''} ${child.lastName || ''}`.trim()
+      }))
+    });
+  } catch (err) {
+    console.error('[family.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.post('/chat/threads', requireParent, async (req, res) => {
+  try {
+    const schoolId = req.session.school_id;
+    const body = req.body || {};
+    const kind = body.kind === 'child' ? 'child' : body.kind === 'staff' ? 'staff' : '';
+    const studentId = String(body.studentId || '');
+    const linked = req.parent.studentIds || [];
+    if (!kind) return res.status(400).json({ error: 'Choose a conversation type.' });
+    if (!studentId || !linked.includes(studentId)) {
+      return res.status(403).json({ error: 'You can only open a conversation about your own child.' });
+    }
+
+    let thread;
+    if (kind === 'child') {
+      thread = await FamilyThread.findOne({ schoolId, kind, studentId });
+      if (!thread) thread = await FamilyThread.create({ schoolId, kind, studentId });
+    } else {
+      const staffId = String(body.staffId || '');
+      if (!mongoose.isValidObjectId(staffId)) return res.status(404).json({ error: 'Staff member not found.' });
+      const staff = await Admin.findOne({
+        _id: staffId, schoolId, isActive: { $ne: false }, role: { $in: FAMILY_STAFF_ROLES }
+      }).select('fullName role').lean();
+      if (!staff) return res.status(404).json({ error: 'Staff member not found.' });
+      thread = await FamilyThread.findOne({ schoolId, kind, studentId, staffId });
+      if (!thread) {
+        thread = await FamilyThread.create({
+          schoolId, kind, studentId, staffId,
+          staffName: staff.fullName || '', staffRole: staff.role || ''
+        });
+      }
+    }
+    const studentMap = await familyStudentMap(schoolId, [studentId]);
+    res.json({ thread: familyThreadJson(thread, familyThreadStudentExtras(thread, studentMap)) });
+  } catch (err) {
+    console.error('[family.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.get('/chat/threads', requireParent, async (req, res) => {
+  try {
+    const schoolId = req.session.school_id;
+    const studentIds = req.parent.studentIds || [];
+    const threads = await FamilyThread.find({ schoolId, studentId: { $in: studentIds } })
+      .sort({ lastMessageAt: -1, createdAt: -1 });
+    const studentMap = await familyStudentMap(schoolId, studentIds);
+    res.json({
+      threads: threads.map((thread) => familyThreadJson(thread, familyThreadStudentExtras(thread, studentMap)))
+    });
+  } catch (err) {
+    console.error('[family.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.get('/chat/messages/:threadId', requireParent, async (req, res) => {
+  try {
+    const thread = await findFamilyThread(req, req.params.threadId);
+    if (!thread || !(req.parent.studentIds || []).includes(thread.studentId)) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+    const messages = await FamilyMessage.find({
+      schoolId: req.session.school_id, threadId: String(thread._id)
+    }).sort({ createdAt: 1 }).limit(200);
+    await FamilyMessage.updateMany(
+      { schoolId: req.session.school_id, threadId: String(thread._id), senderType: { $ne: 'parent' } },
+      { $addToSet: { readBy: `parent:${req.session.username}` } }
+    );
+    const studentMap = await familyStudentMap(req.session.school_id, [thread.studentId]);
+    res.json({ thread: familyThreadJson(thread, familyThreadStudentExtras(thread, studentMap)), messages });
+  } catch (err) {
+    console.error('[family.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.post('/chat/messages/:threadId', requireParent, async (req, res) => {
+  try {
+    const thread = await findFamilyThread(req, req.params.threadId);
+    if (!thread || !(req.parent.studentIds || []).includes(thread.studentId)) {
+      return res.status(404).json({ error: 'Conversation not found.' });
+    }
+    const content = String(req.body?.content || '').trim();
+    if (!content) return res.status(400).json({ error: 'Message is required.' });
+    if (content.length > FAMILY_MESSAGE_MAX) {
+      return res.status(400).json({ error: 'That message is too long.' });
+    }
+    const message = await recordThreadMessage(thread, {
+      senderType: 'parent',
+      senderId: req.session.username,
+      senderName: req.parent.fullName || req.session.username,
+      content
+    });
+    const { notifyAdmins, notifyStudents } = require('../ws');
+    const payload = familyWsPayload(thread, message, 'parent');
+    if (thread.kind === 'staff') notifyAdmins(req.session.school_id, payload, thread.staffId);
+    else notifyStudents(req.session.school_id, payload, thread.studentId);
+    res.json({ message });
+  } catch (err) {
+    console.error('[family.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// Student: the private family thread with their guardian(s).
+router.get('/student/chat', requireStudent, async (req, res) => {
+  try {
+    const schoolId = req.session.school_id;
+    const studentId = req.session.student_id;
+    const thread = await FamilyThread.findOne({ schoolId, kind: 'child', studentId })
+      .sort({ createdAt: -1 });
+    if (!thread) return res.json({ thread: null, messages: [] });
+    const messages = await FamilyMessage.find({ schoolId, threadId: String(thread._id) })
+      .sort({ createdAt: 1 }).limit(200);
+    await FamilyMessage.updateMany(
+      { schoolId, threadId: String(thread._id), senderType: { $ne: 'student' } },
+      { $addToSet: { readBy: `student:${studentId}` } }
+    );
+    res.json({ thread: familyThreadJson(thread), messages });
+  } catch (err) {
+    console.error('[family.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.post('/student/chat/messages', requireStudent, async (req, res) => {
+  try {
+    const schoolId = req.session.school_id;
+    const studentId = req.session.student_id;
+    const thread = await FamilyThread.findOne({ schoolId, kind: 'child', studentId })
+      .sort({ createdAt: -1 });
+    if (!thread) return res.status(404).json({ error: 'Start the family conversation from your family portal.' });
+    const content = String(req.body?.content || '').trim();
+    if (!content) return res.status(400).json({ error: 'Message is required.' });
+    if (content.length > FAMILY_MESSAGE_MAX) {
+      return res.status(400).json({ error: 'That message is too long.' });
+    }
+    const message = await recordThreadMessage(thread, {
+      senderType: 'student',
+      senderId: studentId,
+      senderName: `${req.session.full_name || ''}`.trim() || studentId,
+      content
+    });
+    const { notifyParents } = require('../ws');
+    const parents = await Parent.find({ schoolId, studentIds: studentId }).select('username').lean();
+    const payload = familyWsPayload(thread, message, 'student');
+    parents.forEach((parent) => notifyParents(schoolId, payload, parent.username));
+    res.json({ message });
+  } catch (err) {
+    console.error('[family.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.post('/student/chat/voice', requireStudent, voiceUpload.single('audio'), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'Audio file required.' });
+    const schoolId = req.session.school_id;
+    const studentId = req.session.student_id;
+    const thread = await FamilyThread.findOne({ schoolId, kind: 'child', studentId })
+      .sort({ createdAt: -1 });
+    if (!thread) return res.status(404).json({ error: 'Start the family conversation from your family portal.' });
+    const message = await recordThreadMessage(thread, {
+      senderType: 'student',
+      senderId: studentId,
+      senderName: `${req.session.full_name || ''}`.trim() || studentId,
+      content: '',
+      isVoice: true,
+      filePath: '/uploads/family/' + req.file.filename,
+      fileName: req.file.originalname,
+      durationSeconds: parseInt(req.body.durationSeconds || 0, 10) || 0
+    });
+    const { notifyParents } = require('../ws');
+    const parents = await Parent.find({ schoolId, studentIds: studentId }).select('username').lean();
+    const payload = familyWsPayload(thread, message, 'student');
+    parents.forEach((parent) => notifyParents(schoolId, payload, parent.username));
+    res.json({ message });
+  } catch (err) {
+    console.error('[family.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
 router.get('/threads', requireParent, async (req, res) => {
   try {
     const studentIds = req.parent.studentIds || [];
@@ -447,57 +742,129 @@ function staffOnly(req, res, next) {
   next();
 }
 
-// Students that have family threads, with unread counts for staff.
+// Family conversations assigned to this staff member, plus the legacy
+// one-thread-per-student inbox used by the Family Portal overview. New threads
+// carry a `threadId`; legacy rows do not, so the older page keeps working.
 router.get('/staff/threads', requireAdmin, staffOnly, async (req, res) => {
   try {
-    const messages = await FamilyMessage.find({ schoolId: req.session.school_id }).sort({ createdAt: -1 }).limit(500);
-    const studentIds = [...new Set(messages.map(m => m.studentId))];
-    const students = await Student.find({ schoolId: req.session.school_id, studentId: { $in: studentIds } })
-      .select('firstName lastName studentId grade section profileImage');
-    const sMap = {};
-    students.forEach(s => sMap[s.studentId] = s);
-    const unreadQuery = { schoolId: req.session.school_id, senderType: 'parent', readBy: { $nin: [`admin:${req.session.admin_id}`] } };
-    const unreadDocs = await FamilyMessage.find(unreadQuery).select('studentId').lean();
+    const schoolId = req.session.school_id;
+    const [assigned, messages] = await Promise.all([
+      FamilyThread.find({ schoolId, kind: 'staff', staffId: String(req.session.admin_id) })
+        .sort({ lastMessageAt: -1, createdAt: -1 }),
+      FamilyMessage.find({ schoolId }).sort({ createdAt: -1 }).limit(500)
+    ]);
+    const studentIds = [...new Set([
+      ...messages.map((m) => m.studentId),
+      ...assigned.map((thread) => thread.studentId)
+    ])];
+    const students = await Student.find({ schoolId, studentId: { $in: studentIds } })
+      .select('firstName lastName studentId grade section profileImage')
+      .lean();
+    const sMap = new Map(students.map((s) => [s.studentId, s]));
+
+    const unreadDocs = await FamilyMessage.find({
+      schoolId, senderType: 'parent', readBy: { $nin: [`admin:${req.session.admin_id}`] }
+    }).select('studentId').lean();
     const unreadByStudent = {};
-    unreadDocs.forEach(u => { unreadByStudent[u.studentId] = (unreadByStudent[u.studentId] || 0) + 1; });
-    const threads = studentIds.map(sid => ({
+    unreadDocs.forEach((u) => { unreadByStudent[u.studentId] = (unreadByStudent[u.studentId] || 0) + 1; });
+
+    const assignedThreads = await Promise.all(assigned.map(async (thread) => {
+      const unread = await FamilyMessage.countDocuments({
+        schoolId,
+        threadId: String(thread._id),
+        senderType: { $ne: 'admin' },
+        readBy: { $nin: [`admin:${req.session.admin_id}`] }
+      });
+      return familyThreadJson(thread, {
+        ...familyStudentExtras(sMap.get(thread.studentId)),
+        unread
+      });
+    }));
+
+    const legacyStudentIds = [...new Set(messages.map((m) => m.studentId))]
+      .filter((sid) => !assigned.some((thread) => thread.studentId === sid));
+    const legacy = legacyStudentIds.map((sid) => ({
       studentId: sid,
-      fullName: sMap[sid] ? `${sMap[sid].firstName} ${sMap[sid].lastName}` : sid,
-      grade: sMap[sid] ? sMap[sid].grade : null,
-      section: sMap[sid] ? sMap[sid].section : '',
-      profileImage: sMap[sid] ? sMap[sid].profileImage : '',
-      last: messages.find(m => m.studentId === sid) || null,
+      ...familyStudentExtras(sMap.get(sid)),
+      last: messages.find((m) => m.studentId === sid) || null,
       unread: unreadByStudent[sid] || 0
     }));
-    res.json({ threads });
-  } catch  {
+
+    res.json({ threads: [...assignedThreads, ...legacy] });
+  } catch (err) {
+    console.error('[family.js]', req.method, req.originalUrl, err);
     res.status(500).json({ error: 'Server error' });
   }
 });
 
-router.get('/staff/messages/:studentId', requireAdmin, staffOnly, async (req, res) => {
+router.get('/staff/messages/:id', requireAdmin, staffOnly, async (req, res) => {
   try {
-    const students = await Student.findOne({ schoolId: req.session.school_id, studentId: req.params.studentId });
-    if (!students) return res.status(404).json({ error: 'Student not found' });
-    const messages = await FamilyMessage.find({ schoolId: req.session.school_id, studentId: req.params.studentId }).sort({ createdAt: 1 }).limit(200);
+    const schoolId = req.session.school_id;
+    const thread = mongoose.isValidObjectId(req.params.id)
+      ? await FamilyThread.findOne({ _id: req.params.id, schoolId, kind: 'staff' })
+      : null;
+    if (thread) {
+      if (thread.staffId !== String(req.session.admin_id)) {
+        return res.status(404).json({ error: 'Conversation not found.' });
+      }
+      const messages = await FamilyMessage.find({ schoolId, threadId: String(thread._id) })
+        .sort({ createdAt: 1 }).limit(200);
+      await FamilyMessage.updateMany(
+        { schoolId, threadId: String(thread._id), senderType: { $ne: 'admin' } },
+        { $addToSet: { readBy: `admin:${req.session.admin_id}` } }
+      );
+      const studentMap = await familyStudentMap(schoolId, [thread.studentId]);
+      return res.json({
+        thread: familyThreadJson(thread, familyThreadStudentExtras(thread, studentMap)),
+        messages
+      });
+    }
+
+    // Legacy student-id conversation (Family Portal overview).
+    const student = await Student.findOne({ schoolId, studentId: req.params.id });
+    if (!student) return res.status(404).json({ error: 'Student not found' });
+    const messages = await FamilyMessage.find({ schoolId, studentId: req.params.id })
+      .sort({ createdAt: 1 }).limit(200);
     await FamilyMessage.updateMany(
-      { schoolId: req.session.school_id, studentId: req.params.studentId, senderType: 'parent' },
+      { schoolId, studentId: req.params.id, senderType: 'parent' },
       { $addToSet: { readBy: `admin:${req.session.admin_id}` } }
     );
-    res.json({ student: students, messages });
-  } catch  {
+    res.json({ student, messages });
+  } catch (err) {
+    console.error('[family.js]', req.method, req.originalUrl, err);
     res.status(500).json({ error: 'Server error' });
   }
 });
 
-router.post('/staff/messages/:studentId', requireAdmin, staffOnly, async (req, res) => {
+router.post('/staff/messages/:id', requireAdmin, staffOnly, async (req, res) => {
   try {
+    const schoolId = req.session.school_id;
     const { content } = req.body;
     if (!content || !content.trim()) return res.status(400).json({ error: 'Message is required.' });
     const senderName = req.session.full_name || 'School';
+    const thread = mongoose.isValidObjectId(req.params.id)
+      ? await FamilyThread.findOne({ _id: req.params.id, schoolId, kind: 'staff' })
+      : null;
+    if (thread) {
+      if (thread.staffId !== String(req.session.admin_id)) {
+        return res.status(404).json({ error: 'Conversation not found.' });
+      }
+      const message = await recordThreadMessage(thread, {
+        senderType: 'admin',
+        senderId: String(req.session.admin_id),
+        senderName,
+        content: content.trim()
+      });
+      const { notifyParents } = require('../ws');
+      const parents = await Parent.find({ schoolId, studentIds: thread.studentId }).select('username').lean();
+      const payload = familyWsPayload(thread, message, 'staff');
+      parents.forEach((parent) => notifyParents(schoolId, payload, parent.username));
+      return res.json({ message });
+    }
+
     const message = await FamilyMessage.create({
-      schoolId: req.session.school_id,
-      studentId: req.params.studentId,
+      schoolId,
+      studentId: req.params.id,
       senderType: 'admin',
       senderId: String(req.session.admin_id),
       senderName,
@@ -505,22 +872,48 @@ router.post('/staff/messages/:studentId', requireAdmin, staffOnly, async (req, r
     });
     // Notify the student (their own thread) and all linked parents.
     const { notifyStudents, notifyParents } = require('../ws');
-    notifyStudents(req.session.school_id, { type: 'family_message', studentId: req.params.studentId, message, from: 'staff' }, req.params.studentId);
-    const parents = await Parent.find({ schoolId: req.session.school_id, studentIds: req.params.studentId });
-    parents.forEach(p => notifyParents(req.session.school_id, { type: 'family_message', studentId: req.params.studentId, message, from: 'staff' }, p.username));
+    notifyStudents(schoolId, { type: 'family_message', studentId: req.params.id, message, from: 'staff' }, req.params.id);
+    const parents = await Parent.find({ schoolId, studentIds: req.params.id });
+    parents.forEach(p => notifyParents(schoolId, { type: 'family_message', studentId: req.params.id, message, from: 'staff' }, p.username));
     res.json({ message });
-  } catch  {
+  } catch (err) {
+    console.error('[family.js]', req.method, req.originalUrl, err);
     res.status(500).json({ error: 'Server error' });
   }
 });
 
-router.post('/staff/voice/:studentId', requireAdmin, staffOnly, voiceUpload.single('audio'), async (req, res) => {
+router.post('/staff/voice/:id', requireAdmin, staffOnly, voiceUpload.single('audio'), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'Audio file required.' });
     const durationSeconds = parseInt(req.body.durationSeconds || 0, 10) || 0;
+    const schoolId = req.session.school_id;
+    const thread = mongoose.isValidObjectId(req.params.id)
+      ? await FamilyThread.findOne({ _id: req.params.id, schoolId, kind: 'staff' })
+      : null;
+    if (thread) {
+      if (thread.staffId !== String(req.session.admin_id)) {
+        return res.status(404).json({ error: 'Conversation not found.' });
+      }
+      const message = await recordThreadMessage(thread, {
+        senderType: 'admin',
+        senderId: String(req.session.admin_id),
+        senderName: req.session.full_name || 'School',
+        content: '',
+        isVoice: true,
+        filePath: '/uploads/family/' + req.file.filename,
+        fileName: req.file.originalname,
+        durationSeconds
+      });
+      const { notifyParents } = require('../ws');
+      const parents = await Parent.find({ schoolId, studentIds: thread.studentId }).select('username').lean();
+      const payload = familyWsPayload(thread, message, 'staff');
+      parents.forEach((parent) => notifyParents(schoolId, payload, parent.username));
+      return res.json({ message });
+    }
+
     const message = await FamilyMessage.create({
-      schoolId: req.session.school_id,
-      studentId: req.params.studentId,
+      schoolId,
+      studentId: req.params.id,
       senderType: 'admin',
       senderId: String(req.session.admin_id),
       senderName: req.session.full_name || 'School',
@@ -531,7 +924,8 @@ router.post('/staff/voice/:studentId', requireAdmin, staffOnly, voiceUpload.sing
       durationSeconds
     });
     res.json({ message });
-  } catch  {
+  } catch (err) {
+    console.error('[family.js]', req.method, req.originalUrl, err);
     res.status(500).json({ error: 'Server error' });
   }
 });

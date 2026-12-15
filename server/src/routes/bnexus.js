@@ -1,10 +1,21 @@
 const express = require('express');
 const router = express.Router();
 const { Admin, Student } = require('../models');
-const { ollamaHealthCheck, publicHealthMessage, autoExtractMemory, DEFAULT_MODEL } = require('../services/ai');
+const { ollamaHealthCheck, publicHealthMessage, DEFAULT_MODEL } = require('../services/ai');
+const {
+  normalizeMemory,
+  sanitizeMemory,
+  mergeMemory,
+  clearMemory,
+  extractMemory
+} = require('../services/bnexusMemory');
 const { buildUserContext } = require('../services/bnexusContext');
 const { handleQuestion } = require('../services/bnexusEngine');
-const { availableTools } = require('../services/bnexusTools');
+const { availableTools, tools } = require('../services/bnexusTools');
+const { capabilityCatalog } = require('../services/bnexusCapabilities');
+const { consumeExport } = require('../services/bnexusExports');
+const { buildInsights } = require('../services/bnexusInsights');
+const { schoolIsPremium } = require('../services/premium');
 const rateLimit = require('../middleware/rateLimit');
 
 // BnexusAI accepts student and staff portals only. Platform administrators
@@ -79,10 +90,25 @@ router.post('/', aiChatLimiter, async (req, res) => {
   if (!user) return res.status(404).json({ error: 'User not found' });
 
   if (action === 'save_memory') {
-    if (!user.aiMemory) user.aiMemory = {};
-    Object.assign(user.aiMemory, memory || {});
+    // A manual save is a patch: only the fields the client sent change, and
+    // every value is trimmed, length-capped and checked for prompt injection
+    // before it can ever reach a system prompt.
+    if (!memory || typeof memory !== 'object' || Array.isArray(memory)) {
+      return res.status(400).json({ error: 'Memory must be an object.' });
+    }
+    user.aiMemory = mergeMemory(user.aiMemory, sanitizeMemory(memory));
+    user.markModified('aiMemory');
     await user.save();
-    return res.json({ ok: true, memory: user.aiMemory });
+    return res.json({ ok: true, memory: normalizeMemory(user.aiMemory) });
+  }
+
+  if (action === 'clear_memory') {
+    // Wipe the personal profile but keep the chosen model, which is a platform
+    // preference rather than a personal detail.
+    user.aiMemory = clearMemory(user.aiMemory);
+    user.markModified('aiMemory');
+    await user.save();
+    return res.json({ ok: true, memory: normalizeMemory(user.aiMemory) });
   }
 
   // Persist the model the user picks in the chat dropdown so every AI feature
@@ -90,14 +116,14 @@ router.post('/', aiChatLimiter, async (req, res) => {
   if (action === 'set_model') {
     const chosen = typeof model === 'string' ? model.trim() : '';
     if (!chosen) return res.status(400).json({ error: 'Model is required.' });
-    if (!user.aiMemory) user.aiMemory = {};
-    user.aiMemory.model = chosen;
+    user.aiMemory = mergeMemory(user.aiMemory, { model: chosen });
+    user.markModified('aiMemory');
     await user.save();
     return res.json({ ok: true, model: chosen });
   }
 
   if (action === 'load_memory') {
-    return res.json({ memory: user.aiMemory || {} });
+    return res.json({ memory: normalizeMemory(user.aiMemory) });
   }
 
   // Name a chat thread from its first exchange. The client calls this once per
@@ -117,13 +143,47 @@ router.post('/', aiChatLimiter, async (req, res) => {
     return res.json({ role: ctx.role, roleLabel: ctx.roleLabel, name: ctx.identity.name, actions: availableTools(ctx) });
   }
 
+  if (action === 'insights') {
+    const insights = await buildInsights(ctx);
+    return res.json(insights);
+  }
+
+  if (action === 'capabilities') {
+    return res.json({ role: ctx.role, roleLabel: ctx.roleLabel, capabilities: capabilityCatalog(ctx.role) });
+  }
+
+  if (action === 'health_check') {
+    // Diagnostics are read-only and role-scoped. Teaching and student accounts
+    // are refused before any collection is touched.
+    const result = await tools.school_health_check(ctx);
+    if (!result.ok) {
+      return res.status(403).json({
+        error: result.summary || 'School health diagnostics are not available to your role.'
+      });
+    }
+    return res.json(result);
+  }
+
   if (action === 'chat') {
-    const autoMem = autoExtractMemory(message || '');
-    const rememberModel = typeof model === 'string' && model.trim();
-    if (Object.keys(autoMem).length > 0 || rememberModel) {
-      if (!user.aiMemory) user.aiMemory = {};
-      if (Object.keys(autoMem).length > 0) Object.assign(user.aiMemory, autoMem);
-      if (rememberModel) user.aiMemory.model = model.trim();
+    // The Pro plan funds the model call. Checked before any provider work so a
+    // free school is told exactly why the chat is unavailable (402, not 503).
+    if (!(await schoolIsPremium(payload.school_id))) {
+      return res.status(402).json({
+        error: 'BnexusAI chat is a Pro plan feature. Ask your director to upgrade the school.',
+        premiumRequired: true
+      });
+    }
+    // Learn only from explicit self-description, then merge rather than replace
+    // so one message can never wipe a profile the user built up over time.
+    const learned = extractMemory(message || '');
+    const rememberModel = typeof model === 'string' ? model.trim() : '';
+    const nextMemory = mergeMemory(user.aiMemory, {
+      ...learned,
+      ...(rememberModel ? { model: rememberModel } : {})
+    });
+    if (JSON.stringify(nextMemory) !== JSON.stringify(normalizeMemory(user.aiMemory))) {
+      user.aiMemory = nextMemory;
+      user.markModified('aiMemory');
       await user.save();
     }
 
@@ -134,7 +194,7 @@ router.post('/', aiChatLimiter, async (req, res) => {
     const wantStream = req.body.stream === true || req.body.stream === 1
       || req.body.stream === '1' || req.body.stream === 'true';
     if (!wantStream) {
-      const payloadOut = await handleQuestion({ ctx, message, model, history, confirmId });
+      const payloadOut = await handleQuestion({ ctx, message, model, history, memory: nextMemory, confirmId });
       return res.json(payloadOut);
     }
 
@@ -161,6 +221,7 @@ router.post('/', aiChatLimiter, async (req, res) => {
         message,
         model,
         history,
+        memory: nextMemory,
         confirmId,
         stream: {
           prelude: (o) => send({ type: 'prelude', ...o }),
@@ -184,6 +245,34 @@ router.post('/', aiChatLimiter, async (req, res) => {
   }
 
   res.status(400).json({ error: 'Unknown action' });
+});
+
+// One-time, user- and school-bound CSV download for a confirmed AI export.
+// The file is held in memory only; this route re-authorizes the caller, checks
+// token ownership/expiry, consumes it, and never exposes a public upload path.
+router.get('/export/:token', async (req, res) => {
+  const { payload, error } = await authorize(req);
+  if (error === 401) return res.status(401).json({ error: 'Unauthorized' });
+  if (error === 403) {
+    return res.status(403).json({ error: 'BnexusAI is not available to platform administrators.' });
+  }
+  if (payload.portal !== 'admin' || !payload.admin_id) {
+    return res.status(403).json({ error: 'Data exports are director-only.' });
+  }
+
+  const file = consumeExport(req.params.token, {
+    schoolId: payload.school_id,
+    userId: payload.admin_id
+  });
+  if (!file) {
+    return res.status(404).json({ error: 'That download has expired, was already used, or is not yours.' });
+  }
+
+  const filename = String(file.filename || 'export.csv').replace(/["\\\r\n]/g, '');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('Cache-Control', 'private, no-store');
+  return res.send(file.csv);
 });
 
 module.exports = router;

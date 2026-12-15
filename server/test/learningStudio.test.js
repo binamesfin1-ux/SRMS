@@ -57,6 +57,22 @@ test('an unknown tool is refused before any AI work happens', async () => {
   assert.match(res.data.error, /unknown/i);
 });
 
+test('the translate tool asks for the passage instead of a subject', async () => {
+  const student = await signIn('student');
+  const health = await request('GET', '/api/quiz/status', { cookie: student.cookie });
+  const aiReady = health.data.online && health.data.hasModel;
+
+  // Translation lives in the student workspace and, unlike the other tools,
+  // needs a passage + target language rather than a subject.
+  const res = await request('POST', '/api/studio/tools/translate', { cookie: student.cookie, body: { targetLang: 'am' } });
+  if (aiReady) {
+    assert.equal(res.status, 400);
+    assert.match(res.data.error, /translated/i);
+  } else {
+    assert.equal(res.status, 503);
+  }
+});
+
 test('a learning tool reports the truth when the AI provider is unavailable', async () => {
   const student = await signIn('student');
   const health = await request('GET', '/api/quiz/status', { cookie: student.cookie });

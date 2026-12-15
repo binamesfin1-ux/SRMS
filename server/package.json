@@ -13,7 +13,8 @@
     "migrate:down": "node src/migrate-cli.js down",
     "lint": "oxlint src test",
     "test": "node --test --test-concurrency=1 test/*.test.js",
-    "test-email": "node src/scripts/send-test-email.js"
+    "test-email": "node src/scripts/send-test-email.js",
+    "welcome-emails": "node src/scripts/send-welcome-emails.js"
   },
   "keywords": [],
   "author": "Biniam Mesfin",

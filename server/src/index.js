@@ -48,7 +48,7 @@ async function schoolSuspensionGate(req, res, next) {
     const directorPaths = [
       '/api/admin/export',
       '/api/admin/settings', '/api/admin/dashboard', '/api/admin/me',
-      '/api/admin/notifications'
+      '/api/admin/notifications', '/api/admin/billing'
     ];
     const path = (req.baseUrl || '') + (req.path || '');
     if (directorPaths.some(p => path === p || path.startsWith(p + '/'))) return next();
@@ -103,12 +103,12 @@ app.use(cookieParser());
 // Assignment handouts, student submissions and absence sick cards have dedicated
 // owner-aware download routes; those folders are never served statically. A
 // copied raw URL therefore cannot bypass the class/student or parent check.
-const PRIVATE_UPLOAD_DIRS = new Set(['absence', 'receipts', 'registrations', 'family', 'assignments', 'transfers', 'applications']);
+const PRIVATE_UPLOAD_DIRS = new Set(['absence', 'receipts', 'registrations', 'family', 'assignments', 'transfers', 'applications', 'exam-evidence']);
 // Application documents have no static URL at all: the only way to read one is
 // the school-scoped applicant / registrar endpoint. Raw access is denied here
 // even for a signed-in staff member, so a forwarded URL cannot leak a child's
 // previous report card.
-const OWNER_CHECKED_UPLOAD_DIRS = new Set(['absence', 'assignments', 'transfers', 'applications']);
+const OWNER_CHECKED_UPLOAD_DIRS = new Set(['absence', 'assignments', 'transfers', 'applications', 'exam-evidence']);
 
 app.use('/uploads', (req, res, next) => {
   const seg = (req.path || '').split('/').filter(Boolean)[0];
@@ -154,6 +154,7 @@ const chatRoutes = require('./routes/chat');
 const chatModerationRoutes = require('./routes/chatModeration');
 const examRoutes = require('./routes/exams');
 const adminRoutes = require('./routes/admin');
+const billingRoutes = require('./routes/billing');
 const timetableRoutes = require('./routes/timetable');
 const studentRoutes = require('./routes/student');
 const proctorRoutes = require('./routes/proctor');
@@ -191,6 +192,7 @@ const learningStudioRoutes = require('./routes/learningStudio');
 const applicantRoutes = require('./routes/applicant');
 const accountRoutes = require('./routes/account');
 const recoveryRoutes = require('./routes/recovery');
+const { blockStudyAiDuringExam } = require('./middleware/studyAiGuard');
 
 app.use('/api', schoolSuspensionGate);
 // Tagged requests only: see middleware/oversight.js. Mounts alongside the
@@ -218,6 +220,9 @@ app.use('/api/admin/timetable', timetableRoutes);
 // Student-to-student chat safety. Mounted before the generic admin router so
 // /api/admin/chat-monitor is owned by one narrow, auditable router.
 app.use('/api/admin/chat-monitor', chatModerationRoutes);
+// Director billing. Its own router so a suspended school can still reach
+// /api/admin/billing/status while every other admin route stays blocked.
+app.use('/api/admin/billing', billingRoutes);
 app.use('/api/admin', adminRoutes);
   app.use('/api/admin/practice-quizzes', practiceQuizRoutes);
   // Cross-school exam generation (item 18). Its own mount because the whole
@@ -225,7 +230,7 @@ app.use('/api/admin', adminRoutes);
   app.use('/api/admin/exam-gateway', examGatewayRoutes);
 app.use('/api/student', studentRoutes);
 app.use('/api/learning', learningRoutes);
-app.use('/api/bnexus', bnexusRoutes);
+app.use('/api/bnexus', blockStudyAiDuringExam, bnexusRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/superadmin', superAdminRoutes);
 // Mounted before the generic /api router below so its paths cannot be shadowed.
@@ -262,7 +267,7 @@ app.use('/api/admin/lifecycle', studentLifecycleRoutes);
 app.use('/api/meals', mealsRoutes);
 app.use('/api/cards', cardsRoutes);
 app.use('/api/quiz', quizRoutes);
-app.use('/api/ai', aiToolsRoutes);
+app.use('/api/ai', blockStudyAiDuringExam, aiToolsRoutes);
 // BnexusAI Learning Studio: student-only context, learning tools and the saved
 // learning library. Owner-scoped by the signed-in student's session.
 app.use('/api/studio', learningStudioRoutes);
@@ -330,6 +335,10 @@ if (require.main === module) {
       await runMigrations({ mongoose });
       const { startEventReminders } = require('./services/eventReminders');
       startEventReminders();
+      // Strict exam sittings are closed by the server when their heartbeat goes
+      // silent, so force-quitting the tab cannot leave a paper open forever.
+      const { startExamLockdownWatchdog } = require('./services/examLockdown');
+      startExamLockdownWatchdog();
       // Critical platform alerts (an unavailable service, an open incident, or
       // a school with no accountable director) only reach the owner if this
       // monitor is running.

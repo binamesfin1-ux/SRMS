@@ -159,7 +159,7 @@ router.post('/request', requireStudent, uploadFields, async (req, res) => {
       const who = `${resource.uploaderName || 'A student'} submitted "${resource.title}" for review.`;
       for (const [roles, link] of [
         [['academics'], '/academics/learning-resources'],
-        [['homeroom_teacher', 'subject_teacher'], '/admin/learning-resources']
+        [['homeroom_teacher', 'subject_teacher'], '/teacher/learning-resources']
       ]) {
         await notifyRoles({
           schoolId: school_id,

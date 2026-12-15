@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { PracticeQuiz, PracticeQuizAssignment, PracticeQuizAttempt, Subject, Student } = require('../models');
 const { requireStudent } = require('../middleware/auth');
+const { requirePremium } = require('../services/premium');
 const { generatePracticeQuiz, aiHealthCheck, activeProvider, getUserPreferredModel, publicHealthMessage } = require('../services/ai');
 const { isStaleGeneration, STALE_MESSAGE } = require('../services/staleJobs');
 const rateLimit = require('../middleware/rateLimit');
@@ -193,7 +194,7 @@ router.get('/status', requireStudent, async (req, res) => {
 // Starts generation and returns immediately. The quiz is persisted first so the
 // work survives a refresh, a navigation, or the student closing the tab —
 // generation continues in the background and the client polls GET /quiz/:id.
-router.post('/generate', requireStudent, quizGenerationLimiter, async (req, res) => {
+router.post('/generate', requireStudent, requirePremium, quizGenerationLimiter, async (req, res) => {
   const { school_id, student_id } = req.session;
   const subject = typeof req.body?.subject === 'string' ? req.body.subject.trim() : '';
   const topic = typeof req.body?.topic === 'string' ? req.body.topic.trim() : '';

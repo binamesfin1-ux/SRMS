@@ -6,11 +6,44 @@ const {
   StudentWarning, ExamAnswer, AcademicYear, Term, Semester, ExamSchedule, SchoolEvent, Attendance, School
 } = require('../models');
 const { requireStudent } = require('../middleware/auth');
+const { requireExamShell } = require('../middleware/examShell');
 const { applySchedule, applyScheduleBulk } = require('../services/examSchedule');
 const eventService = require('../services/events');
 const { cardFromDashboard, buildPresentation } = require('../services/reportPresentation');
 const { passMarkFor, passMarkMap } = require('../services/passMark');
 const { getCurrentAcademicYear } = require('../services/academicYear');
+const {
+  applyLockdownSnapshot, settingsFromSession, isClientLocked, adoptClient
+} = require('../services/examLockdown');
+
+// The exam fields a student may never see before the password gate is answered
+// (or at all): the reference material and both password hashes. `hasReference`
+// is the only hint a list card gets, so a passage cannot be read from the
+// exam list. The full reference is attached by buildSessionPayload once the
+// student is actually sitting the paper.
+const HIDDEN_STUDENT_EXAM_FIELDS = [
+  'referenceType', 'referenceTitle', 'referenceContent', 'referenceConstants',
+  'examPasswordHash', 'calculatorPasswordHash'
+];
+
+function examForStudent(exam) {
+  const plain = exam && typeof exam.toObject === 'function' ? exam.toObject() : { ...(exam || {}) };
+  const hasReference = !!plain.referenceType;
+  for (const field of HIDDEN_STUDENT_EXAM_FIELDS) delete plain[field];
+  plain.hasReference = hasReference;
+  return plain;
+}
+
+function referenceForStudent(exam) {
+  if (!exam || !exam.referenceType) return null;
+  const reference = {
+    type: exam.referenceType,
+    title: exam.referenceTitle || '',
+    content: exam.referenceContent || ''
+  };
+  if (exam.referenceConstants) reference.constants = exam.referenceConstants;
+  return reference;
+}
 
 // A student editing their own record is reported to the academic office and
 // the director — the body the record belongs to — and lands in the audit trail.
@@ -36,6 +69,29 @@ async function reportStudentProfileChange(schoolId, studentId, summary) {
 // class, so without a cap it becomes the weakest link in the exam: anyone
 // willing to keep typing could brute-force their way into it.
 const CALCULATOR_MAX_ATTEMPTS = 8;
+
+// The browser tab's stable id. Reloads keep it (sessionStorage), while a second
+// tab or device presents a different one. Never trusted for identity — it only
+// decides whether a sitting is already open somewhere else.
+function clientInstanceIdFrom(req) {
+  const raw = (req.body && req.body.clientInstanceId) ||
+    (req.query && req.query.clientInstanceId) ||
+    req.headers['x-client-instance'];
+  return typeof raw === 'string' ? raw.trim().slice(0, 80) : '';
+}
+
+// Freeze the exam's lockdown policy on the sitting the first time it is read or
+// started after this feature ships. A session that already has a snapshot keeps
+// it, so editing the exam mid-sitting cannot change the rules.
+function ensureLockdownSnapshot(session, exam) {
+  if (!session) return null;
+  // `lockdownMode` has a schema default, so its presence cannot distinguish a
+  // real `off` from "never snapshotted". The timestamp can.
+  if (!session.lockdownSnapshotAt) {
+    return applyLockdownSnapshot(session, exam);
+  }
+  return settingsFromSession(session);
+}
 
 async function getPassMark(schoolId, grade) {
   return passMarkFor(schoolId, grade);
@@ -151,7 +207,7 @@ async function studentExamList(schoolId, studentId, grade, { limit } = {}) {
   return exams.map(e => {
     const released = !!(e.resultsReleasedAt && new Date(e.resultsReleasedAt).getTime() <= now);
     return {
-      exam: e,
+      exam: examForStudent(e),
       session: sessionMap[String(e._id)] || null,
       resultsReleased: released,
       resultsReleasedAt: e.resultsReleasedAt || null,
@@ -479,7 +535,7 @@ router.get('/available', requireStudent, async (req, res) => {
   }
 });
 
-router.get('/:examId/session', requireStudent, async (req, res) => {
+router.get('/:examId/session', requireStudent, requireExamShell, async (req, res) => {
   const { school_id, student_id } = req.session;
   const examId = req.params.examId;
   try {
@@ -501,26 +557,46 @@ router.get('/:examId/session', requireStudent, async (req, res) => {
     if (session && session.status === 'submitted') {
       return res.status(400).json({ error: 'Session Ended' });
     }
+    if (session && session.status === 'invalidated') {
+      return res.status(400).json({ error: 'This exam session is no longer valid.' });
+    }
     // Resuming an existing session never asks for the password again — that has
     // already been answered. The gate only applies when the first session is
     // about to be created, and it is the session creation (through POST /start)
     // that now carries the password, not this read.
     if (!session && exam.examPasswordHash) {
       return res.json({
-        exam,
+        exam: examForStudent(exam),
         needsPassword: true,
         started: false
       });
     }
+    const clientId = clientInstanceIdFrom(req);
     if (!session) {
       const endTime = new Date(Date.now() + exam.durationMinutes * 60000);
-      const created = await ExamSession.create({
+      const created = new ExamSession({
         examId, studentId: student_id, schoolId: school_id,
         startTime: new Date(), endTime, status: 'in_progress',
         activeElapsedSeconds: 0, tempAnswers: null
       });
+      ensureLockdownSnapshot(created, exam);
+      adoptClient(created, clientId);
+      await created.save();
       return res.json(await buildSessionPayload(exam, created, req));
     }
+
+    // Snapshot before the lock check: a session from before this feature must
+    // adopt the exam's policy before it can be compared.
+    ensureLockdownSnapshot(session, exam);
+    if (isClientLocked(session, clientId)) {
+      return res.status(409).json({
+        error: 'This exam is already open in another tab or device.',
+        code: 'active_elsewhere',
+        sessionId: String(session._id)
+      });
+    }
+    adoptClient(session, clientId);
+    await session.save();
 
     res.json(await buildSessionPayload(exam, session, req));
   } catch (err) {
@@ -533,7 +609,7 @@ router.get('/:examId/session', requireStudent, async (req, res) => {
 // password is told to the class at the exam center — a student who reaches this
 // page with the wrong one gets a 403, not the paper. Idempotent: starting
 // twice returns the existing in-progress session instead of a second one.
-router.post('/:examId/start', requireStudent, async (req, res) => {
+router.post('/:examId/start', requireStudent, requireExamShell, async (req, res) => {
   const { school_id, student_id } = req.session;
   const examId = req.params.examId;
   try {
@@ -553,6 +629,9 @@ router.post('/:examId/start', requireStudent, async (req, res) => {
     if (session && session.status === 'submitted') {
       return res.status(400).json({ error: 'Session Ended' });
     }
+    if (session && session.status === 'invalidated') {
+      return res.status(400).json({ error: 'This exam session is no longer valid.' });
+    }
     if (exam.examPasswordHash) {
       const password = typeof req.body.password === 'string' ? req.body.password : '';
       if (!password) return res.status(400).json({ error: 'Enter the exam password to begin.' });
@@ -562,13 +641,28 @@ router.post('/:examId/start', requireStudent, async (req, res) => {
         return res.status(403).json({ error: 'Incorrect exam password. Check with your exam center.' });
       }
     }
+    const clientId = clientInstanceIdFrom(req);
     if (!session) {
       const endTime = new Date(Date.now() + exam.durationMinutes * 60000);
-      session = await ExamSession.create({
+      session = new ExamSession({
         examId, studentId: student_id, schoolId: school_id,
         startTime: new Date(), endTime, status: 'in_progress',
         activeElapsedSeconds: 0, tempAnswers: null
       });
+      ensureLockdownSnapshot(session, exam);
+      adoptClient(session, clientId);
+      await session.save();
+    } else {
+      ensureLockdownSnapshot(session, exam);
+      if (isClientLocked(session, clientId)) {
+        return res.status(409).json({
+          error: 'This exam is already open in another tab or device.',
+          code: 'active_elsewhere',
+          sessionId: String(session._id)
+        });
+      }
+      adoptClient(session, clientId);
+      await session.save();
     }
     res.json(await buildSessionPayload(exam, session, req));
   } catch (err) {
@@ -598,9 +692,24 @@ async function buildSessionPayload(exam, session, _req) {
   // past the cutoff until the next server-side sync corrected them.
   const remaining = Math.min(remainingByElapsed, remainingByEnd);
 
+  const lockdown = settingsFromSession(session);
+  const reference = referenceForStudent(exam);
+
   return {
-    exam,
+    exam: examForStudent(exam),
+    ...(reference ? { reference } : {}),
     session,
+    // The client mirrors the frozen policy so the start screen and overlays can
+    // tell the student exactly what happens without re-reading the exam (which
+    // a creator may have edited since the sitting began).
+    lockdown: {
+      mode: lockdown.mode,
+      requireFullscreen: lockdown.requireFullscreen,
+      graceSeconds: lockdown.graceSeconds,
+      autoSubmitAfter: lockdown.autoSubmitAfter,
+      focusLostCount: session.focusLostCount || 0,
+      autoSubmittedReason: session.autoSubmittedReason || ''
+    },
     calculator: {
       enabled: !!exam.calculatorEnabled,
       unlocked: !!session.calculatorUnlocked,
@@ -726,7 +835,36 @@ router.post('/calculator/lock', requireStudent, async (req, res) => {
   }
 });
 
-router.post('/sync', requireStudent, async (req, res) => {
+// The student has actually entered the paper (not just read the notice or the
+// secure-mode gate). From this point heartbeat and focus-loss enforcement are
+// live; before it, time spent on the consent screen is not part of the sitting.
+router.post('/lockdown/ready', requireStudent, requireExamShell, async (req, res) => {
+  const { school_id, student_id } = req.session;
+  const sessionId = req.body && req.body.sessionId;
+  try {
+    const session = await ExamSession.findOne({ _id: sessionId, schoolId: school_id, studentId: student_id });
+    if (!session) return res.status(404).json({ error: 'Session not found' });
+    if (session.status !== 'in_progress') {
+      return res.status(409).json({ error: 'This exam session has ended.', code: 'session_ended' });
+    }
+    const clientId = clientInstanceIdFrom(req);
+    if (isClientLocked(session, clientId)) {
+      return res.status(409).json({
+        error: 'This exam is open in another tab or device.',
+        code: 'active_elsewhere'
+      });
+    }
+    if (!session.secureModeAt) session.secureModeAt = new Date();
+    adoptClient(session, clientId);
+    await session.save();
+    res.json({ ok: true, secureModeAt: session.secureModeAt });
+  } catch (err) {
+    console.error('[student.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.post('/sync', requireStudent, requireExamShell, async (req, res) => {
   const { sessionId, elapsedSeconds, answers } = req.body;
   const { school_id, student_id } = req.session;
   try {
@@ -734,6 +872,26 @@ router.post('/sync', requireStudent, async (req, res) => {
     // overwrite any other student's session in any school.
     const session = await ExamSession.findOne({ _id: sessionId, schoolId: school_id, studentId: student_id });
     if (!session) return res.status(404).json({ error: 'Not found' });
+    // A closed sitting must never accept another write. Without this, a stale
+    // tab (or a client that ignored the submit response) could keep overwriting
+    // answers after the paper was graded.
+    if (session.status === 'submitted') {
+      return res.status(409).json({ error: 'This exam session has ended.', code: 'session_ended', score: session.score });
+    }
+    if (session.status === 'invalidated') {
+      return res.status(403).json({ error: 'This exam session is no longer valid.' });
+    }
+    const clientId = clientInstanceIdFrom(req);
+    if (isClientLocked(session, clientId)) {
+      return res.status(409).json({
+        error: 'This exam is open in another tab or device.',
+        code: 'active_elsewhere'
+      });
+    }
+    adoptClient(session, clientId);
+    // The ready call can fail while the network is reconnecting; the first sync
+    // from the open paper carries the same marker so enforcement still starts.
+    if (req.body.secureMode === true && !session.secureModeAt) session.secureModeAt = new Date();
 
     // Elapsed time is server-authoritative and monotonic. The client timer
     // counts up, so a value below what we already hold is a tamper (or a
@@ -760,14 +918,14 @@ router.post('/sync', requireStudent, async (req, res) => {
         type: 'exam_live_update', examId: String(session.examId), sessionId, studentId: session.studentId, reason: 'sync'
       });
     } catch  {}
-    res.json({ ok: true });
+    res.json({ ok: true, focusLostCount: session.focusLostCount || 0 });
   } catch (err) {
     console.error('[student.js]', req.method, req.originalUrl, err);
     res.status(500).json({ error: 'Server error' });
   }
 });
 
-router.post('/submit', requireStudent, async (req, res) => {
+router.post('/submit', requireStudent, requireExamShell, async (req, res) => {
   const { sessionId } = req.body;
   try {
     const session = await ExamSession.findOne({ _id: sessionId, schoolId: req.session.school_id });
@@ -777,6 +935,32 @@ router.post('/submit', requireStudent, async (req, res) => {
     }
     const exam = await Exam.findOne({ _id: session.examId, schoolId: req.session.school_id });
     if (!exam) return res.status(404).json({ error: 'Exam not found' });
+    // Submitting is idempotent. A page that was auto-submitted on the server
+    // (or a double click) must land on the same result, not a 500 or a second
+    // grading pass with an empty answer set.
+    if (session.status === 'submitted') {
+      return res.json({
+        score: session.score,
+        alreadySubmitted: true,
+        autoSubmitted: !!session.autoSubmittedAt,
+        autoSubmittedReason: session.autoSubmittedReason || '',
+        sessionId: session._id
+      });
+    }
+    if (session.status === 'invalidated') {
+      return res.status(403).json({ error: 'This exam session is no longer valid.' });
+    }
+    const clientId = clientInstanceIdFrom(req);
+    if (isClientLocked(session, clientId)) {
+      return res.status(409).json({
+        error: 'This exam is open in another tab or device.',
+        code: 'active_elsewhere'
+      });
+    }
+    // Release the single-sitting lock as the paper closes. Keeping the id would
+    // make a later result read look like a second client on a finished sitting.
+    session.clientInstanceId = '';
+    session.lastHeartbeatAt = null;
     const { gradeExam } = require('../services/examGrading');
     const result = await gradeExam(session, exam, false);
     try {

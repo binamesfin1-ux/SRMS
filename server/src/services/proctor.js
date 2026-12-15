@@ -25,6 +25,17 @@ const PROCTOR_EVENT_TYPES = {
   // Behaviour / display.
   idle:              { severity: 2, label: 'Went idle' },
   fullscreen_exit:   { severity: 1, label: 'Left fullscreen' },
+  // Camera monitor in the native exam shell. A confirmed phone in frame is
+  // attached as a still image on the sitting; it is report-only and never
+  // grades/submits the paper. `camera_unavailable` records a coverage gap (no
+  // camera, permission refused, model failed) so a clean-looking sitting is
+  // never mistaken for one that was camera-covered.
+  camera_phone:      { severity: 3, label: 'Phone detected by camera' },
+  camera_covered:    { severity: 3, label: 'Camera view covered or blocked' },
+  camera_unavailable:{ severity: 1, label: 'Camera monitoring unavailable' },
+  // Native exam shell: the app was closed/killed while a paper was open.
+  // Reported on the next launch; never grades/submits the paper.
+  forced_exit:       { severity: 3, label: 'Exam app closed during the exam' },
   // Invigilator action.
   admin_flag:        { severity: 3, label: 'Flagged by invigilator' }
 };
@@ -100,8 +111,9 @@ function normalizeProctorEvent(raw, { source = 'page', total = 0, by = '' } = {}
 
   return {
     type,
-    source: source === 'extension' ? 'extension' : source === 'admin' ? 'admin' : 'page',
+    source: source === 'extension' ? 'extension' : source === 'admin' ? 'admin' : source === 'shell' ? 'shell' : 'page',
     at,
+    reportId: typeof raw.reportId === 'string' ? raw.reportId.trim().slice(0, 80) : '',
     durationMs,
     url: sanitizeUrl(raw.url),
     title: typeof raw.title === 'string' ? raw.title.slice(0, 200) : '',
@@ -122,13 +134,17 @@ function serializeProctorEvent(ev) {
     severity: severityOf(type),
     source: ev.source || 'page',
     at: ev.at,
+    reportId: ev.reportId || '',
     durationMs: ev.durationMs || 0,
     url: ev.url || '',
     title: ev.title || '',
     keyCombo: ev.keyCombo || '',
     detail: ev.detail || ev.note || '',
     total: ev.total || 0,
-    by: ev.by || ''
+    by: ev.by || '',
+    // Camera evidence filename. The caller turns this into an authenticated
+    // `/api/exams/proctor/evidence/...` URL; raw uploads stay private.
+    evidenceFile: ev.evidenceFile || ''
   };
 }
 

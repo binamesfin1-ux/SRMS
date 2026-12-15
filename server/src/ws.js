@@ -7,6 +7,9 @@ const chatModeration = require('./services/chatModeration');
 const { archiveExamToBankSafe } = require('./services/examArchive');
 const { can, PERMISSIONS } = require('./auth/permissions');
 const { canonicalEventType, normalizeProctorEvent } = require('./services/proctor');
+const {
+  isFocusLossEvent, recordFocusLossAtomic, shouldAutoSubmit, autoSubmitSession, touchHeartbeat
+} = require('./services/examLockdown');
 
 const clients = {};
 
@@ -57,13 +60,16 @@ async function broadcastToRoom(schoolId, roomId, msg, skipWs) {
   }
 }
 
-function notifyAdmins(schoolId, msg, targetAdmin) {
+function notifyAdmins(schoolId, msg, targetAdmin, excludeAdminId) {
   if (!clients[schoolId] || !clients[schoolId].admin) return;
+  const excluded = excludeAdminId ? String(excludeAdminId) : '';
   if (targetAdmin) {
+    if (excluded && String(targetAdmin) === excluded) return;
     sendTo(schoolId, 'admin', targetAdmin, msg);
     return;
   }
   for (const id of Object.keys(clients[schoolId].admin)) {
+    if (excluded && String(id) === excluded) continue;
     const ws = clients[schoolId].admin[id];
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   }
@@ -305,20 +311,26 @@ function handleExamEvent(schoolId, userType, userId, data) {
   // alone, so any student socket could name a classmate's session and inflate
   // their record. Two students could also collide on one session and double-count
   // each other's events. Ownership is therefore part of matching the document,
-  // not a check performed afterwards. Proctoring is report-only, so a student is
-  // never auto-submitted by a count -- but a tampered record is still wrong.
+  // not a check performed afterwards. The record itself is report-only, but a
+  // strict sitting may be ended once the focus-loss threshold is crossed; that
+  // decision is taken by services/examLockdown, not by the counter here.
   ExamSession.findOne({ _id: sessionId, studentId: userId }).then(async (session) => {
     if (!session || session.status !== 'in_progress') return;
+    // The page stamps its first post-gate event with secureMode, so enforcement
+    // starts even if the dedicated ready call was lost.
+    if (data.secureMode === true && !session.secureModeAt) session.secureModeAt = new Date();
     session.cheatFlags = (session.cheatFlags || 0) + 1;
     const ev = normalizeProctorEvent(
       { ...data, type: event },
-      { source: 'page', total: session.cheatFlags }
+      { source: data.source === 'shell' ? 'shell' : 'page', total: session.cheatFlags }
     );
     if (!ev) {
       session.cheatFlags -= 1;
       return;
     }
     session.cheatEvents.push(ev);
+    const focusEvent = isFocusLossEvent(ev.type);
+    touchHeartbeat(session);
     await session.save();
 
     // Include the student's live score so the examiner sees it instantly alongside the alert.
@@ -343,6 +355,13 @@ function handleExamEvent(schoolId, userType, userId, data) {
       score,
       at: ev.at
     });
+
+    if (focusEvent) {
+      const focusSession = await recordFocusLossAtomic(session._id);
+      if (focusSession && shouldAutoSubmit(focusSession)) {
+        await autoSubmitSession(focusSession, 'lockdown_focus_loss_limit');
+      }
+    }
   }).catch(() => {});
 }
 

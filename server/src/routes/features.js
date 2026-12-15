@@ -17,6 +17,7 @@ const { PERMISSIONS } = require('../auth/permissions');
 const { logAudit } = require('../services/audit');
 const { notifyStudentAccounts, notifyParentAccounts, notifyUser } = require('../services/notify');
 const { getCurrentAcademicYear } = require('../services/academicYear');
+const { staffWorkspaceBase } = require('../utils/staffWorkspace');
 
 // The schedule, the homework and the school calendar are three of the areas that
 // used to sit behind a bare `requireAdmin`, which meant any staff account -- the
@@ -1524,7 +1525,8 @@ router.post('/assignments/:id/submit', requireStudent, assignUploadMw, async (re
     });
     try {
       if (assignment.assignedById && mongoose.isValidObjectId(assignment.assignedById)) {
-        const teacher = await Admin.findById(assignment.assignedById).select('email').lean();
+        const teacher = await Admin.findById(assignment.assignedById).select('email role').lean();
+        const assignmentBase = staffWorkspaceBase(teacher ? teacher.role : 'homeroom_teacher');
         await notifyUser({
           schoolId: school_id,
           userType: 'admin',
@@ -1534,7 +1536,7 @@ router.post('/assignments/:id/submit', requireStudent, assignUploadMw, async (re
           category: 'general',
           title: 'Assignment submitted',
           content: `${submission.studentName} submitted ${assignment.title}${isLate ? ' (late)' : ''}.`,
-          link: '/admin/assignments'
+          link: `${assignmentBase}/assignments`
         });
       }
     } catch (err) {

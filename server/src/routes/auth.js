@@ -50,7 +50,9 @@ function staffLandingFor(role) {
     case 'registrar': return '/registrar';        // admissions office
     case 'academics': return '/academics';        // academic coordinator
     case 'cafeteria_manager': return '/cafeteria'; // meal station
-    default: return '/admin/dashboard';           // director / home-room / subject teacher
+    case 'homeroom_teacher': return '/teacher';   // teaching workspace
+    case 'subject_teacher': return '/teacher';
+    default: return '/admin/dashboard';           // director
   }
 }
 
@@ -309,6 +311,7 @@ router.post('/login', loginLimiter, async (req, res) => {
         homeroom_grade: admin.homeroomGrade, homeroom_section: admin.homeroomSection,
         higher_exam_creator: admin.higherExamCreator === true
       });
+      const premium = !!(school.isPremium || (school.premium && school.premium.active));
       setTokenCookie(res, token);
       return res.json({
         login: true, portal: 'admin', token,
@@ -317,6 +320,7 @@ router.post('/login', loginLimiter, async (req, res) => {
           school_id: schoolId, admin_id: admin._id, full_name: admin.fullName,
           role: admin.role, homeroom_grade: admin.homeroomGrade, homeroom_section: admin.homeroomSection,
           higher_exam_creator: admin.higherExamCreator === true,
+          is_premium: premium,
           // School branding, so the shell can render the sidebar logo on the
           // first paint instead of fetching it after mount.
           school_logo: school.logo || '',
@@ -325,7 +329,11 @@ router.post('/login', loginLimiter, async (req, res) => {
           // flashing links the account cannot use.
           permissions: await permissionsForStaff(admin)
         },
-        redirect: staffLandingFor(admin.role)
+        // A suspended director still logs in, but straight into billing: the
+        // rest of the workspace is blocked until the account is settled.
+        redirect: school.suspended && admin.role === 'admin'
+          ? '/admin/billing'
+          : staffLandingFor(admin.role)
       });
     }
 
@@ -534,8 +542,9 @@ router.get('/me', async (req, res) => {
   // up on the next session restore instead of at the next login.
   if (payload.school_id) {
     try {
-      const school = await School.findById(payload.school_id).select('logo').lean();
+      const school = await School.findById(payload.school_id).select('logo isPremium premium').lean();
       session.school_logo = (school && school.logo) || '';
+      session.is_premium = !!(school && (school.isPremium || (school.premium && school.premium.active)));
     } catch  { /* non-fatal */ }
   }
   if (payload.portal === 'student') {

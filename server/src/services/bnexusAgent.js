@@ -17,14 +17,16 @@
 // ---------------------------------------------------------------------------
 
 const { availableTools, tools } = require('./bnexusTools');
+const { memoryForPrompt } = require('./bnexusMemory');
 const { queryOllamaChatDetailed, extractJson, DEFAULT_MODEL } = require('./ai');
 const { BNEXUS_SELF } = require('./bnexusIdentity');
 
-const MAX_AGENT_STEPS = 3;
+const MAX_AGENT_STEPS = 5;
 const AGENT_TIMEOUT = 60000;
 const AGENT_NUM_PREDICT = 300;
 const MAX_OBSERVATION_SUMMARY = 1200;
 const MAX_COMBINED_SUMMARY = 12000;
+const MAX_PLAN_HISTORY_CHARS = 1400;
 
 // One-line hints so the model can match loose phrasing to the right tool. Keyed by
 // the tool names returned by availableTools().
@@ -36,6 +38,19 @@ const TOOL_HINTS = {
   self_subjects: 'the subjects the student is taking',
   self_history: "the student's academic and promotion history",
   self_practice: "the student's own practice-quiz scores",
+  self_timetable: "the student's own weekly class timetable",
+  self_assignments: "the student's own assignments, due dates and submission status",
+  self_report_card: "the student's published report cards and official results",
+  my_timetable: "a teacher's own weekly teaching timetable and today's lessons",
+  my_assignments: "a teacher's own assignments and submissions still needing grading",
+  exams_awaiting_marks: 'exams still missing marks or unable to count toward a final mark',
+  academic_year_status: 'the current academic year status, dates and readiness checklist',
+  promotion_readiness: 'year-end promotion counts, blockers and Grade 10 stream choices',
+  pending_applications: 'admission applications awaiting review and their missing documents',
+  staff_directory: 'the staff directory, roles, departments and teaching assignments',
+  upcoming_events: 'published school events in the next 60 days',
+  leave_requests: "leave/absence requests: the user's own or the approval queue",
+  school_report: 'a complete director school performance and operations report',
   my_class: "a teacher's own class roster and overview",
   my_subject_marks: "a teacher's own subject marks and performance",
   at_risk: "a teacher's own students who are struggling or below the pass mark",
@@ -53,8 +68,23 @@ const TOOL_HINTS = {
   feature_help: 'how to use an EduOS feature or where a menu lives'
 };
 
-const ALLOWED_ARG_KEYS = new Set(['grade', 'section', 'status', 'q', 'studentId', 'term']);
+// Every advertised capability must also have a planning hint. The registry's
+// description is the canonical one-line hint; the hand-written hints above stay
+// where they are more specific to the model's phrasing.
+const { CAPABILITIES } = require('./bnexusCapabilities');
+for (const capability of CAPABILITIES) {
+  if (!TOOL_HINTS[capability.tool]) TOOL_HINTS[capability.tool] = capability.description;
+}
+
+const ALLOWED_ARG_KEYS = new Set([
+  'grade', 'gradeLevel', 'section', 'status', 'q', 'studentId', 'term',
+  'dataset', 'page', 'score', 'semester', 'subjectName', 'subjectId',
+  'date', 'fromDate', 'toDate', 'reason', 'reasonCategory', 'requestType',
+  'assignmentId', 'submissionId', 'registrationId', 'decision',
+  'email', 'phone', 'firstName', 'lastName', 'title', 'description'
+]);
 const STATUSES = new Set(['active', 'transferred', 'graduated', 'withdrawn', 'suspended', 'inactive']);
+const DATASETS = new Set(['students', 'marks']);
 
 // Keep only the arguments a tool actually understands, coerced to safe shapes, so
 // model output can never smuggle unexpected fields into a query.
@@ -63,17 +93,32 @@ function sanitizeArgs(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return out;
   for (const [key, value] of Object.entries(input)) {
     if (!ALLOWED_ARG_KEYS.has(key) || value == null) continue;
-    if (key === 'grade') {
+    if (key === 'grade' || key === 'gradeLevel') {
       const n = parseInt(value, 10);
-      if (Number.isInteger(n) && n >= 0 && n <= 12) out.grade = n;
+      if (Number.isInteger(n) && n >= 0 && n <= 12) out[key] = n;
     } else if (key === 'section') {
       const s = String(value).trim().toUpperCase();
       if (/^[A-Z]$/.test(s)) out.section = s;
     } else if (key === 'status') {
       const s = String(value).trim().toLowerCase();
       if (STATUSES.has(s)) out.status = s;
+    } else if (key === 'dataset') {
+      const s = String(value).trim().toLowerCase();
+      if (DATASETS.has(s)) out.dataset = s;
+    } else if (key === 'score') {
+      const n = parseInt(value, 10);
+      if (Number.isInteger(n) && n >= 0 && n <= 100) out.score = n;
+    } else if (key === 'semester') {
+      const n = parseInt(value, 10);
+      if (n === 1 || n === 2) out.semester = n;
+    } else if (['date', 'fromDate', 'toDate'].includes(key)) {
+      const s = String(value).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s)) out[key] = s;
     } else {
-      const s = String(value).trim().slice(0, 80);
+      // A search query and an id are identifiers, not prose: keep them short so
+      // a model cannot smuggle a paragraph into a query/notification.
+      const limit = ['reason', 'description'].includes(key) ? 2000 : (key === 'q' || key === 'studentId' ? 80 : 200);
+      const s = String(value).trim().slice(0, limit);
       if (s) out[key] = s;
     }
   }
@@ -86,14 +131,31 @@ function buildCatalog(ctx) {
     .join('\n');
 }
 
-function buildPlanMessages({ ctx, message, catalog, observations }) {
+function recentConversation(history) {
+  if (!Array.isArray(history) || !history.length) return '(no earlier turns)';
+  const turns = [];
+  let budget = MAX_PLAN_HISTORY_CHARS;
+  for (let i = history.length - 1; i >= 0 && budget > 0; i--) {
+    const content = String(history[i].content || '').trim();
+    if (!content) continue;
+    const role = history[i].role === 'assistant' ? 'Assistant' : 'User';
+    const line = `${role}: ${content.slice(0, 700)}`;
+    turns.unshift(line);
+    budget -= line.length;
+  }
+  return turns.join('\n');
+}
+
+function buildPlanMessages({ ctx, message, catalog, observations, history, memory }) {
   const seen = observations.length
     ? observations.map(o => `- ${o.tool}: ${String(o.result.summary || '').slice(0, MAX_OBSERVATION_SUMMARY)}`).join('\n')
     : '(nothing yet)';
+  const conversation = recentConversation(history);
+  const memoryBlock = memoryForPrompt(memory, ctx);
   const system = `${BNEXUS_SELF}
 
 As an agent you can call tools, and you are serving a ${ctx.roleLabel}. These are the ONLY tools your role may use:
-${catalog}
+${catalog}${memoryBlock ? `\n\n${memoryBlock}` : ''}
 
 Decide the next action for the user's request.
 Respond with ONLY one JSON object, no prose, no markdown:
@@ -102,13 +164,14 @@ Respond with ONLY one JSON object, no prose, no markdown:
 
 Rules:
 - Call a tool ONLY when the request needs real school data. For greetings, definitions, encouragement or general study advice, use {"answer":...}.
-- Allowed arg keys: grade (number), section (single letter), status, q (a name or student id), studentId, term.
+- Allowed arg keys: grade, gradeLevel, section, status, q (a name or student id), studentId, term, dataset (students|marks), page, score, semester, subjectName, date, fromDate, toDate, reason, reasonCategory, requestType, title, description, assignmentId, submissionId, registrationId, email, phone, firstName, lastName, decision.
 - Never invent a tool name or an argument that is not listed.
 - If a tool already succeeded below, do not call it again.
+- Use the recent conversation to resolve follow-ups ("what about next week", "and the Grade 10s").
 - Never say you lack access; if data is needed, request the tool that provides it.`;
   return [
     { role: 'system', content: system },
-    { role: 'user', content: `Already retrieved this turn:\n${seen}\n\nUser request: ${message}` }
+    { role: 'user', content: `Recent conversation:\n${conversation}\n\nAlready retrieved this turn:\n${seen}\n\nUser request: ${message}` }
   ];
 }
 
@@ -117,14 +180,14 @@ Rules:
  * @returns {Promise<{ok:boolean, error?:string, steps:string[], observations:Array,
  *            pending:object|null, denied:object|null, answer:string|null}>}
  */
-async function runAgent({ ctx, message, model }) {
+async function runAgent({ ctx, message, model, history, memory }) {
   const catalog = buildCatalog(ctx);
   const allowed = new Set(availableTools(ctx).map(t => t.tool));
   const observations = [];
   const steps = [];
 
   for (let i = 0; i < MAX_AGENT_STEPS; i++) {
-    const messages = buildPlanMessages({ ctx, message, catalog, observations });
+    const messages = buildPlanMessages({ ctx, message, catalog, observations, history, memory });
     const reply = await queryOllamaChatDetailed(messages, model || DEFAULT_MODEL, {
       numPredict: AGENT_NUM_PREDICT,
       timeout: AGENT_TIMEOUT

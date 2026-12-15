@@ -9,6 +9,7 @@ const {
   publicHealthMessage,
   getUserPreferredModel,
   summarizeText,
+  translateText,
   activeProvider
 } = require('../services/ai');
 const { Subject, ExamSchedule, StudyItem } = require('../models');
@@ -207,6 +208,14 @@ const TOOLS = {
       const reply = await summarizeText({ text, style, model });
       return reply ? { text: reply } : null;
     }
+  },
+  translate: {
+    // Same translation engine as the rest of the platform, exposed in the
+    // student's own workspace where translation belongs.
+    direct: async ({ text, targetLang, model }) => {
+      const reply = await translateText(text, targetLang, model);
+      return reply ? { text: reply } : null;
+    }
   }
 };
 
@@ -222,14 +231,16 @@ router.post('/tools/:tool', requireStudent, studioLimiter, async (req, res) => {
 
     if (spec.direct) {
       const text = clean(b.text, 4000);
-      if (!text) return res.status(400).json({ error: 'Please add the text you want summarised.' });
-      const result = await spec.direct({ text, style: b.style, model });
+      if (!text) {
+        return res.status(400).json({ error: tool === 'translate' ? 'Please add the text you want translated.' : 'Please add the text you want summarised.' });
+      }
+      const result = await spec.direct({ text, style: b.style, targetLang: b.targetLang, model });
       if (!result) return res.status(503).json({ error: 'BnexusAI could not answer right now. Please try again.' });
       return res.json({ tool, result, provider: activeProvider() });
     }
 
     const subject = clean(b.subject, 80);
-    if (!subject && tool !== 'summarize') {
+    if (!subject && tool !== 'summarize' && tool !== 'translate') {
       return res.status(400).json({ error: 'Please choose a subject first.' });
     }
     if (tool === 'explain_mistake') {
@@ -278,7 +289,7 @@ router.post('/saved', requireStudent, async (req, res) => {
     const b = req.body || {};
     const title = clean(b.title, 200);
     if (!title) return res.status(400).json({ error: 'Give this item a title before saving.' });
-    const kind = ['explanation', 'summary', 'flashcards', 'quiz', 'plan', 'note'].includes(b.kind) ? b.kind : 'note';
+    const kind = ['explanation', 'summary', 'flashcards', 'quiz', 'plan', 'note', 'translation'].includes(b.kind) ? b.kind : 'note';
     const item = await StudyItem.create({
       schoolId: req.session.school_id,
       studentId: req.session.student_id,

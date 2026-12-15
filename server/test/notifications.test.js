@@ -233,7 +233,7 @@ test('staff warnings open the recipient workspace profile', async () => {
     ['academics', ctx.seeded.academicId, '/academics/profile'],
     ['registrar', ctx.seeded.registrarId, '/registrar/profile'],
     ['cafeteria', ctx.seeded.cafeteriaId, '/cafeteria/profile'],
-    ['teacher', ctx.seeded.teacherId, '/admin/profile']
+    ['teacher', ctx.seeded.teacherId, '/teacher/profile']
   ];
   for (const [role, staffId, expectedLink] of cases) {
     const message = `Workspace warning ${role} ${Math.random().toString(36).slice(2)}`;
@@ -274,8 +274,8 @@ test('learning review notices link each reviewer role to its own workspace', asy
 
     const reviewers = [
       ['academics', '/academics/learning-resources'],
-      ['teacher', '/admin/learning-resources'],
-      ['subject', '/admin/learning-resources']
+      ['teacher', '/teacher/learning-resources'],
+      ['subject', '/teacher/learning-resources']
     ];
     for (const [who, expectedLink] of reviewers) {
       let cookie;

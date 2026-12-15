@@ -128,6 +128,13 @@ const SchoolSchema = new mongoose.Schema({
   suspended: { type: Boolean, default: false },
   suspensionReason: { type: String, default: '' },
   suspensionStartsAt: { type: Date, default: null },
+  // Plan flags. A newly registered school starts on the paid plan (the trial
+  // runs on the same features); a free school explicitly clears both flags.
+  isPremium: { type: Boolean, default: true },
+  premium: {
+    active: { type: Boolean, default: true },
+    plan: { type: String, default: '' }
+  },
   trial: {
     active: { type: Boolean, default: false },
     startsAt: { type: Date, default: null },
@@ -165,6 +172,36 @@ SchoolSchema.index({ code: 1 }, { unique: true, sparse: true });
 SchoolSchema.index({ directorAdminId: 1 });
 SchoolSchema.index({ name: 1 });
 
+// A platform pricing plan. Plans are platform-wide (no schoolId) and the
+// super-admin configures them; each school's Subscription points at one.
+const PaymentPlanSchema = new mongoose.Schema({
+  name: { type: String, required: true },
+  monthlyFee: { type: Number, required: true, default: 0 },
+  currency: { type: String, default: 'ETB' },
+  graceDays: { type: Number, default: 3 },
+  features: { type: [String], default: [] },
+  isActive: { type: Boolean, default: true },
+  createdAt: { type: Date, default: Date.now }
+});
+
+// One billing cycle record per school. The scheduler evaluates due dates and
+// suspensions from these rows; verifying a payment extends `dueDate`.
+const SubscriptionSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true, unique: true },
+  planId: { type: mongoose.Schema.Types.ObjectId, ref: 'PaymentPlan', default: null },
+  planName: { type: String, default: '' },
+  monthlyFee: { type: Number, default: 0 },
+  currency: { type: String, default: 'ETB' },
+  // active | approaching_due | overdue | suspended | inactive
+  status: { type: String, default: 'active' },
+  dueDate: { type: Date, default: null },
+  lastPaymentDate: { type: Date, default: null },
+  graceDays: { type: Number, default: 3 },
+  reminderLastLevel: { type: String, default: '' },
+  reminderLastSent: { type: Date, default: null },
+  updatedAt: { type: Date, default: Date.now }
+}, { timestamps: true });
+
 // A registration/admission payment recorded against a school. The platform no
 // longer bills schools, so the only payments kept here are the ones a registrar
 // records when a new student is admitted.
@@ -194,6 +231,19 @@ const PaymentSchema = new mongoose.Schema({
   // Set when this payment row was created by approving a registration, so a
   // retried approval can find the row it already wrote instead of charging twice.
   registrationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Registration', default: null },
+  // Subscription billing (the plan/payment gateway this row settles).
+  subscriptionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Subscription', default: null },
+  planId: { type: mongoose.Schema.Types.ObjectId, ref: 'PaymentPlan', default: null },
+  planName: { type: String, default: '' },
+  provider: { type: String, default: '' },
+  providerRef: { type: String, default: '' },
+  providerIntentId: { type: String, default: '' },
+  paymentUrl: { type: String, default: '' },
+  initiatedBy: { type: String, default: '' },
+  initiatedAt: { type: Date, default: null },
+  coverPeriodStart: { type: Date, default: null },
+  coverPeriodEnd: { type: Date, default: null },
+  callbackData: { type: Object, default: {} },
   createdAt: { type: Date, default: Date.now }
 });
 
@@ -241,9 +291,15 @@ const AdminSchema = new mongoose.Schema({
   lastSeen: { type: Date, default: null },
   aiMemory: {
     name: { type: String, default: '' },
+    preferredName: { type: String, default: '' },
     job: { type: String, default: '' },
     hobbies: { type: String, default: '' },
+    goals: { type: String, default: '' },
+    subjects: { type: String, default: '' },
+    language: { type: String, default: '' },
+    responseStyle: { type: String, default: '' },
     notes: { type: String, default: '' },
+    facts: { type: [String], default: [] },
     // The last model the user picked in the BnexusAI chat. Every AI feature
     // resolves it through getUserPreferredModel() so the choice follows the
     // user across the whole platform, not just the chat.
@@ -340,9 +396,15 @@ const StudentSchema = new mongoose.Schema({
   // saved model never persisted.
   aiMemory: {
     name: { type: String, default: '' },
+    preferredName: { type: String, default: '' },
     job: { type: String, default: '' },
     hobbies: { type: String, default: '' },
+    goals: { type: String, default: '' },
+    subjects: { type: String, default: '' },
+    language: { type: String, default: '' },
+    responseStyle: { type: String, default: '' },
     notes: { type: String, default: '' },
+    facts: { type: [String], default: [] },
     model: { type: String, default: '' }
   },
   // Academic history
@@ -541,6 +603,15 @@ const ExamSchema = new mongoose.Schema({
   weight: { type: Number, default: null, min: 0, max: 100 },
   semester: { type: Number, enum: [1, 2], default: 1 },
   academicYear: { type: String, default: '' },
+  // Reference material handed to the student once the paper opens: a reading
+  // passage, a constants/formula sheet, or both. The type is derived from what
+  // the author actually supplied (`passage`, `constants` or `reference`); it is
+  // empty on an ordinary paper. Students never receive these fields in a list —
+  // only `hasReference` — so the passage cannot be read before the password gate.
+  referenceType: { type: String, enum: ['', 'passage', 'constants', 'reference'], default: '' },
+  referenceTitle: { type: String, default: '', trim: true, maxlength: 200 },
+  referenceContent: { type: String, default: '', maxlength: 20000 },
+  referenceConstants: { type: String, default: '', maxlength: 20000 },
   // Whether this exam's result contributes to the student's final mark.
   // Set by the exam creator. Informational exams (false) never write to Mark.
   includeInFinalMark: { type: Boolean, default: true },
@@ -552,6 +623,16 @@ const ExamSchema = new mongoose.Schema({
   // extension can still run exams.
   proctorEnabled: { type: Boolean, default: true },
   requireProctorExtension: { type: Boolean, default: false },
+  // Lockdown policy. `warn` keeps the paper open but asks the student to enter
+  // secure mode (fullscreen), reports every focus loss and shows a blocking
+  // reminder when they leave. `strict` additionally lets the server end the
+  // sitting after sustained absence or repeated focus loss. `off` keeps
+  // proctoring report-only. Freezing this on the session at start means editing
+  // the exam mid-sitting cannot change the promise a student already agreed to.
+  lockdownMode: { type: String, enum: ['off', 'warn', 'strict'], default: 'warn' },
+  lockdownRequireFullscreen: { type: Boolean, default: true },
+  lockdownGraceSeconds: { type: Number, default: 30 },
+  lockdownAutoSubmitAfter: { type: Number, default: 3 },
   // On-screen calculator for exams that need one (maths, physics, chemistry).
   // The creator decides whether it is offered at all; when it is, each student
   // must enter this exam's password to open it, so one student cannot simply
@@ -667,9 +748,12 @@ QuestionBankSchema.index({ sourceExamQid: 1 }, { unique: true, sparse: true });
 const ProctorEventSchema = new mongoose.Schema({
   type: { type: String, required: true },
   // Where the observation came from: the exam page itself, the browser
-  // extension, or an invigilator flagging the student by hand.
-  source: { type: String, enum: ['page', 'extension', 'admin'], default: 'page' },
+  // extension, the native exam shell, or an invigilator flagging the student by hand.
+  source: { type: String, enum: ['page', 'extension', 'shell', 'admin'], default: 'page' },
   at: { type: Date, default: Date.now },
+  // Idempotency key for shell exit reports: the same marker may be retried
+  // across launches until the server confirms it, and must only be stored once.
+  reportId: { type: String, default: '' },
   // How long the student was away, for focus-loss events (tab switch / window
   // blur). Zero for instantaneous events such as a copy or a blocked shortcut.
   durationMs: { type: Number, default: 0 },
@@ -688,7 +772,11 @@ const ProctorEventSchema = new mongoose.Schema({
   // read without replaying the whole array.
   total: { type: Number, default: 0 },
   // Set when an invigilator flags the student by hand.
-  by: { type: String, default: '' }
+  by: { type: String, default: '' },
+  // Camera evidence is stored as a random file in the private
+  // `uploads/exam-evidence` directory. Only the authenticated proctor evidence
+  // route can read it; this field is the basename, never a public URL.
+  evidenceFile: { type: String, default: '' }
 }, { _id: false });
 
 const ExamSessionSchema = new mongoose.Schema({
@@ -711,6 +799,36 @@ const ExamSessionSchema = new mongoose.Schema({
   proctorExtensionVersion: { type: String, default: '' },
   // When the student acknowledged the monitoring notice on the start screen.
   monitoringConsentAt: { type: Date, default: null },
+  // Lockdown policy frozen at start (see Exam above). A session with no value
+  // predates the feature; it reads as `off` server-side, so deploying this can
+  // never auto-submit a sitting that is already in progress.
+  lockdownMode: { type: String, enum: ['off', 'warn', 'strict'], default: 'off' },
+  // Set the moment the exam's policy is copied onto the sitting. It is the
+  // "snapshot taken" marker: a session can legitimately be mode `off`, so the
+  // mode alone cannot tell us whether this sitting has adopted its exam yet.
+  lockdownSnapshotAt: { type: Date, default: null },
+  // Set when the student actually enters the paper (secure mode, or the normal
+  // paper when no fullscreen gate applies). Heartbeat and focus-loss enforcement
+  // ignore the consent/gate screens, so reading the notice cannot auto-submit a
+  // paper the student has not started.
+  secureModeAt: { type: Date, default: null },
+  lockdownRequireFullscreen: { type: Boolean, default: true },
+  lockdownGraceSeconds: { type: Number, default: 30 },
+  lockdownAutoSubmitAfter: { type: Number, default: 3 },
+  // Focus-loss accounting. Only strict sittings increment this, and the same
+  // debounce is used by the page, the extension and the WebSocket ingest.
+  focusLostCount: { type: Number, default: 0 },
+  lastFocusLossAt: { type: Date, default: null },
+  // Proof the paper is still open. The page syncs every few seconds; a strict
+  // sitting whose heartbeat is older than the grace period is ended by the
+  // watchdog even if the tab was force-quit.
+  lastHeartbeatAt: { type: Date, default: null },
+  // One live client per sitting. A second tab or device with a different id is
+  // refused while the first is still heartbeating, so the paper cannot be open
+  // in two places. Reloads keep the same id (stored in sessionStorage).
+  clientInstanceId: { type: String, default: '' },
+  autoSubmittedAt: { type: Date, default: null },
+  autoSubmittedReason: { type: String, default: '' },
   // Calculator state, kept separate from the proctoring counters above.
   // Using an allowed calculator is not cheating, so an unlock must never touch
   // cheatFlags — otherwise legitimate use would push a student towards the
@@ -733,6 +851,11 @@ const ExamSessionSchema = new mongoose.Schema({
 ExamSessionSchema.index({ examId: 1, cheatFlags: -1 });
 // The school-wide report orders observations by time across exams.
 ExamSessionSchema.index({ schoolId: 1, 'cheatEvents.at': -1 });
+// The lockdown watchdog scans strict, in-progress sittings by heartbeat age.
+ExamSessionSchema.index({ status: 1, lockdownMode: 1, lastHeartbeatAt: 1 });
+// Login/resume and the AI-during-exam guard ask "does this student have a live
+// sitting?" and take the newest one.
+ExamSessionSchema.index({ schoolId: 1, studentId: 1, status: 1, startTime: -1 });
 
 const ExamAnswerSchema = new mongoose.Schema({
   sessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'ExamSession', required: true },
@@ -807,6 +930,9 @@ const NotificationSchema = new mongoose.Schema({
   // Announcement target codes, e.g. all_students, grade_11, all_teachers,
   // homeroom_teachers, subject_teachers, admin. Used for group delivery.
   audiences: { type: [String], default: [] },
+  // Staff member who authored an ad. Keeps the creator out of their own
+  // broadcast and makes the ad deletable only by that person.
+  createdBy: { type: String, default: '' },
   // Per-recipient read tracking (user identifiers: studentId / admin _id).
   readBy: { type: [String], default: [] },
   // Optional attachment.
@@ -1382,7 +1508,7 @@ const StudyItemSchema = new mongoose.Schema({
   studentId: { type: String, required: true },
   kind: {
     type: String,
-    enum: ['explanation', 'summary', 'flashcards', 'quiz', 'plan', 'note'],
+    enum: ['explanation', 'summary', 'flashcards', 'quiz', 'plan', 'note', 'translation'],
     default: 'note'
   },
   title: { type: String, required: true },
@@ -2367,6 +2493,24 @@ const SchoolPaymentSettingsSchema = new mongoose.Schema({
   updatedAt: { type: Date, default: Date.now }
 });
 
+// ---------------- Per-school AI provider ----------------
+// A school may bring its own provider key instead of using the platform
+// fallback. The key is stored only as an AES-GCM envelope (services/
+// aiProviders.js), and the last four characters are kept for display. One row
+// per school.
+const SchoolAISettingSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true, unique: true },
+  enabled: { type: Boolean, default: false },
+  provider: { type: String, default: 'openai' },
+  model: { type: String, default: '' },
+  baseUrl: { type: String, default: '' },
+  apiKeyEnc: { type: String, default: '' },
+  apiKeyLast4: { type: String, default: '' },
+  lastTestedAt: { type: Date, default: null },
+  lastTestStatus: { type: String, default: '' },
+  lastTestMessage: { type: String, default: '' }
+}, { timestamps: true });
+
 // ---------------- Platform-wide settings ----------------
 // SuperAdmin-owned: the knobs that affect every school. A single document keyed
 // 'main' is read/written through services/platformSettings.js so there is one
@@ -2479,9 +2623,29 @@ const PlatformAlertStateSchema = new mongoose.Schema({
 // One thread per student family: parents linked to the student, the student,
 // the homeroom teacher(s), directors and registrars participate. Students of
 // other families cannot access it, so student<->student is naturally excluded.
+// A conversation is private to one family and, for staff threads, to the one
+// staff member the family chose. `kind: 'child'` is the family's private thread
+// with their own child; `kind: 'staff'` is the family <-> selected authority.
+// Messages carry the thread id, so a thread can never leak into another
+// family's inbox by sharing a student id.
+const FamilyThreadSchema = new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
+  kind: { type: String, enum: ['staff', 'child'], required: true },
+  studentId: { type: String, required: true },
+  staffId: { type: String, default: '' },
+  staffRole: { type: String, default: '' },
+  staffName: { type: String, default: '' },
+  lastMessageAt: { type: Date, default: null },
+  lastContent: { type: String, default: '' },
+  lastSenderType: { type: String, default: '' },
+  lastIsVoice: { type: Boolean, default: false }
+}, { timestamps: true });
+FamilyThreadSchema.index({ schoolId: 1, kind: 1, studentId: 1, staffId: 1 });
+
 const FamilyMessageSchema = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true },
   studentId: { type: String, required: true },
+  threadId: { type: String, default: '' },
   senderType: { type: String, enum: ['parent', 'student', 'admin', 'registrar'], required: true },
   senderId: { type: String, required: true },
   senderName: { type: String, default: '' },
@@ -2494,6 +2658,7 @@ const FamilyMessageSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 FamilyMessageSchema.index({ schoolId: 1, studentId: 1, createdAt: -1 });
+FamilyMessageSchema.index({ schoolId: 1, threadId: 1, createdAt: -1 });
 
 // ---------------- AI family reports ----------------
 // Generated twice per academic year (semester 1 / 2) for the parent portal.
@@ -3031,6 +3196,8 @@ module.exports = {
   HomeroomAssignment: mongoose.model('HomeroomAssignment', HomeroomAssignmentSchema),
   GradeScale: mongoose.model('GradeScale', GradeScaleSchema),
   Payment: mongoose.model('Payment', PaymentSchema),
+  PaymentPlan: mongoose.model('PaymentPlan', PaymentPlanSchema),
+  Subscription: mongoose.model('Subscription', SubscriptionSchema),
   Admin: mongoose.model('Admin', AdminSchema),
   SuperAdmin: mongoose.model('SuperAdmin', SuperAdminSchema),
   Student: mongoose.model('Student', StudentSchema),
@@ -3097,11 +3264,13 @@ module.exports = {
   Poll: mongoose.model('Poll', PollSchema),
   PollVote: mongoose.model('PollVote', PollVoteSchema),
   SchoolPaymentSettings: mongoose.model('SchoolPaymentSettings', SchoolPaymentSettingsSchema),
+  SchoolAISetting: mongoose.model('SchoolAISetting', SchoolAISettingSchema),
   PlatformSettings: mongoose.model('PlatformSettings', PlatformSettingsSchema),
   PlatformIncident: mongoose.model('PlatformIncident', PlatformIncidentSchema),
   PlatformAnnouncement: mongoose.model('PlatformAnnouncement', PlatformAnnouncementSchema),
   PlatformAlertState: mongoose.model('PlatformAlertState', PlatformAlertStateSchema),
   FamilyMessage: mongoose.model('FamilyMessage', FamilyMessageSchema),
+  FamilyThread: mongoose.model('FamilyThread', FamilyThreadSchema),
   FamilyReport: mongoose.model('FamilyReport', FamilyReportSchema),
   FamilyAttentionReport: mongoose.model('FamilyAttentionReport', FamilyAttentionReportSchema),
   ReportCard: mongoose.model('ReportCard', ReportCardSchema),

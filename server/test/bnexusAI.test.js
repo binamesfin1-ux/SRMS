@@ -171,6 +171,23 @@ test('BnexusAI identity never credits a third-party company', async () => {
   assert.doesNotMatch(r.data.reply, /openai|microsoft|google/i);
 });
 
+test('the signed-in user is identified from the session (staff role)', async () => {
+  const login = await loginWrap('director');
+  const r = await privPost(login.cookie, { action: 'chat', message: 'Who am I, and what is my role here?' });
+  assert.equal(r.status, 200);
+  assert.match(r.data.reply, /Test Director/);
+  assert.match(r.data.reply, /Director/);
+});
+
+test('the signed-in user is identified from the session (student record)', async () => {
+  const login = await loginWrap('student');
+  const r = await privPost(login.cookie, { action: 'chat', message: 'Who am I?' });
+  assert.equal(r.status, 200);
+  assert.match(r.data.reply, /Test Student/);
+  assert.match(r.data.reply, /STU1001/);
+  assert.match(r.data.reply, /Grade 11/);
+});
+
 async function loginWrap(role) {
   const r = await login(role, { schoolId: base.seeded.schoolId });
   if (r.status !== 200) console.log('DIAG login failed:', role, r.status, JSON.stringify(r.data));

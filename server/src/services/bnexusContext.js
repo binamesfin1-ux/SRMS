@@ -16,7 +16,7 @@ async function buildUserContext(payload) {
   if (!payload) return null;
   if (payload.portal === 'student') {
     const student = await Student.findOne({ schoolId: payload.school_id, studentId: payload.student_id })
-      .select('firstName lastName grade section stream academicYear status sex admissionDate academicHistory statusHistory transferredTo isSuspended')
+      .select('studentId firstName lastName grade section stream academicYear status sex admissionDate academicHistory statusHistory transferredTo isSuspended')
       .lean();
     if (!student || student.isSuspended) return null;
     return {

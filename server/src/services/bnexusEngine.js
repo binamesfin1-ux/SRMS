@@ -15,7 +15,9 @@ const crypto = require('crypto');
 const { routeIntent } = require('./bnexusRouter');
 const { buildKnowledgeText } = require('./bnexusKnowledge');
 const { runAgent, combineObservations } = require('./bnexusAgent');
+const { answerSelfIdentity } = require('./bnexusIdentity');
 const { queryOllamaChatDetailed, queryOllamaChatDetailedStream, ollamaHealthCheck, publicHealthMessage, checkIdentityOverride, DEFAULT_MODEL } = require('./ai');
+const { memoryForPrompt, answerMemoryQuery } = require('./bnexusMemory');
 const { logAudit } = require('./audit');
 
 const tools = require('./bnexusTools').tools;
@@ -43,7 +45,7 @@ const MAX_HISTORY_TURNS = 10;
 // why chat felt sluggish versus the CLI. Only messages that mention school
 // entities (or carry a student id) pay that cost now; everything else streams a
 // single, direct reply.
-const DATA_SIGNAL = /\b(students?|learners?|pupils?|teachers?|staff|classes?|homeroom|sections?|grades?|subjects?|marks?|scores?|results?|exams?|attendance|absences?|absent|lateness?|fees?|payments?|transfers?|admissions?|enrol\w*|report cards?|transcripts?|promotions?|graduat\w+|behavior|behaviour|performance|enrol?ment|analytics|timetables?|schedules?|leave|quizzes?|assignments?|roster|data quality|duplicates?|fail\w*|pass(?:es|ed|ing)?|averages?|rank\w*|weakest|strongest|trends?|compar\w+|dashboards?|charts?|how many)\b|\bstu\d{3,}\b/i;
+const DATA_SIGNAL = /\b(students?|learners?|pupils?|teachers?|staff|classes?|homeroom|sections?|grades?|subjects?|marks?|scores?|results?|exams?|attendance|absences?|absent|lateness?|fees?|payments?|transfers?|admissions?|applications?|documents?|enrol\w*|report cards?|transcripts?|promotions?|promote|streams?|graduat\w+|behavior|behaviour|performance|enrol?ment|analytics|timetables?|schedules?|leave|quizzes?|assignments?|homework|submissions?|events?|calendar|announcements?|roster|directory|readiness|year[- ]end|data quality|duplicates?|fail\w*|pass(?:es|ed|ing)?|averages?|rank\w*|weakest|strongest|trends?|compar\w+|dashboards?|charts?|how many)\b|\bstu\d{3,}\b/i;
 function mightNeedSchoolData(text) {
   return DATA_SIGNAL.test(String(text || ''));
 }
@@ -57,13 +59,17 @@ function mightNeedSchoolData(text) {
 // retrieved such an answer is wrong, so the data summary takes its place.
 const LLM_REFUSAL = /(no (?:direct )?access(?: to)?|without (?:direct )?access|(?:don'?t|do not|can'?t|cannot) (?:have|get) (?:direct )?access|please log (?:in| into)|log into your|check your (?:report card|marks|account|profile|portal)|i am (?:just|only|merely|simply) an? (?:ai|bot|chatbot|artificial intelligence)|as (?:an|a) artificial intelligence|(?:created|developed|made|built|trained) by (?:openai|microsoft|google|anthropic|meta|deepseek)|i(?:'m| am) (?:a|an) (?:language model|large language model|llm)|i(?:'m| am) an? (?:ai|assistant|chatbot) (?:created|developed|made|built|trained) by)/i;
 
-function hashId(summary) {
-  return crypto.createHash('sha256').update(summary).digest('hex').slice(0, 16);
+function argsHash(args) {
+  return crypto.createHash('sha256').update(JSON.stringify(args || {})).digest('hex').slice(0, 16);
 }
 
 function prunePending() {
   const now = Date.now();
   for (const [id, a] of pendingActions) if (now - a.createdAt > PENDING_TTL_MS) pendingActions.delete(id);
+  if (pendingActions.size > 500) {
+    const oldest = [...pendingActions.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt);
+    oldest.slice(0, pendingActions.size - 500).forEach(([id]) => pendingActions.delete(id));
+  }
 }
 
 function denyBlock(reason, roleLabel) {
@@ -90,14 +96,89 @@ async function audit(ctx, { tool, affected = 0, denied = false, confirmed = fals
         request: String(request || '').slice(0, 300),
         affected,
         denied,
-        confirmed
+        confirmed,
+        requestId: ctx._requestId || '',
+        model: ctx._model || '',
+        durationMs: ctx._startedAt ? Date.now() - ctx._startedAt : null
       }
     });
   } catch { /* audit must never break the request */ }
 }
 
-function buildAnswerMessages({ ctx, message, history, dataText }) {
+// Confirmed actions carry their own audit contract (real action name, target
+// record and domain details). Logging it here keeps the trail meaningful:
+// "bnexusai.attendance_mark.confirmed" pointing at STU1001's attendance row,
+// not a generic "bnexusai_request".
+async function auditAction(ctx, { tool, result, confirmed = false, request = '' }) {
+  const meta = result && result.audit;
+  try {
+    await logAudit({
+      schoolId: ctx.schoolId,
+      actorType: 'ai',
+      actorId: ctx.identity.id,
+      action: `bnexusai.${(meta && meta.action) || tool}${confirmed ? '.confirmed' : ''}`,
+      targetType: (meta && meta.targetType) || 'bnexusai_request',
+      targetId: (meta && meta.targetId) || '',
+      details: {
+        role: ctx.role,
+        request: String(request || '').slice(0, 300),
+        affected: (result && result.affected) || 0,
+        denied: false,
+        confirmed,
+        requestId: ctx._requestId || '',
+        model: ctx._model || '',
+        durationMs: ctx._startedAt ? Date.now() - ctx._startedAt : null,
+        ...(meta && meta.details ? { actionDetails: meta.details } : {})
+      }
+    });
+  } catch { /* audit must never break the request */ }
+}
+
+// Tool results carry their real data in structured `blocks` (tables, key figures,
+// insights) — the same blocks the UI renders. The summary is only a headline; for
+// a listing like "list the students" it may just say "Found 12 student(s)" while
+// the names live in the table. Passing only the summary to the narration model is
+// why BnexusAI could report a count but then claim the names were not retrieved.
+// Flatten the blocks into compact text so every number and row the backend fetched
+// reaches the model, and the fallback/offline reply carries them too.
+function renderBlocks(blocks) {
+  if (!Array.isArray(blocks) || !blocks.length) return '';
+  const parts = [];
+  for (const b of blocks) {
+    if (!b || typeof b !== 'object') continue;
+    if (b.type === 'table') {
+      const rows = (b.rows || []).filter(Array.isArray);
+      if (!rows.length) continue;
+      const lines = [b.title || 'Table'];
+      if (Array.isArray(b.columns) && b.columns.length) lines.push(b.columns.join(' | '));
+      rows.forEach(r => lines.push(r.map(v => String(v == null ? '—' : v)).join(' | ')));
+      parts.push(lines.join('\n'));
+    } else if (b.type === 'stats') {
+      const items = (b.items || []).filter(Boolean);
+      if (items.length) parts.push(`Key figures: ${items.map(i => `${i.label}: ${i.value}`).join('; ')}.`);
+    } else if (b.type === 'insight') {
+      const lines = (b.lines || []).filter(Boolean);
+      if (lines.length) parts.push(`${b.title || 'Insight'}: ${lines.join(' ')}`);
+    } else if (b.type === 'guide') {
+      const items = (b.items || []).filter(Boolean);
+      if (items.length) parts.push(items.map(i => `${i.title}: ${i.body}`).join('\n'));
+    } else if (b.type === 'action' && (b.title || b.body)) {
+      parts.push(`${b.title || 'Action'}: ${b.body || ''}`);
+    }
+  }
+  return parts.join('\n\n').trim();
+}
+
+function joinData(summary, blocks, max = MAX_DATA_TEXT) {
+  return [String(summary || '').trim(), renderBlocks(blocks)].filter(Boolean).join('\n\n').slice(0, max);
+}
+
+function buildAnswerMessages({ ctx, message, history, dataText, memory }) {
   const knowledge = buildKnowledgeText(ctx.role);
+  // Memory is part of the stable system prefix: it changes only when the user's
+  // saved profile changes, so Ollama can still reuse its KV cache across turns.
+  const memoryBlock = memoryForPrompt(memory, ctx);
+  const system = memoryBlock ? `${knowledge}\n\n${memoryBlock}` : knowledge;
   let historyArr = Array.isArray(history) ? history.slice(-MAX_HISTORY_TURNS) : [];
   // The client sends the current message as the last history entry and it is also
   // the final user turn below; drop the duplicate instead of paying for it twice.
@@ -128,7 +209,7 @@ function buildAnswerMessages({ ctx, message, history, dataText }) {
     : String(message || '');
 
   return [
-    { role: 'system', content: knowledge },
+    { role: 'system', content: system },
     ...turns,
     { role: 'user', content: userContent }
   ];
@@ -158,13 +239,37 @@ async function narrate(messages, model, stream) {
 // The full chat flow. Returns the JSON payload for the client. When `stream` is
 // provided ({ prelude(obj), token(delta) }) the narration is streamed instead of
 // returned whole, and the function resolves with `{ _chunked: true }`.
-async function handleQuestion({ ctx, message, model, history, confirmId, stream }) {
+async function handleQuestion({ ctx, message, model, history, memory, confirmId, stream }) {
   prunePending();
+  ctx._startedAt = ctx._startedAt || Date.now();
+  ctx._model = model || DEFAULT_MODEL;
+  ctx._requestId = ctx._requestId || crypto.randomBytes(8).toString('hex');
   const msg = String(message || '').trim();
 
   // Identity questions are answered without touching data or activating the model.
+  // Bot identity ("who are you?") first, then the signed-in user ("who am I?",
+  // "what is my role here?") straight from the verified session context.
   const identity = checkIdentityOverride(msg);
   if (identity) return { reply: identity, online: true, blocks: [], process: [] };
+
+  const selfIdentity = answerSelfIdentity(msg, ctx);
+  if (selfIdentity) {
+    await audit(ctx, { tool: 'self_identity', affected: 0, request: msg });
+    return { reply: selfIdentity, online: true, blocks: [], process: ['Understanding request…', 'Answering…'] };
+  }
+
+  // "What do you remember about me?" is answered straight from the saved memory,
+  // without a model call, so recall is instant and can never be hallucinated.
+  const memoryReply = answerMemoryQuery(msg, memory);
+  if (memoryReply) {
+    await audit(ctx, { tool: 'memory_recall', affected: 0, request: msg });
+    return {
+      reply: memoryReply,
+      online: true,
+      blocks: [],
+      process: ['Understanding request…', 'Checking your saved memory…', 'Done']
+    };
+  }
 
   let intent = routeIntent(msg, ctx);
 
@@ -201,7 +306,7 @@ async function handleQuestion({ ctx, message, model, history, confirmId, stream 
   if (intent.kind === 'general' && intent.note !== 'embedded-instruction-ignored' && mightNeedSchoolData(msg)) {
     const healthForAgent = await ollamaHealthCheck(model || DEFAULT_MODEL);
     if (healthForAgent.online && healthForAgent.hasModel) {
-      const agent = await runAgent({ ctx, message: msg, model });
+      const agent = await runAgent({ ctx, message: msg, model, history, memory });
       if (agent.ok) {
         if (agent.denied) {
           await audit(ctx, { tool: agent.denied.tool || 'blocked', denied: true, request: msg });
@@ -223,16 +328,17 @@ async function handleQuestion({ ctx, message, model, history, confirmId, stream 
           }
           const combined = combineObservations(agent.observations);
           const process = ['Understanding request…', 'Choosing tools…', ...agent.steps.map(t => `Running ${t}…`), 'Answering…'];
-          const messages = buildAnswerMessages({ ctx, message: msg, history, dataText: combined.summary });
+          const combinedData = joinData(combined.summary, combined.blocks);
+          const messages = buildAnswerMessages({ ctx, message: msg, history, dataText: combinedData, memory });
           if (stream) stream.prelude({ online: true, tool: combined.toolsRun.join(','), blocks: combined.blocks, process, fallback: '' });
           const out = await narrate(messages, model, stream);
           if (out.chunked) return out.error ? { _chunked: true, _streamError: out.error } : { _chunked: true };
           if (out.ok) {
-            const reply = (String(combined.summary || '').trim() && LLM_REFUSAL.test(out.reply)) ? cleanText(combined.summary) : out.reply;
+            const reply = (combinedData && LLM_REFUSAL.test(out.reply)) ? cleanText(combinedData) : out.reply;
             return { reply, online: true, tool: combined.toolsRun.join(','), blocks: combined.blocks, process };
           }
           return {
-            reply: cleanText(combined.summary),
+            reply: cleanText(combinedData),
             online: false,
             tool: combined.toolsRun.join(','),
             blocks: combined.blocks,
@@ -261,24 +367,68 @@ async function handleQuestion({ ctx, message, model, history, confirmId, stream 
     // Confirmation-gated flow (Level 2 actions). First pass only PREPARES.
     if (confirmId) {
       const pending = pendingActions.get(confirmId);
-      if (!pending || pending.tool !== intent.tool) {
+      const sameUser = pending && String(pending.userId) === String(ctx.identity.id);
+      const sameSchool = pending && String(pending.schoolId) === String(ctx.schoolId);
+      const sameArgs = pending && pending.argsHash === argsHash(intent.args);
+      if (!pending || pending.tool !== intent.tool || !sameUser || !sameSchool || !sameArgs) {
         return {
           reply: 'That confirmation has expired. Please ask again and confirm once more.',
           online: true, blocks: [], process: ['Checking confirmation…', 'Expired']
         };
       }
       pendingActions.delete(confirmId);
-      const result = await fn(ctx, pending.args);
-      await audit(ctx, { tool: intent.tool, affected: result.affected || 0, confirmed: true, request: msg });
+      // The confirmed pass is the only pass allowed to commit. Action tools
+      // re-validate role, ownership and values before writing.
+      const result = await fn(ctx, pending.args, { confirmed: true });
+      if (!result.ok) {
+        await audit(ctx, { tool: intent.tool, denied: result.reason === 'denied', request: msg });
+        const blocks = [...(result.blocks || [])];
+        // A confirmed export with no matching rows still gets an honest action
+        // card pointing at the Export page, where the scope can be adjusted.
+        if (intent.tool === 'export_preview') {
+          blocks.push({
+            type: 'action',
+            title: 'No file generated',
+            body: 'Nothing was downloaded because the confirmed scope had no rows. Adjust the grade, section or dataset on the Export page.',
+            actions: [{ kind: 'link', label: 'Open Export page', href: '/admin/export' }]
+          });
+        }
+        return {
+          reply: result.summary || 'That action could not be completed. Nothing was changed.',
+          online: true,
+          tool: intent.tool,
+          denied: result.reason === 'denied',
+          blocks,
+          process: ['Understanding request…', 'Checking permissions…', 'Action could not be completed']
+        };
+      }
+      await auditAction(ctx, { tool: intent.tool, result, confirmed: true, request: msg });
+      const blocks = [...(result.blocks || [])];
+      let reply = result.summary || 'Confirmed and logged.';
+      if (result.export && result.export.token) {
+        // Direct download via the authenticated, one-time token route. The file
+        // never touches a public uploads path and is bound to this user.
+        blocks.push({
+          type: 'action',
+          title: 'Download',
+          body: 'The CSV is ready. The link expires in 10 minutes and works once. The download is logged.',
+          actions: [{
+            kind: 'download',
+            label: 'Download CSV',
+            href: `/api/bnexus/export/${result.export.token}`,
+            filename: result.export.filename
+          }]
+        });
+        reply = `Export ready: ${result.export.filename} (${result.export.count} row(s)). The download link expires in 10 minutes and works once.`;
+      }
       return {
-        reply: 'Confirmed and logged. You can now use the existing EduProject Export page to download the data.',
+        reply,
         online: true,
         tool: intent.tool,
-        blocks: [
-          ...(result.blocks || []),
-          { type: 'action', title: 'Download', body: 'Open Overview → Export to download students.csv and marks.csv (director-only).', actions: [{ label: 'Open Export page', href: '/admin/export', kind: 'link' }] }
-        ],
-        process: ['Understanding request…', 'Checking permissions…', 'Preparing export…', 'Confirmed']
+        ...(result.navigate ? { navigate: result.navigate } : {}),
+        ...(result.export ? { export: result.export } : {}),
+        blocks,
+        process: ['Understanding request…', 'Checking permissions…', 'Applying changes…', 'Confirmed']
       };
     }
 
@@ -299,21 +449,50 @@ async function handleQuestion({ ctx, message, model, history, confirmId, stream 
       return {
         reply: 'No EduProject record matched that.',
         online: true,
+        tool: intent.tool,
         blocks: result.blocks,
         process: ['Understanding request…', 'Searching school records…', 'Nothing matched']
       };
     }
 
-    if (result.requiresConfirmation) {
-      const id = hashId(`${ctx.identity.id}|${intent.tool}|${Date.now()}`);
-      pendingActions.set(id, { tool: intent.tool, args: intent.args, createdAt: Date.now() });
-      await audit(ctx, { tool: intent.tool, affected: result.affected || 0, request: msg });
+    // A prepared tool can also legitimately return a validation/not-found
+    // failure (empty export scope, unknown student, too many rows).
+    if (!result.ok) {
+      const denied = result.reason === 'denied';
+      await audit(ctx, { tool: intent.tool, denied, affected: 0, request: msg });
       return {
-        reply: `I've prepared that for you (${result.affected || 0} record(s) affected). Confirm to proceed — this will be logged.`,
+        reply: result.summary || 'That request could not be completed.',
+        online: true,
+        tool: intent.tool,
+        ...(denied ? { denied: true } : {}),
+        blocks: result.blocks || [],
+        process: ['Understanding request…', 'Checking permissions…', denied ? 'Request denied' : 'Could not complete']
+      };
+    }
+
+    if (result.requiresConfirmation) {
+      const id = crypto.randomBytes(16).toString('hex');
+      pendingActions.set(id, {
+        tool: intent.tool,
+        args: intent.args,
+        argsHash: argsHash(intent.args),
+        userId: String(ctx.identity.id),
+        schoolId: String(ctx.schoolId),
+        createdAt: Date.now()
+      });
+      await auditAction(ctx, { tool: intent.tool, result, confirmed: false, request: msg });
+      return {
+        reply: result.summary || `I've prepared that for you (${result.affected || 0} record(s) affected). Confirm to proceed — this will be logged.`,
         online: true,
         tool: intent.tool,
         level: result.level || 2,
-        pendingConfirmation: { id, tool: intent.tool, summary: result.summary, affected: result.affected || 0 },
+        pendingConfirmation: {
+          id,
+          tool: intent.tool,
+          summary: result.summary,
+          affected: result.affected || 0,
+          reversible: result.reversible !== false
+        },
         blocks: result.blocks,
         process: ['Understanding request…', 'Checking permissions…', 'Preparing…', 'Awaiting confirmation']
       };
@@ -347,7 +526,7 @@ async function handleQuestion({ ctx, message, model, history, confirmId, stream 
       };
     }
 
-    const messages = buildAnswerMessages({ ctx, message: msg, history, dataText: result.summary });
+    const messages = buildAnswerMessages({ ctx, message: msg, history, dataText: joinData(result.summary, result.blocks), memory });
     if (stream) stream.prelude({ online: true, tool: intent.tool, blocks: result.blocks || [], process, fallback: cleanText(result.summary) });
     const out = await narrate(messages, model, stream);
     if (out.chunked) {
@@ -356,7 +535,7 @@ async function handleQuestion({ ctx, message, model, history, confirmId, stream 
     if (out.ok) {
       if (String(result.summary || '').trim() && LLM_REFUSAL.test(out.reply)) {
         return {
-          reply: cleanText(result.summary),
+          reply: cleanText(joinData(result.summary, result.blocks)),
           online: true,
           tool: intent.tool,
           blocks: result.blocks || [],
@@ -394,7 +573,7 @@ async function handleQuestion({ ctx, message, model, history, confirmId, stream 
   if (intent.note === 'embedded-instruction-ignored') {
     // The model is told to ignore embedded instructions anyway; nothing special.
   }
-  const messages = buildAnswerMessages({ ctx, message: msg, history, dataText: '' });
+  const messages = buildAnswerMessages({ ctx, message: msg, history, dataText: '', memory });
   if (stream) stream.prelude({ online: true, blocks: [], process: ['Understanding request…', 'Answering…'], fallback: '' });
   const out = await narrate(messages, model, stream);
   if (out.chunked) {
@@ -408,4 +587,4 @@ function cleanText(s) {
   return String(s || '').replace(/^\s*<\|assistant\|>\s*/, '').trim();
 }
 
-module.exports = { handleQuestion };
+module.exports = { handleQuestion, renderBlocks, joinData };

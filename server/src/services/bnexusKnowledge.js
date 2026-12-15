@@ -196,12 +196,52 @@ const FEATURES = [
     roles: ['staff', 'parent']
   },
   {
+    keywords: ['academic structure', 'academic year', 'grade structure', 'year end', 'grade scale'],
+    name: 'Academic Structure',
+    locations: { academics: 'Academics \u2192 Structure', director: 'Academics \u2192 Structure' },
+    purpose: 'Manages academic years, grades, streams, grade scales and the year-end review that promotes students.',
+    roles: ['academics', 'director']
+  },
+  {
+    keywords: ['staff directory', 'teacher list', 'staff list', 'who teaches'],
+    name: 'Staff Directory',
+    locations: { director: 'People \u2192 Teachers', academics: 'Academics \u2192 Teachers' },
+    purpose: 'Lists active staff, their roles, departments and the subjects or classes they teach.',
+    roles: ['academics', 'registrar', 'director']
+  },
+  {
+    keywords: ['school report', 'operational report', 'complete report', 'school pulse'],
+    name: 'School Report',
+    locations: { director: 'Overview \u2192 Analytics Report / Export' },
+    purpose: 'Combines performance, attendance, admissions, leave and transfer queues into one director-level report.',
+    roles: ['director']
+  },
+  {
+    keywords: ['bnexus', 'bnexusai', 'ai assistant', 'agent', 'assistant'],
+    name: 'BnexusAI',
+    locations: { student: 'Learning \u2192 AI Tutor / Campus \u2192 BnexusAI', staff: 'Campus \u2192 BnexusAI' },
+    purpose: 'Role-aware school assistant that retrieves authorized live data through backend tools, explains results and prepares actions that require confirmation.',
+    roles: ['student', 'staff']
+  },
+  {
     keywords: ['user profile', 'my profile', 'profile', 'password', 'change password', 'settings'],
     name: 'Profile & Settings',
     locations: { student: 'Account → Profile', staff: 'Account → Profile / Settings' },
     purpose: 'Personal details, contact info and password management.',
     roles: ['student', 'staff']
   }
+];
+
+const BUSINESS_RULES = [
+  { key: 'pass mark', rule: 'Pass marks are per grade: 50 for Grades 1-8, 80 for Grades 9-10 and 75 for Grades 11-12 unless the school saved its own rule in Settings.' },
+  { key: 'promotion', rule: 'Promotion is computed by the server from marks, subjects and pass rules. A year cannot be finalized while any student has a blocking issue, and Grade 10 promotion requires an explicit stream choice (Natural Science or Social Science).' },
+  { key: 'report card', rule: 'A published report card is frozen. Regeneration never silently rewrites published numbers; proposed changes are parked until an authorized user applies them.' },
+  { key: 'leave', rule: 'Student leave is routed to the homeroom teacher and academic office; staff leave to the academic office and director. Nobody can approve their own request.' },
+  { key: 'attendance', rule: 'An approved absence explanation classifies the absence but does not turn the attendance fact into present.' },
+  { key: 'admissions', rule: 'Approving an application creates the student account. Payment receipts are verified by the registrar, and duplicate receipts are rejected.' },
+  { key: 'exams', rule: 'An exam contributes to the final mark only when it has a subject and includeInFinalMark is on. Exams without a subject cannot be auto-counted.' },
+  { key: 'assignments', rule: 'Assignment drafts are invisible to students; only published assignments appear on the student side.' },
+  { key: 'ai safety', rule: 'BnexusAI never touches the database directly. It can only run backend tools allowed for the signed-in role, and consequential actions require explicit confirmation.' }
 ];
 
 const STUDENT_MENUGUIDE = `EduOS student menus:
@@ -250,9 +290,13 @@ HARD RULES:
     ? `\n\nEduProject knowledge:\n${FEATURES.map(f => `- ${f.name}: ${f.purpose} (${Object.values(f.locations).join(' · ')})`).join('\n')}`
     : '';
 
+  const rules = `Business rules you must respect:\n${BUSINESS_RULES.map((r) => `- ${r.rule}`).join('\n')}`;
+
   return `${rails}
 
-${menu}${catalogue}`;
+${menu}
+
+${rules}${catalogue}`;
 }
 
 // Match a free-text term against the feature catalogue. Returns a feature card
@@ -266,4 +310,13 @@ function explainFeature(term, role) {
   return { name: hit.name, purpose: hit.purpose, location };
 }
 
-module.exports = { FEATURES, buildKnowledgeText, explainFeature, STUDENT_MENUGUIDE, STAFF_MENUGUIDE };
+function explainRule(term) {
+  const t = String(term || '').toLowerCase();
+  if (!t) return null;
+  return BUSINESS_RULES.find((r) => t.includes(r.key)) || null;
+}
+
+module.exports = {
+  FEATURES, BUSINESS_RULES, buildKnowledgeText, explainFeature, explainRule,
+  STUDENT_MENUGUIDE, STAFF_MENUGUIDE
+};

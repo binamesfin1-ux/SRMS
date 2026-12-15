@@ -10,9 +10,9 @@ const {
   StudentVerification, SchoolPaymentSettings, Registration, Payment, StaffCategory,
   Attendance, AbsenceRequest, TransferRequest, ReportCardPrintRequest,
   Class, Department, HomeroomAssignment, PracticeQuizAssignment, ExamSchedule,
-  PlatformAnnouncement
+  PlatformAnnouncement, SchoolAISetting
 } = require('../models');
-const { requireAdmin, requirePermission, isDirector, isRegistrar, isAcademic, isHomeroomTeacher, isSubjectTeacher } = require('../middleware/auth');
+const { requireAdmin, requirePermission, requireDirector, isDirector, isRegistrar, isAcademic, isHomeroomTeacher, isSubjectTeacher } = require('../middleware/auth');
 const { PERMISSIONS } = require('../auth/permissions');
 const {
   catalogueForClient, capabilityFor, isRestrictedPermission,
@@ -25,7 +25,15 @@ const { makeUploader } = require('../utils/upload');
 const { extractFromText } = require('../services/receiptExtractor');
 const { DOC_MB, PHOTO_MB, describeUploadError } = require('../utils/uploadLimits');
 const { logAudit } = require('../services/audit');
+const { staffWorkspaceBase } = require('../utils/staffWorkspace');
+const { loadTeacherOverview } = require('../services/teacherOverview');
 const { DEFAULT_PASS_RULES } = require('../services/passMark');
+const { settingsFromInput: lockdownSettingsFromInput } = require('../services/examLockdown');
+const {
+  PROVIDER_IDS, DEFAULT_OLLAMA_MODEL, providerMeta, publicProviderCatalog,
+  encryptSecret, decryptSecret, last4, getSchoolAISetting, invalidateSchoolSetting,
+  resolveAIProvider, platformProvider, testProvider
+} = require('../services/aiProviders');
 const {
   getCurrentAcademicYear, getRegistrationAcademicYear, registrationClosedMessage, ensureStudentEnrollment
 } = require('../services/academicYear');
@@ -527,6 +535,21 @@ async function loadDirectorDashboard(req, { academicYear, subjects, marks, exams
     }))
   };
 }
+
+router.get('/teacher-dashboard', requireAdmin, async (req, res) => {
+  // A teaching account reads only its own classes, marks, queue and exams. The
+  // school-wide /dashboard below is deliberately not reused here.
+  if (!isHomeroomTeacher(req.session) && !isSubjectTeacher(req.session)) {
+    return res.status(403).json({ error: 'This overview is for teaching staff.' });
+  }
+  try {
+    const overview = await loadTeacherOverview(req.session);
+    res.json(overview);
+  } catch (err) {
+    console.error('[admin.js] teacher dashboard', err);
+    res.status(500).json({ error: 'Could not load your overview.' });
+  }
+});
 
 router.get('/dashboard', requireAdmin, async (req, res) => {
   const { school_id } = req.session;
@@ -3745,6 +3768,57 @@ async function applyExamPassword(exam, req, body) {
   exam.examPasswordHash = await bcrypt.hash(password, 10);
 }
 
+// ---------- Exam reference material ----------
+// A paper may hand students a reading passage, a constants/formula sheet, or
+// both. The server validates and derives the type from what was actually
+// supplied, so the student payload can never claim a passage that is empty.
+// Updates are partial: an omitted field keeps its stored value, while an empty
+// string explicitly clears it.
+const REFERENCE_MAX_CHARS = 20000;
+const REFERENCE_TYPES = new Set(['passage', 'constants', 'reference']);
+
+function applyReferenceMaterial(exam, body, { creating }) {
+  const owner = body && typeof body === 'object' ? body : {};
+  const has = (key) => Object.prototype.hasOwnProperty.call(owner, key);
+  const touched = ['referenceType', 'referenceTitle', 'referenceContent', 'referenceConstants'].some(has);
+  if (!touched && !creating) return;
+
+  const read = (key) => (has(key)
+    ? String(owner[key] == null ? '' : owner[key])
+    : String(exam[key] || ''));
+  const title = read('referenceTitle').trim();
+  const content = read('referenceContent');
+  const constants = read('referenceConstants');
+
+  if (content.length > REFERENCE_MAX_CHARS || constants.length > REFERENCE_MAX_CHARS) {
+    const err = new Error(`Reference material is limited to ${REFERENCE_MAX_CHARS} characters per block.`);
+    err.status = 400;
+    throw err;
+  }
+
+  let type = read('referenceType').trim();
+  if (type && !REFERENCE_TYPES.has(type)) {
+    const err = new Error('Choose a valid reference material type.');
+    err.status = 400;
+    throw err;
+  }
+  const hasContent = content.trim().length > 0;
+  const hasConstants = constants.trim().length > 0;
+  // An explicit type is authoritative even when the text lives in the other
+  // block (a constants sheet may be edited in the passage box). Only derive a
+  // type when the form did not send one, and clear it when nothing is supplied.
+  if (!hasContent && !hasConstants) {
+    type = '';
+  } else if (!type) {
+    type = hasContent && hasConstants ? 'reference' : hasConstants ? 'constants' : 'passage';
+  }
+
+  exam.referenceType = type;
+  exam.referenceTitle = title;
+  exam.referenceContent = content;
+  exam.referenceConstants = constants;
+}
+
 router.post('/exams', requireAdmin, examAuthorOnly, async (req, res) => {
   const { title, gradeLevel, durationMinutes, subjectId, maxMarks, semester, weight } = req.body;
   try {
@@ -3772,6 +3846,7 @@ router.post('/exams', requireAdmin, examAuthorOnly, async (req, res) => {
       }
     }
     const currentExamYear = await getCurrentAcademicYear(req.session.school_id);
+    const lockdown = lockdownSettingsFromInput(req.body);
     const exam = new Exam({
       schoolId: req.session.school_id,
       title,
@@ -3785,6 +3860,10 @@ router.post('/exams', requireAdmin, examAuthorOnly, async (req, res) => {
       includeInFinalMark: req.body.includeInFinalMark === false ? false : true,
       proctorEnabled: req.body.proctorEnabled === false ? false : true,
       requireProctorExtension: req.body.requireProctorExtension === true,
+      lockdownMode: lockdown.mode,
+      lockdownRequireFullscreen: lockdown.requireFullscreen,
+      lockdownGraceSeconds: lockdown.graceSeconds,
+      lockdownAutoSubmitAfter: lockdown.autoSubmitAfter,
       academicYear: req.body.academicYear || (currentExamYear ? currentExamYear.name : '')
     });
     // A new exam can be scheduled straight away. Validate before saving so a
@@ -3818,6 +3897,7 @@ router.post('/exams', requireAdmin, examAuthorOnly, async (req, res) => {
     }
     await applyExamPassword(exam, req, req.body);
     await applyCalculatorSettings(exam, req, { creating: true });
+    applyReferenceMaterial(exam, req.body, { creating: true });
     await exam.save();
     res.json({ exam });
   } catch (err) {
@@ -3883,6 +3963,21 @@ router.put('/exams/:id', requireAdmin, examAuthorOnly, async (req, res) => {
     // it off (or demand the extension) by omission.
     if (typeof req.body.proctorEnabled === 'boolean') exam.proctorEnabled = req.body.proctorEnabled;
     if (typeof req.body.requireProctorExtension === 'boolean') exam.requireProctorExtension = req.body.requireProctorExtension;
+    // Lockdown is also a partial update: a form that predates it must not reset
+    // an exam the invigilator already configured. The settings are clamped here
+    // rather than trusted from the browser.
+    const lockdownTouched =
+      req.body.lockdownMode !== undefined ||
+      req.body.lockdownRequireFullscreen !== undefined ||
+      req.body.lockdownGraceSeconds !== undefined ||
+      req.body.lockdownAutoSubmitAfter !== undefined;
+    if (lockdownTouched) {
+      const lockdown = lockdownSettingsFromInput(req.body);
+      exam.lockdownMode = lockdown.mode;
+      exam.lockdownRequireFullscreen = lockdown.requireFullscreen;
+      exam.lockdownGraceSeconds = lockdown.graceSeconds;
+      exam.lockdownAutoSubmitAfter = lockdown.autoSubmitAfter;
+    }
     // Only touch the calculator when the caller actually said something about it.
     // This PUT is a partial update, so a body without calculatorEnabled (a form
     // that knows nothing about calculators) must not switch the feature off and
@@ -3896,6 +3991,7 @@ router.put('/exams/:id', requireAdmin, examAuthorOnly, async (req, res) => {
     if (String(req.body.examPassword || '') !== '') {
       await applyExamPassword(exam, req, req.body);
     }
+    applyReferenceMaterial(exam, req.body, { creating: false });
     // An explicit `status` beats the schedule for the current state: if a
     // creator clicks "Set Active" now, the paper opens now. The stored schedule
     // is still saved, because it is a separate setting the teacher may want to
@@ -4576,6 +4672,9 @@ function flattenProctorEvents(sessions, examMap, nameMap, type, source) {
     const st = nameMap[s.studentId];
     for (const raw of (s.cheatEvents || [])) {
       const e = serializeProctorEvent(raw);
+      if (e.evidenceFile) {
+        e.evidenceUrl = `/api/exams/proctor/evidence/${s._id}/${encodeURIComponent(e.evidenceFile)}`;
+      }
       if (type && e.type !== type) continue;
       if (source && e.source !== source) continue;
       events.push({
@@ -4611,7 +4710,13 @@ router.get('/exams/:id/proctor-report', requireAdmin, academicDataOnly, async (r
 
     const rows = sessions.map(s => {
       const st = nameMap[s.studentId];
-      const events = (s.cheatEvents || []).map(serializeProctorEvent);
+      const events = (s.cheatEvents || []).map((raw) => {
+        const e = serializeProctorEvent(raw);
+        if (e.evidenceFile) {
+          e.evidenceUrl = `/api/exams/proctor/evidence/${s._id}/${encodeURIComponent(e.evidenceFile)}`;
+        }
+        return e;
+      });
       const byType = {};
       events.forEach(e => { byType[e.type] = (byType[e.type] || 0) + 1; });
       return {
@@ -4750,11 +4855,7 @@ router.post('/send-warning', requireAdmin, async (req, res) => {
         issuedBy: String(req.session.admin_id),
         issuedByName: req.session.full_name || req.session.username || 'Admin'
       });
-      const staffBase = staff.role === 'academics'
-        ? '/academics'
-        : staff.role === 'registrar'
-          ? '/registrar'
-          : staff.role === 'cafeteria_manager' ? '/cafeteria' : '/admin';
+      const staffBase = staffWorkspaceBase(staff.role);
       await notifyUser({
         schoolId: req.session.school_id,
         userType: 'admin',
@@ -5157,6 +5258,202 @@ async function recordSettingsChange(req, section, details = {}) {
   }
   return at;
 }
+
+// ---------- Per-school AI provider settings ----------
+// Director-only: a school key spends that school's credits, so teachers and the
+// academic coordinator can neither read nor change it. The plaintext key only
+// ever travels in the PUT/test body; every response carries the last four
+// characters and nothing else.
+function publicAISettings(saved) {
+  return {
+    enabled: !!(saved && saved.enabled),
+    provider: (saved && saved.provider) || '',
+    model: (saved && saved.model) || '',
+    baseUrl: (saved && saved.baseUrl) || '',
+    apiKeySet: !!(saved && saved.apiKeyEnc),
+    apiKeyLast4: (saved && saved.apiKeyLast4) || '',
+    lastTestedAt: (saved && saved.lastTestedAt) || null,
+    lastTestStatus: (saved && saved.lastTestStatus) || '',
+    lastTestMessage: (saved && saved.lastTestMessage) || ''
+  };
+}
+
+function publicResolvedProvider(resolved) {
+  if (!resolved) return null;
+  return {
+    source: resolved.source,
+    provider: resolved.provider,
+    label: resolved.label,
+    model: resolved.model
+  };
+}
+
+// A key is never sent over plain HTTP to a remote host. Localhost stays usable
+// for a gateway running on the same school server.
+function allowedProviderBaseUrl(value) {
+  let url;
+  try { url = new URL(String(value)); } catch { return false; }
+  if (url.protocol === 'https:') return true;
+  return url.protocol === 'http:'
+    && ['localhost', '127.0.0.1', '::1', '[::1]'].includes(url.hostname);
+}
+
+function aiProviderError(res, field, message) {
+  return res.status(400).json({ error: message, field });
+}
+
+router.get('/settings/ai', requireDirector, async (req, res) => {
+  try {
+    const schoolId = req.session.school_id;
+    const saved = await getSchoolAISetting(schoolId, { fresh: true });
+    const effective = await resolveAIProvider({ schoolId });
+    res.json({
+      providers: publicProviderCatalog(),
+      settings: publicAISettings(saved),
+      effective: publicResolvedProvider(effective),
+      fallback: publicResolvedProvider(platformProvider()),
+      ollama: { model: DEFAULT_OLLAMA_MODEL }
+    });
+  } catch (err) {
+    console.error('[admin.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.put('/settings/ai', requireDirector, async (req, res) => {
+  try {
+    const schoolId = req.session.school_id;
+    const body = req.body || {};
+    const saved = await SchoolAISetting.findOne({ schoolId });
+    const provider = typeof body.provider === 'string' ? body.provider.trim() : (saved?.provider || 'openai');
+    if (!PROVIDER_IDS.includes(provider)) {
+      return aiProviderError(res, 'provider', 'Choose a supported AI provider.');
+    }
+    const meta = providerMeta(provider);
+    const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : (saved?.baseUrl || '');
+    if (baseUrl && !allowedProviderBaseUrl(baseUrl)) {
+      return aiProviderError(res, 'baseUrl', 'Use an https URL (http is only allowed for localhost).');
+    }
+    if (meta.requiresBaseUrl && !baseUrl) {
+      return aiProviderError(res, 'baseUrl', 'A custom provider needs its base URL.');
+    }
+    const enabled = body.enabled === true;
+    const sameProvider = !!saved && saved.provider === provider;
+    const typedKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+    const hasSavedKey = sameProvider && !!(saved && saved.apiKeyEnc) && !!decryptSecret(saved.apiKeyEnc);
+    if (enabled && !typedKey && !hasSavedKey) {
+      return aiProviderError(res, 'apiKey', `Enter an API key for ${meta.label}.`);
+    }
+    if (sameProvider === false && !typedKey && enabled) {
+      return aiProviderError(res, 'apiKey', 'Enter the API key for the new provider.');
+    }
+
+    const modelInput = typeof body.model === 'string' ? body.model.trim() : '';
+    let model = modelInput;
+    if (!model) {
+      // Switching provider must not carry the old provider's model over.
+      model = sameProvider ? (saved.model || meta.defaultModel) : meta.defaultModel;
+    }
+
+    const row = saved || new SchoolAISetting({ schoolId });
+    row.provider = provider;
+    row.enabled = enabled;
+    row.model = model;
+    row.baseUrl = baseUrl;
+    if (typedKey) {
+      row.apiKeyEnc = encryptSecret(typedKey);
+      row.apiKeyLast4 = last4(typedKey);
+      // A key re-entered for a new provider invalidates the old test receipt.
+      row.lastTestedAt = null;
+      row.lastTestStatus = '';
+      row.lastTestMessage = '';
+    }
+    await row.save();
+    invalidateSchoolSetting(schoolId);
+    res.json({ ok: true, settings: publicAISettings(row), savedAt: new Date().toISOString() });
+  } catch (err) {
+    console.error('[admin.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.post('/settings/ai/test', requireDirector, async (req, res) => {
+  try {
+    const schoolId = req.session.school_id;
+    const body = req.body || {};
+    const saved = await SchoolAISetting.findOne({ schoolId });
+    const provider = typeof body.provider === 'string' && body.provider.trim()
+      ? body.provider.trim()
+      : (saved?.provider || 'openai');
+    if (!PROVIDER_IDS.includes(provider)) {
+      return aiProviderError(res, 'provider', 'Choose a supported AI provider.');
+    }
+    const meta = providerMeta(provider);
+    const baseUrl = (typeof body.baseUrl === 'string' && body.baseUrl.trim())
+      ? body.baseUrl.trim()
+      : (saved && saved.provider === provider ? (saved.baseUrl || '') : '');
+    const effectiveBase = (baseUrl || meta.defaultBaseUrl || '').replace(/\/+$/, '');
+    if (meta.requiresBaseUrl && !baseUrl) {
+      return aiProviderError(res, 'baseUrl', 'A custom provider needs its base URL.');
+    }
+    if (!effectiveBase || !allowedProviderBaseUrl(effectiveBase)) {
+      return aiProviderError(res, 'baseUrl', 'Use an https URL (http is only allowed for localhost).');
+    }
+    const typedKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+    const savedKey = saved && saved.provider === provider ? decryptSecret(saved.apiKeyEnc) : '';
+    const apiKey = typedKey || savedKey;
+    if (!apiKey) {
+      return aiProviderError(res, 'apiKey', `Enter an API key for ${meta.label} before testing.`);
+    }
+    const model = (typeof body.model === 'string' && body.model.trim())
+      ? body.model.trim()
+      : (saved && saved.provider === provider ? saved.model : '') || meta.defaultModel;
+
+    const result = await testProvider({
+      source: 'school',
+      provider,
+      kind: meta.kind,
+      label: meta.label,
+      baseUrl: effectiveBase,
+      apiKey,
+      model
+    });
+
+    // Persist the receipt only when the saved configuration was tested, not a
+    // key the director typed but has not saved yet.
+    if (saved && saved.provider === provider && !typedKey) {
+      saved.lastTestedAt = new Date();
+      saved.lastTestStatus = result.ok ? 'ok' : 'failed';
+      saved.lastTestMessage = String(result.message || '').slice(0, 500);
+      await saved.save();
+      invalidateSchoolSetting(schoolId);
+    }
+
+    res.json({
+      ok: !!result.ok,
+      message: result.message,
+      latencyMs: result.latencyMs,
+      provider: result.provider,
+      model: result.model,
+      sample: result.sample
+    });
+  } catch (err) {
+    console.error('[admin.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.delete('/settings/ai', requireDirector, async (req, res) => {
+  try {
+    const schoolId = req.session.school_id;
+    await SchoolAISetting.deleteOne({ schoolId });
+    invalidateSchoolSetting(schoolId);
+    res.json({ ok: true, settings: publicAISettings(null), savedAt: new Date().toISOString() });
+  } catch (err) {
+    console.error('[admin.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
 
 router.get('/settings/overview', requireAdmin, academicLeadershipView, async (req, res) => {
   try {
@@ -5723,8 +6020,49 @@ router.post('/platform-announcements/:id/reply', requireAdmin, ensureDirectorsOn
 });
 
 // ---------- Ads ----------
+// Published ads are durable Notification rows, so they stay in the director's
+// history until the author removes them. Legacy rows created before `createdBy`
+// existed are still listed so they can be cleaned up, but they are never fed
+// back into a director's own notification inbox.
+router.get('/ads', requireAdmin, ensureDirectorsOnly, async (req, res) => {
+  try {
+    const owner = String(req.session.admin_id);
+    const ads = await Notification.find({
+      schoolId: req.session.school_id,
+      type: 'ad',
+      $or: [{ createdBy: owner }, { createdBy: { $in: ['', null] } }]
+    }).sort({ createdAt: -1 }).limit(200).lean();
+    res.json({ ads });
+  } catch (err) {
+    console.error('[admin.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+router.delete('/ads/:id', requireAdmin, ensureDirectorsOnly, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) return res.status(404).json({ error: 'Not found' });
+    const ad = await Notification.findOne({
+      _id: req.params.id,
+      schoolId: req.session.school_id,
+      type: 'ad'
+    });
+    if (!ad) return res.status(404).json({ error: 'Not found' });
+    if (ad.createdBy && String(ad.createdBy) !== String(req.session.admin_id)) {
+      return res.status(403).json({ error: 'Only the creator can delete this announcement.' });
+    }
+    await Notification.deleteOne({ _id: ad._id, schoolId: req.session.school_id, type: 'ad' });
+    removeLearningFile(ad.filePath);
+    res.json({ ok: true, id: String(ad._id) });
+  } catch (err) {
+    console.error('[admin.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
 router.post('/ads', requireAdmin, ensureDirectorsOnly, uploadFields, async (req, res) => {
   const { school_id } = req.session;
+  const creatorId = String(req.session.admin_id);
   const { title, content, targets, target } = req.body || {};
   try {
     const file = req.files && req.files.file && req.files.file[0];
@@ -5746,21 +6084,26 @@ router.post('/ads', requireAdmin, ensureDirectorsOnly, uploadFields, async (req,
       audiences,
       recipientId,
       recipientType: (needsTeachers || recipientId) ? 'all' : 'student',
+      createdBy: creatorId,
       filePath: file ? '/uploads/learning/' + file.filename : '',
       fileName: file ? file.originalname : ''
     });
     const { notifyStudents, notifyAdmins } = require('../ws');
     if (needsTeachers) {
-      notifyAdmins(school_id, { type: 'notification', notification: notif });
+      // The ad row itself is the in-app delivery. Email uses the same audience
+      // but must not create a second, duplicate notification row for anyone.
+      notifyAdmins(school_id, { type: 'notification', notification: notif }, null, creatorId);
       notifyRoles({
         schoolId: school_id, roles: ['academics', 'homeroom_teacher', 'subject_teacher', 'admin', 'director', 'registrar'],
-        category: 'general', type: 'ad', title: title || 'School announcement', content: content || ''
+        category: 'general', type: 'ad', title: title || 'School announcement', content: content || '',
+        inApp: false, excludeUserIds: [creatorId]
       }).catch(err => console.error('[admin.js] ad role email failed:', err.message));
     } else {
       notifyStudents(school_id, { type: 'notification', notification: notif }, null);
       notifyStudentAccounts({
         schoolId: school_id, category: 'general', type: 'ad',
-        title: title || 'School announcement', content: content || ''
+        title: title || 'School announcement', content: content || '',
+        inApp: false
       }).catch(err => console.error('[admin.js] ad student email failed:', err.message));
     }
     res.json({ notification: notif });

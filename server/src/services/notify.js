@@ -67,7 +67,7 @@ async function notifyUser({ schoolId, userType, userId, email = '', type = 'syst
 
 // Same as notifyUser for a batch, but the preference rows are fetched in one
 // query instead of one per recipient.
-async function notifyMany({ schoolId, userType, recipients, type = 'system', category = 'general', title, content, link = '' }) {
+async function notifyMany({ schoolId, userType, recipients, type = 'system', category = 'general', title, content, link = '', inApp = true }) {
   const ids = (recipients || []).map(r => String(r.userId)).filter(Boolean);
   if (!ids.length) return;
   let prefs = new Map();
@@ -79,7 +79,7 @@ async function notifyMany({ schoolId, userType, recipients, type = 'system', cat
   for (const r of recipients) {
     const pref = prefs.get(String(r.userId));
     const allow = allows(pref, category);
-    if (allow.inApp) {
+    if (allow.inApp && inApp) {
       try {
         const notif = await Notification.create({
           schoolId, type, title, content, link,
@@ -145,9 +145,10 @@ function resolvePreferences(row) {
 // Address every staff member whose job matches one of `roles`, respecting each
 // one's preferences. Replaces the older notifyAdminRoles(), which wrote in-app
 // rows but never emailed and had no opt-out.
-async function notifyRoles({ schoolId, roles, category = 'general', type = 'system', title, content, link = '' }) {
+async function notifyRoles({ schoolId, roles, category = 'general', type = 'system', title, content, link = '', inApp = true, excludeUserIds = [] }) {
   const wanted = [...new Set((roles || []).filter(Boolean))];
   if (!wanted.length) return;
+  const excluded = new Set((excludeUserIds || []).map(String));
   let admins = [];
   try {
     admins = await Admin.find({ schoolId, role: { $in: wanted } }).select('_id email');
@@ -158,8 +159,10 @@ async function notifyRoles({ schoolId, roles, category = 'general', type = 'syst
   await notifyMany({
     schoolId,
     userType: 'admin',
-    category, type, title, content, link,
-    recipients: admins.map(a => ({ userId: String(a._id), email: a.email }))
+    category, type, title, content, link, inApp,
+    recipients: admins
+      .filter(a => !excluded.has(String(a._id)))
+      .map(a => ({ userId: String(a._id), email: a.email }))
   });
 }
 
@@ -168,7 +171,7 @@ async function notifyRoles({ schoolId, roles, category = 'general', type = 'syst
 // string, the same identifier the student portal and WebSocket layer key on.
 // The class filters matter for assignments: a section-only task must not alert
 // students who cannot see it.
-async function notifyStudentAccounts({ schoolId, grade, section, stream, category = 'general', type = 'system', title, content, link = '' }) {
+async function notifyStudentAccounts({ schoolId, grade, section, stream, category = 'general', type = 'system', title, content, link = '', inApp = true }) {
   // No email filter: an account with no address still gets the in-app alert.
   // notifyMany skips only the email channel when there is nowhere to send it.
   const filter = { schoolId };
@@ -180,7 +183,7 @@ async function notifyStudentAccounts({ schoolId, grade, section, stream, categor
   await notifyMany({
     schoolId,
     userType: 'student',
-    category, type, title, content, link,
+    category, type, title, content, link, inApp,
     recipients: students.map(s => ({ userId: s.studentId, email: s.email }))
   });
 }

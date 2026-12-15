@@ -13,6 +13,7 @@ const {
 const { PERMISSIONS } = require('../auth/permissions');
 const { logAudit } = require('../services/audit');
 const { notifyUser } = require('../services/notify');
+const { staffAbsencePath } = require('../utils/staffWorkspace');
 const {
   REASON_CATEGORIES,
   reasonCategoryMeta,
@@ -513,8 +514,7 @@ function deniedMessage(request) {
 // The workspace each approver role works in, so a notification link lands on a
 // screen that account can actually open.
 function requesterLinkFor(role) {
-  if (role === 'academics') return '/academics/absence';
-  return '/admin/absence';
+  return staffAbsencePath(role);
 }
 
 // A notification row for one staff member. The WS push alone is not enough: the
@@ -549,7 +549,7 @@ async function notifyStudentApprovers(request, student, title, subtitle) {
   const hroomIds = [...new Set(hroomAssignments.map(a => String(a.adminId)).filter(Boolean))];
   for (const id of hroomIds) {
     notifyAdmins(schoolId, payload, id);
-    await createAdminNotification(schoolId, id, title, subtitle, '/admin/absence');
+    await createAdminNotification(schoolId, id, title, subtitle, staffAbsencePath('homeroom_teacher'));
   }
   await notifyAdminRoles(schoolId, ['academics'], payload, {
     title,
@@ -1056,7 +1056,7 @@ router.post('/:id/decision', requireAdmin, async (req, res) => {
         req.session.school_id, updated.staffRequesterId,
         decision === 'approve' ? 'Leave approved' : 'Leave declined',
         outcome,
-        updated.requestedBy === 'registrar' ? '/registrar/absence' : '/admin/absence'
+        staffAbsencePath(updated.requestedBy)
       );
     }
     notifyAdminRoles(

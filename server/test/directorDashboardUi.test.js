@@ -8,7 +8,7 @@ const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
 
 const dashboard = read('client/src/pages/admin/Dashboard.jsx');
 const directorPage = read('client/src/pages/admin/DirectorDashboard.jsx');
-const teacherPage = read('client/src/pages/admin/TeacherDashboard.jsx');
+const teacherPage = read('client/src/pages/teacher/Dashboard.jsx');
 const css = read('client/src/pages/admin/DirectorDashboard.css');
 const adminRoute = read('server/src/routes/admin.js');
 const app = read('client/src/App.jsx');
@@ -16,10 +16,14 @@ const app = read('client/src/App.jsx');
 describe('Director dashboard UI contracts', () => {
   it('keeps the existing /admin/dashboard route and splits director from teacher work', () => {
     assert.match(app, /const AdminDashboard = lazy\(\(\) => import\('\.\/pages\/admin\/Dashboard'\)\)/);
-    assert.match(app, /<Route path="dashboard" element=\{<RoleRoute roles=\{\['admin', 'homeroom_teacher', 'subject_teacher'\]\}><AdminDashboard \/><\/RoleRoute>\} \/>/);
-    assert.match(dashboard, /session\?\.role === 'admin'/);
+    assert.match(app, /<Route path="dashboard" element=\{<RoleRoute roles=\{\['admin', 'director'\]\}><AdminDashboard \/><\/RoleRoute>\} \/>/);
+    // The teacher dashboard lives once, under its own /teacher workspace. The
+    // admin dashboard is director-only, so the legacy copy has no way back.
+    assert.match(dashboard, /import DirectorDashboard from '\.\/DirectorDashboard';/);
     assert.match(dashboard, /<DirectorDashboard \/>/);
-    assert.match(dashboard, /<TeacherDashboard \/>/);
+    assert.doesNotMatch(dashboard, /TeacherDashboard/);
+    assert.ok(!app.includes('pages/admin/TeacherDashboard'));
+    assert.match(app, /<Route path="dashboard" element=\{<TeacherDashboard \/>\} \/>/);
   });
 
   it('loads the real director dashboard endpoint and renders only returned data', () => {
@@ -87,12 +91,14 @@ describe('Director dashboard UI contracts', () => {
     assert.doesNotMatch(directorPage, /new WebSocket|WebSocket\(/);
   });
 
-  it('keeps the teacher dashboard intact for non-director staff', () => {
-    assert.match(teacherPage, /api\.get\('\/admin\/dashboard'\)/);
-    assert.match(teacherPage, /function SchoolAnalysis/);
-    assert.match(teacherPage, /Homeroom Teacher/);
-    assert.match(teacherPage, /Subject Teacher/);
-    assert.match(teacherPage, /School Analysis/);
+  it('keeps the teacher dashboard intact in the /teacher workspace', () => {
+    assert.match(teacherPage, /api\.get\('\/admin\/teacher-dashboard'\)/);
+    assert.match(teacherPage, /const QUICK_ACTIONS =/);
+    assert.match(teacherPage, /'my-schedule'/);
+    assert.match(teacherPage, /'marks-entry'/);
+    assert.match(teacherPage, /'absence'/);
+    assert.match(teacherPage, /className="[^"]*tw-/);
+    assert.match(teacherPage, /import '\.\/teacher\.css';/);
   });
 
   it('serves director data only after the live-role check, without changing the teacher response', () => {

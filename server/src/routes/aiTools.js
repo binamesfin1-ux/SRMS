@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { verifyToken, getToken, isAcademic, isDirector } = require('../middleware/auth');
+const { verifyToken, getToken, isAcademic, isDirector, isHomeroomTeacher, isSubjectTeacher } = require('../middleware/auth');
 const {
   aiHealthCheck,
   publicHealthMessage,
@@ -49,6 +49,25 @@ function requireStaff(req, res, next) {
     return res.status(403).json({ error: 'Forbidden. Staff access required.' });
   }
   req.session = payload;
+  next();
+}
+
+// Tools are owned by the role that actually needs them: lesson plans and grading
+// feedback are classroom work (teachers), while notes summarising and translation
+// belong to the student workspace. The director keeps AI chat and performance
+// insights only, so these endpoints refuse the director rather than merely
+// hiding the tab.
+function requireTeacher(req, res, next) {
+  if (!isHomeroomTeacher(req.session) && !isSubjectTeacher(req.session)) {
+    return res.status(403).json({ error: 'Forbidden. This tool is available to teachers.' });
+  }
+  next();
+}
+
+function requireStudentOnly(req, res, next) {
+  if (req.portal !== 'student') {
+    return res.status(403).json({ error: 'Forbidden. This tool is available to students.' });
+  }
   next();
 }
 
@@ -136,7 +155,7 @@ router.post('/tutor', requireStudentOrStaff, aiLimiter, async (req, res) => {
 });
 
 // Summarise / simplify / bullet-point long notes or textbook text.
-router.post('/summarize', requireStudentOrStaff, aiLimiter, async (req, res) => {
+router.post('/summarize', requireStudentOrStaff, requireStudentOnly, aiLimiter, async (req, res) => {
   const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
   if (!text) return res.status(400).json({ error: 'Please paste the text you want summarised.' });
 
@@ -153,7 +172,7 @@ router.post('/summarize', requireStudentOrStaff, aiLimiter, async (req, res) => 
 });
 
 // Lesson-plan generator for teachers (HTML table).
-router.post('/lesson-plan', requireStaff, aiLimiter, async (req, res) => {
+router.post('/lesson-plan', requireStaff, requireTeacher, aiLimiter, async (req, res) => {
   const subject = typeof req.body?.subject === 'string' ? req.body.subject.trim() : '';
   const topic = typeof req.body?.topic === 'string' ? req.body.topic.trim() : '';
   if (!subject || !topic) return res.status(400).json({ error: 'Please enter both the subject and the topic.' });
@@ -176,7 +195,7 @@ router.post('/lesson-plan', requireStaff, aiLimiter, async (req, res) => {
 });
 
 // Grading feedback: score suggestion + strengths + what to improve.
-router.post('/feedback', requireStudentOrStaff, aiLimiter, async (req, res) => {
+router.post('/feedback', requireStaff, requireTeacher, aiLimiter, async (req, res) => {
   const studentAnswer = typeof req.body?.studentAnswer === 'string' ? req.body.studentAnswer.trim() : '';
   if (!studentAnswer) return res.status(400).json({ error: 'Paste the student work you want feedback on.' });
   if (studentAnswer.length > 3000) return res.status(400).json({ error: 'Student work must be 3000 characters or fewer.' });
@@ -198,7 +217,7 @@ router.post('/feedback', requireStudentOrStaff, aiLimiter, async (req, res) => {
 });
 
 // Fresh translation into Amharic / Afaan Oromoo / English / Spanish / French.
-router.post('/translate', requireStudentOrStaff, aiLimiter, async (req, res) => {
+router.post('/translate', requireStudentOrStaff, requireStudentOnly, aiLimiter, async (req, res) => {
   const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
   if (!text) return res.status(400).json({ error: 'Please enter the text to translate.' });
   if (text.length > 2000) return res.status(400).json({ error: 'Text must be 2000 characters or fewer.' });

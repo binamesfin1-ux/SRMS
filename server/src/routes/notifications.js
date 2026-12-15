@@ -95,6 +95,13 @@ function applyTargetFilter(notifications, myId, myAudiences) {
   return notifications.filter(n => matches(n, myId, myAudiences));
 }
 
+// A director broadcasts ads, so the author must not receive their own message
+// back in the staff bell. Legacy ads have no owner; they are treated the same
+// way rather than reappearing for every director on every reload.
+function isOwnAd(notif, myId) {
+  return notif.type === 'ad' && (!notif.createdBy || String(notif.createdBy) === String(myId));
+}
+
 // ---------------- Students ----------------
 router.get('/', requireStudent, async (req, res) => {
   const { school_id, student_id } = req.session;
@@ -135,9 +142,11 @@ router.get('/admin', requireAdmin, async (req, res) => {
     const q = { schoolId: school_id, ...visibleQuery('admin') };
     const adminKey = String(admin_id);
     let all = await Notification.find(q).sort({ createdAt: -1 }).lean();
-    all = applyTargetFilter(all, adminKey, myAudiences).map((n) => ({
-      ...n, isRead: (n.readBy || []).includes(adminKey)
-    }));
+    all = applyTargetFilter(all, adminKey, myAudiences)
+      .filter((n) => !isOwnAd(n, adminKey))
+      .map((n) => ({
+        ...n, isRead: (n.readBy || []).includes(adminKey)
+      }));
     const notices = await platformNotifications(req.session, adminKey);
     // Owner notices stay above the school feed; both are paged together so the
     // bell can say "view more" without duplicating the same notice.
@@ -272,7 +281,7 @@ router.post('/admin/mark_read', requireAdmin, async (req, res) => {
       const myAudiences = await adminAudiences(req.session);
       const q = { schoolId: school_id, ...visibleQuery('admin') };
       let all = await Notification.find(q).lean();
-      all = applyTargetFilter(all, adminKey, myAudiences);
+      all = applyTargetFilter(all, adminKey, myAudiences).filter((n) => !isOwnAd(n, adminKey));
       await Notification.updateMany({ _id: { $in: all.map(n => n._id) } }, { $addToSet: { readBy: adminKey } });
       const notices = await PlatformAnnouncement.find(platformNoticeQuery(req.session)).select('_id').lean();
       if (notices.length) {

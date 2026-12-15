@@ -34,8 +34,9 @@ test('academics and registrar sign in to separate workspaces', async () => {
   assert.equal(registrar.data.admin.role, 'registrar');
   assert.equal(registrar.data.redirect, '/registrar');
 
-  // Teachers stay in the staff area they already used.
-  assert.equal(teacher.data.redirect, '/admin/dashboard');
+  // Teachers use the restored /teacher workspace; the /admin tree is the
+  // director's office.
+  assert.equal(teacher.data.redirect, '/teacher');
   assert.equal(director.data.redirect, '/admin/dashboard');
 });
 
