@@ -68,7 +68,9 @@ describe('Router reachability contract', () => {
   it('keeps the family conversations workspace reachable from the portal', () => {
     assert.ok(app.includes('<Route path="family-portal/chat" element={<AdminFamilyChat />} />'));
     const portal = read('client/src/pages/admin/FamilyPortal.jsx');
-    assert.ok(portal.includes("{portalPath + '/chat'}"), 'the portal must link to the chat workspace');
+    assert.ok(portal.includes('`${portalPath}/chat`'), 'the portal must link to the chat workspace');
+    assert.ok(portal.includes('/chat?thread='), 'a family row must deep-link into its conversation');
+    assert.ok(!portal.includes('Reply to family'), 'the conversation must not be rendered inside the portal');
   });
 
   it('does not advertise or keep pages whose endpoints do not exist', () => {

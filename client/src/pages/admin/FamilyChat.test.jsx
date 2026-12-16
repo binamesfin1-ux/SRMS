@@ -87,9 +87,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderPage() {
+function renderPage(entry = '/admin/family-portal/chat') {
   return render(
-    <MemoryRouter initialEntries={['/admin/family-portal/chat']}>
+    <MemoryRouter initialEntries={[entry]}>
       <FamilyChat />
     </MemoryRouter>
   );
@@ -141,6 +141,23 @@ describe('Family chat workspace', () => {
       });
     });
     expect(await screen.findByText('Hello family')).toBeTruthy();
+  });
+
+  it('opens the conversation named in a portal deep link', async () => {
+    renderPage('/admin/family-portal/chat?thread=thread-1');
+
+    expect(await screen.findByRole('heading', { name: 'Sara Kebede' })).toBeTruthy();
+    await waitFor(() => {
+      expect(api.get).toHaveBeenCalledWith('/family/staff/messages/thread-1');
+    });
+  });
+
+  it('opens a legacy family deep link by student id', async () => {
+    renderPage('/admin/family-portal/chat?thread=STU1002');
+
+    await waitFor(() => {
+      expect(api.get).toHaveBeenCalledWith('/family/staff/messages/STU1002');
+    });
   });
 
   it('keeps the legacy student-keyed inbox usable', async () => {

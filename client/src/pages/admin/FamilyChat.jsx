@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import api, { WS_URL } from '../../api';
 import Icon from '../../components/Icon';
 import { VoiceRecorder, VoicePlayer } from '../../components/VoiceMessage';
@@ -55,6 +55,7 @@ function metaOf(family) {
 
 export default function FamilyChat() {
   const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const portalPath = location.pathname.replace(/\/chat\/?$/, '') || '/';
 
   const [threads, setThreads] = useState([]);
@@ -104,6 +105,7 @@ export default function FamilyChat() {
     const key = threadKey(thread);
     if (!key) return;
     activeRef.current = key;
+    if (searchParams.get('thread') !== key) setSearchParams({ thread: key }, { replace: true });
     setActive(thread);
     setMessages([]);
     setMessagesLoading(true);
@@ -128,6 +130,23 @@ export default function FamilyChat() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' });
   }, [messages]);
+
+  // Arriving from the portal with ?thread=… opens that family straight away.
+  // The key may be a thread id (new) or a student id (legacy inbox); if the
+  // list has not loaded yet we wait rather than open the wrong row.
+  const requested = searchParams.get('thread') || '';
+  useEffect(() => {
+    if (!requested || threadsLoading) return;
+    if (activeRef.current === requested) return;
+    const match = threads.find((thread) => (
+      threadKey(thread) === requested || String(thread.studentId) === requested
+    ));
+    if (match) openThread(match);
+    else openThread({ studentId: requested });
+    // openThread is stable enough for this one-shot deep link; adding it would
+    // re-run on every render because it closes over searchParams.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requested, threads, threadsLoading]);
 
   useEffect(() => {
     const token = localStorage.getItem('token');

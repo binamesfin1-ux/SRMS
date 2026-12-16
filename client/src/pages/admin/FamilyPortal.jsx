@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import api, { WS_URL } from '../../api';
 import Icon from '../../components/Icon';
-import { VoiceRecorder, VoicePlayer } from '../../components/VoiceMessage';
 import '../pages.css';
 import '../../components/premium.css';
 import '../parent/familyPortal.css';
@@ -27,12 +26,6 @@ function initials(text = '') {
     .join('') || '?';
 }
 
-function fmtTime(value) {
-  if (!value) return '';
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-}
-
 function fmtDate(value) {
   if (!value) return '—';
   const d = new Date(value);
@@ -43,17 +36,19 @@ function isOpen(report) {
   return report.status !== 'acknowledged' && report.status !== 'dismissed' && report.status !== 'resolved';
 }
 
+// A conversation is keyed by its thread id (new) or its student id (legacy
+// inbox). The chat workspace understands both, so the portal can hand either.
+function threadKey(thread) {
+  return thread?.threadId || thread?.studentId || '';
+}
+
 export default function FamilyPortal() {
   const location = useLocation();
-  // The dedicated conversations workspace lives one segment below this page in
-  // whichever staff tree opened it (/admin, /teacher, /academics, /registrar).
+  // The conversations workspace is its own sub page in whichever staff tree
+  // opened the portal (/admin, /teacher, /academics, /registrar).
   const portalPath = location.pathname.replace(/\/+$/, '') || '/';
 
   const [threads, setThreads] = useState([]);
-  const [active, setActive] = useState(null);
-  const [messages, setMessages] = useState([]);
-  const [content, setContent] = useState('');
-  const [sending, setSending] = useState(false);
   const [threadsLoading, setThreadsLoading] = useState(true);
   const [msg, setMsg] = useState('');
   const [msgError, setMsgError] = useState(false);
@@ -65,9 +60,6 @@ export default function FamilyPortal() {
   const [statusFilter, setStatusFilter] = useState('open');
   const [severityFilter, setSeverityFilter] = useState('all');
 
-  const bottomRef = useRef(null);
-  const activeRef = useRef(null);
-
   const notify = (text, error = false) => {
     setMsg(text);
     setMsgError(error);
@@ -75,14 +67,7 @@ export default function FamilyPortal() {
 
   const loadThreads = () => {
     api.get('/family/staff/threads')
-      .then(res => {
-        const next = res.data.threads || [];
-        // The open conversation is being read on screen, so it must never
-        // keep an unread badge after a live message arrives.
-        setThreads(activeRef.current
-          ? next.map(t => (String(t.studentId) === String(activeRef.current) ? { ...t, unread: 0 } : t))
-          : next);
-      })
+      .then(res => setThreads(res.data.threads || []))
       .catch(e => notify(e.response?.data?.error || 'Failed to load family threads.', true))
       .finally(() => setThreadsLoading(false));
   };
@@ -100,26 +85,8 @@ export default function FamilyPortal() {
     loadAttention();
   }, []);
 
-  const openThread = async (studentId) => {
-    activeRef.current = studentId;
-    setActive(studentId);
-    setMessages([]);
-    notify('');
-    setThreads(prev => prev.map(t => (t.studentId === studentId ? { ...t, unread: 0 } : t)));
-    try {
-      const res = await api.get(`/family/staff/messages/${studentId}`);
-      setMessages(res.data.messages || []);
-    } catch (e) {
-      notify(e.response?.data?.error || 'Failed to load this conversation.', true);
-    }
-  };
-
-  useEffect(() => {
-    if (bottomRef.current) bottomRef.current.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
-
-  // Live updates: a message from a parent or student updates the open thread,
-  // and the list badge when another thread receives it.
+  // The portal only needs the badge counts; the conversation itself lives on
+  // the chat sub page. A live family message just refreshes the list.
   useEffect(() => {
     const token = localStorage.getItem('token');
     if (!token) return undefined;
@@ -141,19 +108,7 @@ export default function FamilyPortal() {
       ws.onmessage = (event) => {
         let data;
         try { data = JSON.parse(event.data); } catch { return; }
-        if (data.type !== 'family_message' || !data.message) return;
-        const isActive = String(activeRef.current || '') === String(data.message.studentId);
-        if (isActive) {
-          setMessages(cur => (cur.some(m => m._id === data.message._id) ? cur : [...cur, data.message]));
-          // Opening the thread marks its messages read on the server. Do the
-          // same for a live frame so the badge does not return on reload.
-          api.get(`/family/staff/messages/${data.message.studentId}`)
-            .then(res => setMessages(res.data.messages || []))
-            .catch(() => {});
-        }
-        // A brand-new family thread may not be in the list yet, so always
-        // refetch instead of only updating threads that already exist.
-        loadThreads();
+        if (data.type === 'family_message') loadThreads();
       };
     };
 
@@ -164,33 +119,6 @@ export default function FamilyPortal() {
       if (ws) ws.close();
     };
   }, []);
-
-  const send = async (event) => {
-    event.preventDefault();
-    if (!active || !content.trim()) return;
-    setSending(true);
-    notify('');
-    try {
-      const res = await api.post(`/family/staff/messages/${active}`, { content: content.trim() });
-      setMessages(prev => [...prev, res.data.message]);
-      setContent('');
-      loadThreads();
-    } catch (e) {
-      notify(e.response?.data?.error || 'Failed to send message.', true);
-    }
-    setSending(false);
-  };
-
-  const sendVoice = async (formData) => {
-    if (!active) return;
-    try {
-      const res = await api.post(`/family/staff/voice/${active}`, formData);
-      setMessages(prev => [...prev, res.data.message]);
-      loadThreads();
-    } catch (e) {
-      notify(e.response?.data?.error || 'Failed to send the voice note.', true);
-    }
-  };
 
   const generateAttention = async () => {
     setGenerating(true);
@@ -221,13 +149,8 @@ export default function FamilyPortal() {
   const openCount = attention.filter(isOpen).length;
   const criticalCount = attention.filter(r => isOpen(r) && r.severity === 'critical').length;
   const unreadCount = threads.reduce((total, thread) => total + (thread.unread || 0), 0);
-  const activeReport = attention.find(report => report.studentId === active);
-  const activeThread = threads.find(t => t.studentId === active) || (activeReport ? {
-    studentId: activeReport.studentId,
-    fullName: activeReport.studentName,
-    grade: activeReport.grade,
-    section: activeReport.section
-  } : null);
+
+  const chatHref = (thread) => `${portalPath}/chat?thread=${encodeURIComponent(threadKey(thread))}`;
 
   return (
     <div className="pm-page fade-in">
@@ -236,8 +159,9 @@ export default function FamilyPortal() {
           <span className="pm-kicker"><span className="pm-kicker-dot" />Staff workspace</span>
           <h1 className="pm-title">Family portal</h1>
           <p className="pm-subtitle">
-            Talk to families and follow up on the students the system has flagged for frequent absence,
-            low marks, grade decline or an unanswered absence alert.
+            Follow up on the students the system has flagged for frequent absence, low marks,
+            grade decline or an unanswered absence alert, then talk to the family in the
+            conversations workspace.
           </p>
           <div className="pm-chips">
             <span className={`pm-chip ${unreadCount ? 'is-warning' : 'is-ok'}`}>
@@ -246,6 +170,11 @@ export default function FamilyPortal() {
             </span>
             <span className="pm-chip">{openCount} students flagged</span>
           </div>
+        </div>
+        <div className="pm-hero-actions">
+          <Link className="btn btn-primary" to={`${portalPath}/chat`}>
+            <Icon name="chat" size={15} /> Open conversations
+          </Link>
         </div>
       </section>
 
@@ -286,125 +215,56 @@ export default function FamilyPortal() {
 
       {msg && <div className={`alert ${msgError ? 'alert-error' : 'alert-info'}`}>{msg}</div>}
 
-      <div className="fp-split fp-messaging">
-        <div className="pm-panel">
-          <div className="fp-section-head" style={{ margin: '0 0 12px' }}>
-            <div>
-              <h2 className="fp-section-title" style={{ fontSize: 15 }}>Family threads</h2>
-              <p className="fp-section-sub">Choose a family to read and reply.</p>
-            </div>
-            <div className="fp-row">
-              <Link className="btn btn-outline btn-sm" to={portalPath + '/chat'}>Open conversations</Link>
-              <button className="btn btn-ghost btn-sm" onClick={loadThreads} disabled={threadsLoading}>Refresh</button>
-            </div>
+      <div className="pm-panel">
+        <div className="fp-section-head" style={{ margin: '0 0 12px' }}>
+          <div>
+            <h2 className="fp-section-title" style={{ fontSize: 15 }}>Family threads</h2>
+            <p className="fp-section-sub">
+              Open a family to read and reply in the conversations workspace.
+            </p>
           </div>
+          <button className="btn btn-ghost btn-sm" onClick={loadThreads} disabled={threadsLoading}>
+            Refresh
+          </button>
+        </div>
 
-          {threadsLoading ? (
-            <div className="spinner spinner-sm" />
-          ) : threads.length === 0 ? (
-            <div className="fp-empty">
-              <div className="fp-empty-icon" aria-hidden="true">💬</div>
-              <div className="fp-empty-title">No family threads yet</div>
-              <div className="fp-empty-hint">A thread starts when a parent or student messages the school.</div>
-            </div>
-          ) : (
-            <div className="fp-thread-list">
-              {threads.map(thread => (
-                <button
-                  key={thread.studentId}
-                  type="button"
-                  className={`fp-thread${active === thread.studentId ? ' is-active' : ''}`}
-                  onClick={() => openThread(thread.studentId)}
-                >
-                  <span className="fp-thread-avatar">{initials(thread.fullName || thread.studentId)}</span>
-                  <span className="fp-thread-main">
-                    <span className="fp-thread-name" style={{ display: 'block' }}>
-                      {thread.fullName || thread.studentId}
-                      <span> ({thread.studentId})</span>
-                    </span>
-                    <span className="fp-thread-sub" style={{ display: 'block' }}>
-                      Grade {thread.grade ?? '—'}{thread.section ? ` · Section ${thread.section}` : ''}
-                    </span>
-                    {thread.last && (
-                      <span className="fp-thread-preview" style={{ display: 'block' }}>
-                        {thread.last.isVoice ? '🎙️ Voice note' : (thread.last.content || 'No messages yet')}
-                      </span>
-                    )}
+        {threadsLoading ? (
+          <div className="spinner spinner-sm" />
+        ) : threads.length === 0 ? (
+          <div className="fp-empty">
+            <div className="fp-empty-icon" aria-hidden="true">💬</div>
+            <div className="fp-empty-title">No family threads yet</div>
+            <div className="fp-empty-hint">A thread starts when a parent or student messages the school.</div>
+          </div>
+        ) : (
+          <div className="fp-thread-list">
+            {threads.map(thread => (
+              <Link
+                key={threadKey(thread)}
+                className="fp-thread fp-thread--link"
+                to={chatHref(thread)}
+              >
+                <span className="fp-thread-avatar">{initials(thread.fullName || thread.studentId)}</span>
+                <span className="fp-thread-main">
+                  <span className="fp-thread-name" style={{ display: 'block' }}>
+                    {thread.fullName || thread.studentId}
+                    <span> ({thread.studentId})</span>
                   </span>
-                  {thread.unread > 0 && <span className="fp-badge">{thread.unread}</span>}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="pm-panel fp-conversation">
-          <div className="fp-section-head" style={{ margin: '0 0 12px' }}>
-            <div>
-              <h2 className="fp-section-title" style={{ fontSize: 15 }}>
-                {activeThread ? (activeThread.fullName || activeThread.studentId) : 'Conversation'}
-              </h2>
-              <p className="fp-section-sub">
-                {activeThread
-                  ? `${activeThread.studentId} · Grade ${activeThread.grade ?? '—'}${activeThread.section ? ` · Section ${activeThread.section}` : ''}`
-                  : 'Select a family thread to read and reply.'}
-              </p>
-            </div>
+                  <span className="fp-thread-sub" style={{ display: 'block' }}>
+                    Grade {thread.grade ?? '—'}{thread.section ? ` · Section ${thread.section}` : ''}
+                  </span>
+                  {thread.last && (
+                    <span className="fp-thread-preview" style={{ display: 'block' }}>
+                      {thread.last.isVoice ? '🎙️ Voice note' : (thread.last.content || 'No messages yet')}
+                    </span>
+                  )}
+                </span>
+                {thread.unread > 0 && <span className="fp-badge">{thread.unread}</span>}
+                <span className="fp-thread-open" aria-hidden="true">Open chat</span>
+              </Link>
+            ))}
           </div>
-
-          {!active ? (
-            <div className="fp-empty">
-              <div className="fp-empty-icon" aria-hidden="true">✉️</div>
-              <div className="fp-empty-title">No conversation selected</div>
-              <div className="fp-empty-hint">Pick a family from the list to see the messages and reply.</div>
-            </div>
-          ) : (
-            <>
-              <div className="fp-chat">
-                {messages.length === 0 ? (
-                  <div className="fp-muted">No messages in this thread yet. Send the first one below.</div>
-                ) : messages.map(message => {
-                  const mine = message.senderType === 'admin';
-                  return (
-                    <div key={message._id} className={`fp-bubble-row${mine ? ' is-mine' : ''}`}>
-                      <div className="fp-bubble">
-                        <div className="fp-bubble-meta">
-                          {message.senderName || message.senderType} · {fmtTime(message.createdAt)}
-                        </div>
-                        {message.isVoice ? (
-                          <VoicePlayer
-                            src={message.filePath || ''}
-                            durationSeconds={message.durationSeconds || message.duration}
-                            mine={mine}
-                          />
-                        ) : (
-                          <div className="fp-bubble-text">{message.content || '—'}</div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-                <div ref={bottomRef} />
-              </div>
-
-              <form className="fp-composer" onSubmit={send}>
-                <input
-                  value={content}
-                  onChange={event => setContent(event.target.value)}
-                  placeholder="Write a reply…"
-                  aria-label="Reply to family"
-                />
-                <VoiceRecorder onSend={sendVoice} disabled={!active} />
-                <button className="btn btn-primary btn-sm" disabled={sending || !content.trim()}>
-                  {sending ? 'Sending…' : 'Send'}
-                </button>
-              </form>
-              <div className="fp-composer-note">
-                Voice notes are recorded in the browser and sent to this family thread. Keep messages factual and school-related.
-              </div>
-            </>
-          )}
-        </div>
+        )}
       </div>
 
       <div className="fp-section-head">
@@ -511,9 +371,12 @@ export default function FamilyPortal() {
 
                 <div className="fp-attention-foot">
                   <span className="fp-attention-date">{fmtDate(report.createdAt)}</span>
-                  <button className="btn btn-ghost btn-sm" onClick={() => openThread(report.studentId)}>
+                  <Link
+                    className="btn btn-ghost btn-sm"
+                    to={`${portalPath}/chat?thread=${encodeURIComponent(report.studentId)}`}
+                  >
                     Message family
-                  </button>
+                  </Link>
                 </div>
               </article>
             );
