@@ -216,7 +216,7 @@ test('a platform Gemini key discovers its chat models and replaces a retired def
   ];
   let listed = [];
   const resolved = await withServer(async (req, res) => {
-    if (req.url === '/models') {
+    if (/^\/models(\?|$)/.test(req.url)) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ models: googleModels }));
       return;
@@ -251,7 +251,7 @@ test('a Gemini 404 is retried once with a model the key offers', async () => {
   ];
   const result = await withServer(async (req, res) => {
     calls.push(req.url);
-    if (req.url === '/models') {
+    if (/^\/models(\?|$)/.test(req.url)) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ models: googleModels }));
       return;
@@ -280,7 +280,7 @@ test('a Gemini 404 is retried once with a model the key offers', async () => {
   assert.equal(result.model, 'gemini-3-flash');
   assert.deepEqual(calls, [
     '/models/gemini-2.5-flash:generateContent',
-    '/models',
+    '/models?pageSize=200',
     '/models/gemini-3-flash:generateContent'
   ]);
 });
@@ -291,7 +291,7 @@ test("Google's recommended replacement is followed when a model is retired for n
   let next = null;
   const result = await withServer(async (req, res) => {
     calls.push(req.url);
-    if (req.url === '/models') {
+    if (/^\/models(\?|$)/.test(req.url)) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         models: [
@@ -342,7 +342,7 @@ test('a Gemini model in high demand falls back to one that answers', async () =>
   let resolvedAfter = null;
   const result = await withServer(async (req, res) => {
     calls.push(req.url);
-    if (req.url === '/models') {
+    if (/^\/models(\?|$)/.test(req.url)) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         models: [
@@ -394,7 +394,7 @@ test('a Gemini model in high demand falls back to one that answers', async () =>
 
 test('without GEMINI_MODEL the platform stays on the model that last answered', async () => {
   const result = await withServer(async (req, res) => {
-    if (req.url === '/models') {
+    if (/^\/models(\?|$)/.test(req.url)) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         models: [
@@ -447,7 +447,7 @@ test('without GEMINI_MODEL the platform stays on the model that last answered', 
 
 test('a Gemini fallback still works when the catalogue endpoint is down', async () => {
   const result = await withServer(async (req, res) => {
-    if (req.url === '/models') {
+    if (/^\/models(\?|$)/.test(req.url)) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'catalogue unavailable' } }));
       return;
@@ -508,7 +508,7 @@ test('a Gemini connection reset is retried once before failing', async () => {
 test('a timed-out Gemini model is raced against the next models', async () => {
   const started = Date.now();
   const result = await withServer(async (req, res) => {
-    if (req.url === '/models') {
+    if (/^\/models(\?|$)/.test(req.url)) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         models: [

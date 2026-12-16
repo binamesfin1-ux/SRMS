@@ -923,10 +923,15 @@ async function googleCandidatesFor(resolved) {
   push(lastGoodModelFor(resolved));
 
   if (!modelDiscoveryEnabled()) return names;
+  // Never make a failed request wait on a catalogue round trip. On a slow link
+  // /models can take tens of seconds, and that delay used to land on top of the
+  // model timeout before the first fallback was even tried. Use the cache when
+  // it has something, otherwise the provider's published list, and refresh the
+  // cache in the background for next time.
   let models = cachedProviderModels(resolved);
   if (!models || !models.length) {
-    const probe = await listProviderModels(resolved, { force: true });
-    models = probe.models;
+    listProviderModels(resolved).catch(() => {});
+    models = PROVIDERS.google.models;
   }
   // If the catalogue endpoint is unreachable right when a model fails, still
   // try the models the provider is known to publish instead of giving up.
@@ -1119,6 +1124,15 @@ async function googleChatWithFallback(resolved, messages, opts = {}) {
     }
 
     if (!candidates) {
+      // A 404 means the model name itself is gone, so the catalogue is the only
+      // way to learn its replacement: pay for that fetch here. Other failures
+      // (503, reset, timeout) fall back through the published list immediately,
+      // so a slow /models call cannot add its own timeout to an already failing
+      // request.
+      const goneModel = Boolean(lastErr && lastErr.response && lastErr.response.status === 404);
+      if (goneModel) {
+        await listProviderModels(resolved, { force: true }).catch(() => ({ models: [] }));
+      }
       candidates = await googleCandidatesFor(resolved);
       debugProvider('candidates', candidates.join(', ') || '(none)');
     }
@@ -1334,7 +1348,13 @@ const modelFetchInFlight = new Map(); // modelCacheKey -> Promise<result>
 
 async function fetchProviderModels(resolved, timeout) {
   try {
-    const res = await axios.get(`${resolved.baseUrl}/models`, {
+    // Google pages its catalogue (50 by default) and the newest models sit on
+    // the second page. Ask for a page that covers them in one round trip; the
+    // result is cached, so this cost is paid at most once per cooldown.
+    const listUrl = resolved.kind === 'google'
+      ? `${resolved.baseUrl}/models?pageSize=200`
+      : `${resolved.baseUrl}/models`;
+    const res = await axios.get(listUrl, {
       headers: buildAuthHeaders(resolved),
       timeout,
       httpsAgent: providerHttpsAgent
@@ -1371,7 +1391,7 @@ async function fetchProviderModels(resolved, timeout) {
   }
 }
 
-async function listProviderModels(resolved, { timeout = 6000, force = false } = {}) {
+async function listProviderModels(resolved, { timeout = 12000, force = false } = {}) {
   if (!resolved || resolved.kind === 'ollama') {
     return { online: false, models: [], error: 'No remote provider configured.' };
   }
@@ -1471,6 +1491,7 @@ module.exports = {
   promptCompleteStream,
   probeProvider,
   listProviderModels,
+  cachedProviderModels,
   resetProviderModelCache,
   testProvider,
   describeProviderError

@@ -2,6 +2,21 @@ const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+
+// A developer's real provider keys must never leak into the suite. Tests that
+// need a key set it themselves (inside withEnv or through the settings route),
+// and everything else expects the plain Ollama fallback, which is unreachable
+// in CI and therefore deterministic. Without this, adding a GEMINI_API_KEY to
+// .env silently rerouted every AI test to Google.
+// Empty, not deleted: src/index.js calls dotenv.config() again and would
+// re-add a real key that is merely absent from process.env.
+process.env.OPENAI_API_KEY = '';
+process.env.GEMINI_API_KEY = '';
+process.env.GOOGLE_API_KEY = '';
+process.env.GEMINI_MODEL = '';
+process.env.GEMINI_BASE_URL = '';
+process.env.AI_MODEL_DISCOVERY = 'false';
+
 const { createApp } = require('../src/index');
 
 const TEST_DB = process.env.TEST_MONGODB_URI || 'mongodb://127.0.0.1:27017/srms_test';

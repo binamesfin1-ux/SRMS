@@ -18,7 +18,7 @@ let providerCalls = [];
 
 function providerHandler(req, res) {
   providerCalls.push(`${req.method} ${req.url}`);
-  if (req.method === 'GET' && req.url === '/models') {
+  if (req.method === 'GET' && req.url.startsWith('/models')) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       models: [

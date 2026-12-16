@@ -167,25 +167,27 @@ async function checkHealth(modelName) {
   // here, which also hid every Gemini model from the chat dropdown.
   const hosted = await hostedProvider(modelName);
   if (hosted) {
-    const probe = await aiProviders.probeProvider(hosted)
-      .catch(() => ({ online: false, models: [], error: '' }));
-    const discovered = (probe.models || []).filter(Boolean);
+    // The catalogue is a *hint*, not a readiness test. Fetching it used to
+    // block every reply and could empty the dropdown on a slow link (the
+    // Google list is ~30 KB and took 10-30 s here). Take the cached or
+    // published models now and refresh in the background.
     const catalogue = aiProviders.providerMeta(hosted.provider).models || [];
-    const models = discovered.length ? [...discovered] : (probe.online ? [...catalogue] : []);
-    const wanted = String(hosted.model || '').toLowerCase();
-    if (hosted.model && !models.some((m) => String(m).toLowerCase() === wanted)) {
-      models.unshift(hosted.model);
+    const cached = aiProviders.cachedProviderModels(hosted) || [];
+    const models = [];
+    for (const candidate of [hosted.model, ...cached, ...catalogue]) {
+      const name = String(candidate || '');
+      if (!name) continue;
+      if (models.some((m) => m.toLowerCase() === name.toLowerCase())) continue;
+      models.push(name);
     }
-    const offered = !wanted || models.some((m) => String(m).toLowerCase() === wanted);
+    aiProviders.listProviderModels(hosted, { timeout: 45000 }).catch(() => {});
     return {
-      online: Boolean(probe.online),
-      models: probe.online ? models : [],
+      online: true,
+      models,
       model: hosted.model,
-      hasModel: Boolean(probe.online) && offered,
+      hasModel: true,
       provider: hosted.provider,
-      message: probe.online
-        ? `${hosted.label} is ready${hosted.model ? ` (${hosted.model})` : ''}.`
-        : (probe.error || `${hosted.label} is not responding. Check the provider key and connection.`)
+      message: `${hosted.label} is ready${hosted.model ? ` (${hosted.model})` : ''}.`
     };
   }
 
