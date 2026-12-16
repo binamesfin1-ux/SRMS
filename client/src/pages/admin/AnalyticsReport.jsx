@@ -44,6 +44,45 @@ const CATEGORIES = {
   'teacher-effectiveness': { label: 'Teacher Effectiveness', icon: 'users' }
 };
 
+// Category colour is layout metadata only — every category keeps the same
+// information, the tint just makes the board scannable when several are open.
+const CATEGORY_TONE = {
+  summary: 'blue',
+  'at-risk-grades': 'red',
+  'subject-weakness': 'amber',
+  'attendance-impact': 'cyan',
+  'improvement-trends': 'violet',
+  'gender-gap': 'pink',
+  'teacher-effectiveness': 'green'
+};
+
+const SEVERITY_META = {
+  critical: { label: 'Critical', order: 0 },
+  warning: { label: 'Warning', order: 1 },
+  info: { label: 'Info', order: 2 }
+};
+
+function severityRank(severity) {
+  return SEVERITY_META[severity] ? SEVERITY_META[severity].order : 3;
+}
+
+// Categories are ranked by the risk they carry, not by the order the rule
+// engine happened to walk. A category with two critical findings belongs above
+// one that only repeats a healthy pass rate.
+function categoryWeight(findings) {
+  return findings.reduce((sum, f) => sum + (3 - Math.min(2, severityRank(f.severity))), 0);
+}
+
+// BnexusAI is asked for labelled sections, not bullet lists, so its prose may
+// be one paragraph or several lines. Split only when the model actually gave
+// line breaks; never chop a sentence to manufacture a list.
+function narrativeLines(text) {
+  return String(text || '')
+    .split(/\r?\n/)
+    .map(line => line.replace(/^(?:[-•*]|\d+[.)])\s*/, '').trim())
+    .filter(Boolean);
+}
+
 function fmtDate(d) {
   if (!d) return '—';
   // Date-only values are calendar dates, not instants. Parsing them as UTC can
@@ -250,30 +289,104 @@ function PersonList({ people, mode = 'average', emptyHint }) {
   );
 }
 
-function InsightList({ findings }) {
-  if (!findings || !findings.length) {
-    return <div className="ar-inline-empty">Nothing to flag in this category.</div>;
-  }
+function FindingCard({ finding }) {
+  const severity = SEVERITY_META[finding.severity] ? finding.severity : 'info';
   return (
-    <div className="ar-findings">
-      {findings.map((f, i) => {
-        const severity = f.severity || 'info';
-        return (
-          <article className={`ar-finding ar-sev-${severity}`} key={`${f.category || 'finding'}-${i}`}>
-            <div className="ar-finding-top">
-              <span className="ar-finding-title">{f.title}</span>
-              {f.metric != null && <span className={`ar-badge ar-badge-${severity}`}>{f.metric}</span>}
-            </div>
-            <p>{f.detail}</p>
-            {f.recommendation && (
-              <div className="ar-finding-rec">
-                <Icon name="sparkles" size={14} />
-                <span>{f.recommendation}</span>
-              </div>
-            )}
-          </article>
-        );
-      })}
+    <article className={`ar-finding ar-sev-${severity}`}>
+      <div className="ar-finding-top">
+        <span className={`ar-finding-sev ar-sev-text-${severity}`}>{SEVERITY_META[severity].label}</span>
+        <span className="ar-finding-title">{finding.title}</span>
+        {finding.metric != null && (
+          <span className={`ar-badge ar-badge-${severity}`}>{finding.metric}</span>
+        )}
+      </div>
+      {finding.detail && <p>{finding.detail}</p>}
+      {finding.recommendation && (
+        <div className="ar-finding-rec">
+          <Icon name="sparkles" size={14} />
+          <span>{finding.recommendation}</span>
+        </div>
+      )}
+    </article>
+  );
+}
+
+const FINDINGS_PREVIEW = 3;
+
+function InsightCategoryCard({ category, findings }) {
+  const [expanded, setExpanded] = useState(false);
+  const meta = CATEGORIES[category] || { label: category, icon: 'activity' };
+  const tone = CATEGORY_TONE[category] || 'blue';
+  const worst = findings.reduce((current, finding) => (
+    severityRank(finding.severity) < severityRank(current) ? finding.severity : current
+  ), 'info');
+  const critical = findings.filter(f => f.severity === 'critical').length;
+  const visible = expanded ? findings : findings.slice(0, FINDINGS_PREVIEW);
+  const hidden = findings.length - FINDINGS_PREVIEW;
+
+  return (
+    <article className={`ar-insight-card ar-tone-${tone}`}>
+      <div className="ar-insight-head">
+        <span className="ar-insight-icon"><Icon name={meta.icon} size={17} /></span>
+        <div className="ar-insight-heading">
+          <h4>{meta.label}</h4>
+          <p>
+            {findings.length} finding{findings.length === 1 ? '' : 's'}
+            {critical > 0 && <> · <span className="ar-insight-critical">{critical} critical</span></>}
+          </p>
+        </div>
+        <span className={`ar-insight-flag ar-sev-text-${worst}`}>{SEVERITY_META[worst]?.label || 'Info'}</span>
+      </div>
+      <div className="ar-findings">
+        {visible.map((finding, index) => (
+          <FindingCard finding={finding} key={`${category}-${index}`} />
+        ))}
+      </div>
+      {findings.length > FINDINGS_PREVIEW && (
+        <button
+          type="button"
+          className="ar-insight-more"
+          onClick={() => setExpanded(value => !value)}
+          aria-expanded={expanded}
+        >
+          {expanded ? 'Show fewer' : `Show ${hidden} more`}
+          <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={14} />
+        </button>
+      )}
+    </article>
+  );
+}
+
+// A student's two semester averages on one 0–100 rail: the dots are the terms,
+// the connecting bar is the distance travelled. It makes the size of a move
+// legible without another chart.
+function MoverRow({ row, direction }) {
+  const sem1 = row.sem1Average;
+  const sem2 = row.sem2Average;
+  const hasTrack = sem1 != null && sem2 != null;
+  const low = hasTrack ? Math.min(sem1, sem2) : 0;
+  const high = hasTrack ? Math.max(sem1, sem2) : 0;
+  return (
+    <div className={`ar-mover ar-mover-${direction}`}>
+      <Avatar src={row.profileImage} name={row.fullName} />
+      <div className="ar-mover-main">
+        <div className="ar-mover-name" title={row.fullName}>{row.fullName}</div>
+        <div className="ar-mover-meta">
+          Grade {row.grade}{row.section ? `-${row.section}` : ''} · {n1(sem1)} → {n1(sem2)}
+        </div>
+        {hasTrack && (
+          <div className="ar-mover-track" aria-hidden="true">
+            <span className="ar-mover-rail" />
+            <span
+              className="ar-mover-span"
+              style={{ left: `${safePct(low)}%`, width: `${Math.max(1.5, safePct(high) - safePct(low))}%` }}
+            />
+            <span className="ar-mover-dot" style={{ left: `${safePct(sem1)}%` }} />
+            <span className="ar-mover-dot is-end" style={{ left: `${safePct(sem2)}%` }} />
+          </div>
+        )}
+      </div>
+      <span className="ar-mover-delta">{trendText(row.trend)}</span>
     </div>
   );
 }
@@ -332,6 +445,7 @@ export default function AnalyticsReport() {
   const [report, setReport] = useState(null);
   const [reportLoading, setReportLoading] = useState(false);
   const [reportErr, setReportErr] = useState('');
+  const [insightSeverity, setInsightSeverity] = useState('all');
 
   // The class-level deep dive is director-only. Which workspace pages the
   // director opens at all is the specialist office's oversight call, enforced
@@ -418,6 +532,7 @@ export default function AnalyticsReport() {
     setFailPage(1);
     setClassData(null);
     setClassMsg('');
+    setInsightSeverity('all');
     setYear(nextYear);
   };
 
@@ -504,6 +619,49 @@ export default function AnalyticsReport() {
   const hasInsights = (insights?.total || 0) > 0 && Array.isArray(insights?.categories);
   const evaluatedClassSubjects = classData?.subjects?.filter(s => s.evaluatedAverage != null).length || 0;
   const failingClassSubjects = classData?.subjects?.filter(s => (s.failingCount || 0) > 0).length || 0;
+
+  // ---------- insight board ----------
+  const insightCategories = insights?.categories || [];
+  const insightFindings = insightCategories.flatMap(c => c.findings || []);
+  const severityCounts = { critical: 0, warning: 0, info: 0 };
+  insightFindings.forEach(f => {
+    const key = SEVERITY_META[f.severity] ? f.severity : 'info';
+    severityCounts[key] += 1;
+  });
+  const insightTotal = insightFindings.length;
+  const visibleInsightCategories = insightCategories
+    .map(c => ({
+      ...c,
+      findings: (c.findings || []).filter(f => (
+        insightSeverity === 'all' ? true : (SEVERITY_META[f.severity] ? f.severity : 'info') === insightSeverity
+      ))
+    }))
+    .filter(c => c.findings.length > 0)
+    .sort((a, b) => {
+      // The whole-school line stays first, then the riskiest category leads.
+      if (a.category === 'summary') return -1;
+      if (b.category === 'summary') return 1;
+      return categoryWeight(b.findings) - categoryWeight(a.findings);
+    });
+  const visibleInsightTotal = visibleInsightCategories.reduce((sum, c) => sum + c.findings.length, 0);
+  const narrative = insights?.narrative;
+  const narrativeHasSide = Boolean(narrative?.strengths || narrative?.concerns);
+  const recommendationLines = narrativeLines(narrative?.recommendations);
+
+  // ---------- improvement trends ----------
+  const gradeMoves = (trends.gradesMoving || []).filter(g => g.trend != null);
+  const bestMove = gradeMoves.reduce((best, g) => (best == null || g.trend > best.trend ? g : best), null);
+  const worstMove = gradeMoves.reduce((worst, g) => (worst == null || g.trend < worst.trend ? g : worst), null);
+  const improvedGrades = gradeMoves.filter(g => g.trend > 0).length;
+  const declinedGrades = gradeMoves.filter(g => g.trend < 0).length;
+  const flatGrades = gradeMoves.length - improvedGrades - declinedGrades;
+  const movementVerdict = semesterChange == null
+    ? 'Both semesters need marks before a direction can be shown'
+    : semesterChange > 0.05
+      ? `The school gained ${n1(semesterChange)} points between semesters`
+      : semesterChange < -0.05
+        ? `The school slipped ${n1(Math.abs(semesterChange))} points between semesters`
+        : 'The school average held steady between semesters';
 
   return (
     <div
@@ -925,41 +1083,57 @@ export default function AnalyticsReport() {
             title="Improvement trends"
             note="Movement between semester 1 and semester 2. A direction is only shown when both terms have marks."
           >
-            <div className="ar-mini-grid">
-              <MiniMetric
-                icon="calendar"
-                label="Semester 1 average"
-                value={n1(trends.sem1Average)}
-                hint="Mean of evaluated subject scores"
-                tone="blue"
-              />
-              <MiniMetric
-                icon="calendar"
-                label="Semester 2 average"
-                value={n1(trends.sem2Average)}
-                hint="Mean of evaluated subject scores"
-                tone="violet"
-              />
-              <MiniMetric
-                icon="trend"
-                label="Net movement"
-                value={trendText(semesterChange)}
-                hint={semesterChange == null ? 'Both semesters need marks' : semesterChange >= 0 ? 'Improving across the school' : 'Slipping across the school'}
-                tone={semesterChange == null ? 'muted' : semesterChange >= 0 ? 'green' : 'red'}
-              />
-              <MiniMetric
-                icon="users"
-                label="At-risk students"
-                value={atRisk}
-                hint={`${riskTotal} students carry a risk band`}
-                tone={atRisk ? 'amber' : 'green'}
-              />
-            </div>
-            <div className="ar-two-col">
+            <article className="ar-journey">
+              <div className="ar-journey-copy">
+                <span className="ar-journey-kicker"><Icon name="trend" size={13} /> Semester bridge</span>
+                <h4>{movementVerdict}</h4>
+                <p>
+                  Whole-school mean of evaluated subject scores. Grades and students below only move
+                  when marks exist in both semesters.
+                </p>
+              </div>
+              <div className="ar-journey-stats">
+                <div className={`ar-journey-delta ${semesterChange == null ? 'is-flat' : semesterChange >= 0 ? 'is-up' : 'is-down'}`}>
+                  <span>{semesterChange == null ? '—' : (semesterChange >= 0 ? '▲' : '▼')}</span>
+                  <strong>{trendText(semesterChange)}</strong>
+                  <small>points</small>
+                </div>
+                <div className="ar-journey-atrisk">
+                  <span>At-risk students</span>
+                  <strong>{atRisk}</strong>
+                  <small>{riskTotal} carry a risk band</small>
+                </div>
+              </div>
+              <div className="ar-journey-path">
+                <div className="ar-journey-stop">
+                  <span className="ar-journey-tag">Semester 1</span>
+                  <strong>{n1(trends.sem1Average)}</strong>
+                  <span className="ar-journey-unit">school average</span>
+                </div>
+                <div className="ar-journey-rail" aria-hidden="true">
+                  <span className="ar-journey-line" />
+                  <span className="ar-journey-spark"><Sparkline points={[trends.sem1Average, trends.sem2Average]} width={132} height={38} /></span>
+                  <span className="ar-journey-arrow">→</span>
+                </div>
+                <div className="ar-journey-stop is-end">
+                  <span className="ar-journey-tag">Semester 2</span>
+                  <strong>{n1(trends.sem2Average)}</strong>
+                  <span className="ar-journey-unit">school average</span>
+                </div>
+              </div>
+              <div className="ar-journey-foot">
+                <span className="ar-up"><b>{improvedGrades}</b> grade{improvedGrades === 1 ? '' : 's'} improved</span>
+                <span className="ar-down"><b>{declinedGrades}</b> declined</span>
+                <span className="ar-journey-flat"><b>{flatGrades}</b> unchanged</span>
+                {bestMove && <span>Best: Grade {bestMove.grade} <b className="ar-up">{trendText(bestMove.trend)}</b></span>}
+                {worstMove && worstMove.trend < 0 && <span>Steepest drop: Grade {worstMove.grade} <b className="ar-down">{trendText(worstMove.trend)}</b></span>}
+              </div>
+            </article>
+            <div className="ar-two-col ar-trend-grid">
               <ChartCard title="Movement by grade" note="Change in grade average from semester 1 to 2">
                 {() => (
                   <DivergingBars
-                    rows={(trends.gradesMoving || []).map(g => ({
+                    rows={gradeMoves.map(g => ({
                       key: `g${g.grade}`,
                       label: `Grade ${g.grade}`,
                       value: g.trend
@@ -967,17 +1141,33 @@ export default function AnalyticsReport() {
                   />
                 )}
               </ChartCard>
-              <ListCard
-                title="Biggest decliners"
-                note="Largest semester-to-semester drop"
-                count={decliners.length}
-              >
-                <PersonList
-                  people={decliners}
-                  mode="decliners"
-                  emptyHint="No student has marks in both semesters."
-                />
-              </ListCard>
+              <article className="ar-card ar-movers-card">
+                <div className="ar-card-head">
+                  <div>
+                    <h4>Students on the move</h4>
+                    <p>Largest semester-to-semester changes, both directions</p>
+                  </div>
+                  <span className="ar-count">{risers.length + decliners.length}</span>
+                </div>
+                <div className="ar-movers">
+                  <div className="ar-mover-col">
+                    <div className="ar-mover-head is-up">
+                      <Icon name="trend" size={13} /> Climbers <b>{risers.length}</b>
+                    </div>
+                    {risers.length
+                      ? risers.slice(0, 5).map(row => <MoverRow key={`up-${row.studentId}`} row={row} direction="up" />)
+                      : <div className="ar-inline-empty">No student improved across both semesters.</div>}
+                  </div>
+                  <div className="ar-mover-col">
+                    <div className="ar-mover-head is-down">
+                      <Icon name="trend" size={13} /> Slipped <b>{decliners.length}</b>
+                    </div>
+                    {decliners.length
+                      ? decliners.slice(0, 5).map(row => <MoverRow key={`down-${row.studentId}`} row={row} direction="down" />)
+                      : <div className="ar-inline-empty">No student fell across both semesters.</div>}
+                  </div>
+                </div>
+              </article>
             </div>
           </ReportSection>
 
@@ -1170,7 +1360,47 @@ export default function AnalyticsReport() {
               </div>
             ) : (
               <>
-                {insights.narrative && (
+                <div className="ar-signal-board">
+                  <div className="ar-signal-total">
+                    <span className="ar-signal-value">{insightTotal}</span>
+                    <div className="ar-signal-copy">
+                      <strong>Signals found</strong>
+                      <span>
+                        Across {insightCategories.length} categor{insightCategories.length === 1 ? 'y' : 'ies'}
+                        {insights.aiUsed ? ' · AI narrative included' : ' · rule-based only'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="ar-signal-filters" role="group" aria-label="Filter insights by severity">
+                    <button
+                      type="button"
+                      className={insightSeverity === 'all' ? 'is-active' : ''}
+                      aria-pressed={insightSeverity === 'all'}
+                      onClick={() => setInsightSeverity('all')}
+                    >
+                      All <b>{insightTotal}</b>
+                    </button>
+                    {['critical', 'warning', 'info'].map(severity => (
+                      <button
+                        key={severity}
+                        type="button"
+                        className={`${insightSeverity === severity ? 'is-active' : ''} ar-signal-${severity}`}
+                        aria-pressed={insightSeverity === severity}
+                        disabled={!severityCounts[severity]}
+                        onClick={() => setInsightSeverity(severity)}
+                      >
+                        <i aria-hidden="true" /> {SEVERITY_META[severity].label} <b>{severityCounts[severity]}</b>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="ar-signal-stamp">
+                    <Icon name={insights.aiUsed ? 'bot' : 'listChecks'} size={14} />
+                    <span>{insights.aiUsed ? 'BnexusAI-assisted' : 'Rules only'}</span>
+                    <span className="ar-signal-time">Generated {fmtStamp(insights.generatedAt)}</span>
+                  </div>
+                </div>
+
+                {narrative && (narrative.summary || narrative.strengths || narrative.concerns || recommendationLines.length > 0) && (
                   <article className="ar-ai-card">
                     <div className="ar-ai-head">
                       <span className="ar-ai-icon"><Icon name="bot" size={20} /></span>
@@ -1180,49 +1410,61 @@ export default function AnalyticsReport() {
                       </div>
                       <span className="ar-badge ar-badge-info">AI-assisted</span>
                     </div>
-                    {insights.narrative.summary && <p className="ar-ai-summary">{insights.narrative.summary}</p>}
-                    <div className="ar-ai-grid">
-                      {insights.narrative.strengths && (
-                        <div className="ar-ai-block ar-ai-strengths">
-                          <div className="ar-ai-block-title"><Icon name="checkCircle" size={15} /> Strengths</div>
-                          <p>{insights.narrative.strengths}</p>
-                        </div>
-                      )}
-                      {insights.narrative.concerns && (
-                        <div className="ar-ai-block ar-ai-concerns">
-                          <div className="ar-ai-block-title"><Icon name="alertTriangle" size={15} /> Concerns</div>
-                          <p>{insights.narrative.concerns}</p>
+                    <div className={`ar-ai-layout${narrativeHasSide ? '' : ' is-single'}`}>
+                      <div className="ar-ai-lead">
+                        {narrative.summary && <p className="ar-ai-summary">{narrative.summary}</p>}
+                        {recommendationLines.length > 0 && (
+                          <div className="ar-ai-recommendation">
+                            <div className="ar-ai-block-title"><Icon name="sparkles" size={15} /> What to do next</div>
+                            {recommendationLines.length > 1 ? (
+                              <ol className="ar-ai-steps">
+                                {recommendationLines.map((line, index) => <li key={`step-${index}`}>{line}</li>)}
+                              </ol>
+                            ) : (
+                              <p>{recommendationLines[0]}</p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      {narrativeHasSide && (
+                        <div className="ar-ai-side">
+                          {narrative.strengths && (
+                            <div className="ar-ai-block ar-ai-strengths">
+                              <div className="ar-ai-block-title"><Icon name="checkCircle" size={15} /> Strengths</div>
+                              <p>{narrative.strengths}</p>
+                            </div>
+                          )}
+                          {narrative.concerns && (
+                            <div className="ar-ai-block ar-ai-concerns">
+                              <div className="ar-ai-block-title"><Icon name="alertTriangle" size={15} /> Concerns</div>
+                              <p>{narrative.concerns}</p>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
-                    {insights.narrative.recommendations && (
-                      <div className="ar-ai-recommendation">
-                        <div className="ar-ai-block-title"><Icon name="sparkles" size={15} /> Recommendations</div>
-                        <p>{insights.narrative.recommendations}</p>
-                      </div>
-                    )}
                   </article>
                 )}
 
-                <div className="ar-insight-grid">
-                  {insights.categories.map(c => {
-                    const meta = CATEGORIES[c.category] || { label: c.category, icon: 'activity' };
-                    return (
-                      <article className="ar-insight-card" key={c.category}>
-                        <div className="ar-card-head">
-                          <div className="ar-insight-title">
-                            <span className="ar-insight-icon"><Icon name={meta.icon} size={17} /></span>
-                            <div>
-                              <h4>{meta.label}</h4>
-                              <p>{c.findings?.length || 0} finding{(c.findings?.length || 0) === 1 ? '' : 's'}</p>
-                            </div>
-                          </div>
-                        </div>
-                        <InsightList findings={c.findings} />
-                      </article>
-                    );
-                  })}
-                </div>
+                {visibleInsightCategories.length === 0 ? (
+                  <div className="ar-card">
+                    <EmptyState
+                      icon="filter"
+                      title={`No ${(SEVERITY_META[insightSeverity]?.label || 'matching').toLowerCase()} signals`}
+                      hint="Nothing in this report matches that severity. Choose All to see every finding."
+                    />
+                  </div>
+                ) : (
+                  <div className="ar-insight-grid">
+                    {visibleInsightCategories.map(c => (
+                      <InsightCategoryCard key={c.category} category={c.category} findings={c.findings} />
+                    ))}
+                  </div>
+                )}
+                <p className="ar-insight-note">
+                  {visibleInsightTotal} of {insightTotal} signal{insightTotal === 1 ? '' : 's'} shown ·
+                  categories are ordered by the risk they carry, not by size.
+                </p>
               </>
             )}
           </ReportSection>
