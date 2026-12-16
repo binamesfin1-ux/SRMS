@@ -7,6 +7,11 @@ import ThemeToggle from '../ThemeToggle';
 import LogoutButton from '../LogoutButton';
 import './studentNav.css';
 
+// EduOS ships every feature free, so the paid-plan badge stays hidden unless a
+// future deployment opts in with VITE_PREMIUM_UI=true. The markup is kept so
+// re-enabling plans needs no rewrite.
+const PREMIUM_UI_ENABLED = String(import.meta.env?.VITE_PREMIUM_UI || '').toLowerCase() === 'true';
+
 const NAV_ICONS = {
   dashboard: 'dashboard',
   chat: 'chat',
@@ -166,7 +171,7 @@ export default function StudentNav({ children }) {
               ? <img src={session.school_logo} alt="" className="sn-brand-logo" />
               : null}
             EduOS
-            {isPremium && <span className="sn-premium">👑 PREMIUM</span>}
+            {PREMIUM_UI_ENABLED && isPremium && <span className="sn-premium">👑 PREMIUM</span>}
           </div>
           <button className="sn-hamburger" onClick={() => setCollapsed(c => !c)} title={collapsed ? 'Expand menu' : 'Collapse menu'}>
             <Icon name={collapsed ? 'menu' : 'x'} size={18} />

@@ -15,7 +15,7 @@ const { availableTools, tools } = require('../services/bnexusTools');
 const { capabilityCatalog } = require('../services/bnexusCapabilities');
 const { consumeExport } = require('../services/bnexusExports');
 const { buildInsights } = require('../services/bnexusInsights');
-const { schoolIsPremium } = require('../services/premium');
+const { premiumAccessRequired } = require('../services/premium');
 const rateLimit = require('../middleware/rateLimit');
 
 // BnexusAI accepts student and staff portals only. Platform administrators
@@ -169,9 +169,10 @@ router.post('/', aiChatLimiter, async (req, res) => {
   }
 
   if (action === 'chat') {
-    // The Pro plan funds the model call. Checked before any provider work so a
+    // Paid plans are dormant by default (every feature is free). When a
+    // deployment turns PREMIUM_GATING on, check before any provider work so a
     // free school is told exactly why the chat is unavailable (402, not 503).
-    if (!(await schoolIsPremium(payload.school_id))) {
+    if (await premiumAccessRequired(payload.school_id)) {
       return res.status(402).json({
         error: 'BnexusAI chat is a Pro plan feature. Ask your director to upgrade the school.',
         premiumRequired: true

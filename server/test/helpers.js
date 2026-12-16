@@ -16,6 +16,10 @@ process.env.GOOGLE_API_KEY = '';
 process.env.GEMINI_MODEL = '';
 process.env.GEMINI_BASE_URL = '';
 process.env.AI_MODEL_DISCOVERY = 'false';
+// Every feature is free by default; tests that exercise the dormant paywall opt
+// in with PREMIUM_GATING=on. Pinning it here keeps a developer's shell setting
+// from changing the suite's behaviour.
+process.env.PREMIUM_GATING = '';
 
 const { createApp } = require('../src/index');
 
