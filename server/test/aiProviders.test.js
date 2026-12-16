@@ -182,6 +182,30 @@ test('the platform provider prefers OpenAI, then Gemini, then Ollama', async () 
   });
 });
 
+test('a dropdown pick is honoured only by the provider family that owns it', async () => {
+  await withEnv({
+    OPENAI_API_KEY: 'sk-test',
+    OPENAI_MODEL: 'gpt-4o-mini',
+    GEMINI_API_KEY: '',
+    GOOGLE_API_KEY: '',
+    AI_MODEL_DISCOVERY: 'false'
+  }, async () => {
+    assert.equal(providers.pickedModelFor('openai', 'gpt-4o'), 'gpt-4o');
+    assert.equal(providers.pickedModelFor('openai', 'qwen3.5:4b'), '', 'an Ollama tag is not an OpenAI model');
+    assert.equal(providers.pickedModelFor('openai', 'gemini-3.8-flash'), '', 'a Gemini id is not an OpenAI model');
+    assert.equal(providers.pickedModelFor('google', 'gemini-3.8-flash'), 'gemini-3.8-flash');
+    assert.equal(providers.pickedModelFor('google', 'models/gemini-3.8-flash'), 'gemini-3.8-flash');
+    assert.equal(providers.pickedModelFor('google', 'gpt-4o'), '', 'an OpenAI id is not a Gemini model');
+
+    let resolved = await providers.resolveAIProvider({ requestedModel: 'gpt-4o' });
+    assert.equal(resolved.provider, 'openai');
+    assert.equal(resolved.model, 'gpt-4o', 'a pick from the OpenAI dropdown sticks');
+
+    resolved = await providers.resolveAIProvider({ requestedModel: 'qwen3.5:4b' });
+    assert.equal(resolved.model, 'gpt-4o-mini', 'a stale Ollama tag falls back to the configured model');
+  });
+});
+
 test('a platform Gemini key discovers its chat models and replaces a retired default', async () => {
   const googleModels = [
     { name: 'models/gemini-2.5-flash-image', supportedGenerationMethods: ['generateContent'] },

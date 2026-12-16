@@ -1,5 +1,6 @@
 const axios = require('axios');
 const { BNEXUS_SELF } = require('./bnexusIdentity');
+const aiProviders = require('./aiProviders');
 
 const OLLAMA_BASE = process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
 const DEFAULT_MODEL = process.env.OLLAMA_MODEL || 'gemma4:31b-cloud';
@@ -16,7 +17,30 @@ const OPENAI_TIMEOUT = parseInt(process.env.OPENAI_TIMEOUT || '110000', 10);
 const USE_OPENAI = !!OPENAI_API_KEY;
 
 function activeProvider() {
-  return USE_OPENAI ? 'openai' : 'ollama';
+  // The provider that actually answered this request, when one has been
+  // resolved (school key / Gemini / OpenAI). This keeps the cosmetic labels in
+  // the AI routes honest on a Gemini deployment instead of saying "ollama".
+  const hint = aiProviders.currentAIContext().resolvedProvider;
+  if (hint && hint.provider) return hint.provider;
+  if (process.env.OPENAI_API_KEY) return 'openai';
+  if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) return 'google';
+  return 'ollama';
+}
+
+// Every reply is answered by whichever provider the platform resolves for the
+// request: a school's own key, GEMINI_API_KEY / OPENAI_API_KEY from the
+// environment, or the local Ollama. Hosted providers go through the shared
+// adapters in aiProviders; only a plain Ollama deployment reaches the local
+// HTTP code below. Resolution is async because a school key is read from Mongo,
+// so each helper awaits it before choosing a path.
+async function hostedProvider(model) {
+  try {
+    const resolved = await aiProviders.resolveAIProvider({ requestedModel: model });
+    if (resolved) aiProviders.rememberResolvedProvider(resolved);
+    return resolved && resolved.kind !== 'ollama' ? resolved : null;
+  } catch {
+    return null;
+  }
 }
 
 // Cloud models — the tag contains "-cloud" — are streamed by Ollama from its own
@@ -138,6 +162,35 @@ async function ollamaHealthCheck(modelName) {
 }
 
 async function checkHealth(modelName) {
+  // Ask the provider that will actually answer, not just the local Ollama.
+  // A school on a Gemini key with no Ollama installed used to look offline
+  // here, which also hid every Gemini model from the chat dropdown.
+  const hosted = await hostedProvider(modelName);
+  if (hosted) {
+    const probe = await aiProviders.probeProvider(hosted)
+      .catch(() => ({ online: false, models: [], error: '' }));
+    const discovered = (probe.models || []).filter(Boolean);
+    const catalogue = aiProviders.providerMeta(hosted.provider).models || [];
+    const models = discovered.length ? [...discovered] : (probe.online ? [...catalogue] : []);
+    const wanted = String(hosted.model || '').toLowerCase();
+    if (hosted.model && !models.some((m) => String(m).toLowerCase() === wanted)) {
+      models.unshift(hosted.model);
+    }
+    const offered = !wanted || models.some((m) => String(m).toLowerCase() === wanted);
+    return {
+      online: Boolean(probe.online),
+      models: probe.online ? models : [],
+      model: hosted.model,
+      hasModel: Boolean(probe.online) && offered,
+      provider: hosted.provider,
+      message: probe.online
+        ? `${hosted.label} is ready${hosted.model ? ` (${hosted.model})` : ''}.`
+        : (probe.error || `${hosted.label} is not responding. Check the provider key and connection.`)
+    };
+  }
+
+  // Provider resolution failed unexpectedly: keep the legacy env-only probe so
+  // a platform OpenAI deployment still reports healthy.
   if (USE_OPENAI) {
     try {
       const res = await axios.get(`${OPENAI_BASE_URL}/models`, {
@@ -289,6 +342,17 @@ async function queryOpenAIChatDetailed(messages, model = OPENAI_MODEL, opts = {}
 // engine uses this to surface the real reason; queryOllama stays for callers
 // that only care about the text.
 async function queryOllamaDetailed(prompt, model = DEFAULT_MODEL, opts = {}) {
+  // Hosted provider (school key or platform key) first; Ollama otherwise.
+  const hosted = await hostedProvider(model);
+  if (hosted) {
+    const r = await aiProviders.promptComplete(hosted, prompt, {
+      maxTokens: opts.numPredict || 600,
+      temperature: opts.temperature,
+      timeout: opts.timeout,
+      signal: opts.signal
+    });
+    return { ok: r.ok, text: r.text, error: r.error };
+  }
   // Route through the production provider when configured.
   if (USE_OPENAI) return queryOpenAIDetailed(prompt, model === DEFAULT_MODEL ? OPENAI_MODEL : model, opts);
 
@@ -329,6 +393,16 @@ async function queryOllamaDetailed(prompt, model = DEFAULT_MODEL, opts = {}) {
 // with the full text so callers keep one code path. The OpenAI provider is fast
 // and hosted, so it stays one-shot (the whole text is sent as one token burst).
 async function queryOllamaDetailedStream(prompt, model = DEFAULT_MODEL, opts = {}, onToken) {
+  const hosted = await hostedProvider(model);
+  if (hosted) {
+    const r = await aiProviders.promptCompleteStream(hosted, prompt, {
+      maxTokens: opts.numPredict || 600,
+      temperature: opts.temperature,
+      timeout: opts.timeout,
+      signal: opts.signal
+    }, onToken);
+    return { ok: r.ok, text: r.text, error: r.error };
+  }
   if (USE_OPENAI) {
     const r = await queryOpenAIDetailed(prompt, model === DEFAULT_MODEL ? OPENAI_MODEL : model, opts);
     if (r.ok && typeof onToken === 'function') onToken(r.text);
@@ -402,6 +476,16 @@ async function queryOllamaDetailedStream(prompt, model = DEFAULT_MODEL, opts = {
 // Non-chat helpers (quiz/plan/translate) still use /api/generate below.
 
 async function queryOllamaChatDetailed(messages, model = DEFAULT_MODEL, opts = {}) {
+  const hosted = await hostedProvider(model);
+  if (hosted) {
+    const r = await aiProviders.chatComplete(hosted, messages, {
+      maxTokens: opts.numPredict || 600,
+      temperature: opts.temperature,
+      timeout: opts.timeout,
+      signal: opts.signal
+    });
+    return { ok: r.ok, text: r.text, error: r.error };
+  }
   if (USE_OPENAI) return queryOpenAIChatDetailed(messages, model === DEFAULT_MODEL ? OPENAI_MODEL : model, opts);
 
   const numPredict = opts.numPredict || 600;
@@ -423,6 +507,16 @@ async function queryOllamaChatDetailed(messages, model = DEFAULT_MODEL, opts = {
 // Streaming chat variant. Tokens arrive as they are generated (each NDJSON line
 // carries message.content) so the reply reads out live, like the CLI.
 async function queryOllamaChatDetailedStream(messages, model = DEFAULT_MODEL, opts = {}, onToken) {
+  const hosted = await hostedProvider(model);
+  if (hosted) {
+    const r = await aiProviders.chatCompleteStream(hosted, messages, {
+      maxTokens: opts.numPredict || 600,
+      temperature: opts.temperature,
+      timeout: opts.timeout,
+      signal: opts.signal
+    }, onToken);
+    return { ok: r.ok, text: r.text, error: r.error };
+  }
   if (USE_OPENAI) {
     const r = await queryOpenAIChatDetailed(messages, model === DEFAULT_MODEL ? OPENAI_MODEL : model, opts);
     if (r.ok && typeof onToken === 'function') onToken(r.text);

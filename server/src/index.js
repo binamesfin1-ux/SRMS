@@ -195,12 +195,26 @@ const applicantRoutes = require('./routes/applicant');
 const accountRoutes = require('./routes/account');
 const recoveryRoutes = require('./routes/recovery');
 const { blockStudyAiDuringExam } = require('./middleware/studyAiGuard');
+const { runWithAIContext } = require('./services/aiProviders');
 
 app.use('/api', schoolSuspensionGate);
 // Tagged requests only: see middleware/oversight.js. Mounts alongside the
 // suspension gate so a director cannot reach a switched-off workspace page by
 // calling its API directly.
 app.use('/api', oversightGate);
+
+// Carry the signed-in school through the async AI call chain. Provider
+// resolution (school key, platform key or Ollama) reads it instead of every AI
+// helper growing a schoolId parameter. Scheduled jobs have no request, so they
+// resolve to the platform provider exactly as before.
+app.use('/api', (req, res, next) => {
+  const token = (req.cookies && req.cookies.token) ||
+    (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')
+      ? req.headers.authorization.substring(7) : null);
+  const payload = token ? verifyToken(token) : null;
+  if (!payload || !payload.school_id) return next();
+  runWithAIContext({ schoolId: payload.school_id }, next);
+});
 
 app.use('/api/auth/recovery', recoveryRoutes);
 app.use('/api/auth', authRoutes);

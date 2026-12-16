@@ -75,13 +75,17 @@ router.post('/', aiChatLimiter, async (req, res) => {
   const { action, message, model, history, memory, confirmId } = req.body;
 
   if (action === 'models') {
+    // Provider-aware: a school on a Gemini/OpenAI key lists that provider's
+    // models, and a plain Ollama deployment lists the pulled tags + configured
+    // model exactly as before.
     const health = await ollamaHealthCheck();
     const models = health.online ? health.models : [];
     return res.json({
       models,
-      defaultModel: health.online ? (health.model || DEFAULT_MODEL) : DEFAULT_MODEL,
+      defaultModel: health.model || DEFAULT_MODEL,
       online: health.online,
       hasModel: health.hasModel,
+      provider: health.provider || 'ollama',
       message: publicHealthMessage(health)
     });
   }

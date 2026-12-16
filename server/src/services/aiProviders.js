@@ -185,6 +185,19 @@ function normaliseModelId(kind, value) {
   return kind === 'google' ? model.replace(/^models\//i, '') : model;
 }
 
+// A model picked in the chat dropdown only means something to the provider
+// family that owns it: an Ollama tag (qwen3.5:4b) or a Gemini id must never be
+// sent to OpenAI, and vice versa. Anything incompatible falls back to the
+// provider's configured model instead of failing the request.
+function pickedModelFor(kind, requestedModel) {
+  const requested = String(requestedModel || '').trim();
+  if (!requested || requested.includes(':')) return '';
+  const id = normaliseModelId(kind, requested);
+  const google = /^(gemini|gemma)[-.]/i.test(id);
+  if (kind === 'google') return google ? id : '';
+  return google ? '' : id;
+}
+
 // Google lists every model a key can see, including embedding, image, TTS,
 // video, transcription and task-specific models. Only general text models
 // belong in a chat model picker or an automatic text fallback.
@@ -575,6 +588,7 @@ function activeSchoolProvider(saved) {
 // A school that configured its own provider never reaches this function.
 function globalProvider(requestedModel) {
   if (process.env.OPENAI_API_KEY) {
+    const picked = pickedModelFor('openai', requestedModel);
     return {
       source: 'global',
       provider: 'openai',
@@ -582,7 +596,7 @@ function globalProvider(requestedModel) {
       label: 'Platform provider',
       baseUrl: String(process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, ''),
       apiKey: process.env.OPENAI_API_KEY,
-      model: String(process.env.OPENAI_MODEL || 'gpt-4o-mini').trim()
+      model: picked || String(process.env.OPENAI_MODEL || 'gpt-4o-mini').trim()
     };
   }
 
@@ -637,7 +651,12 @@ async function resolveAIProvider({ schoolId, requestedModel } = {}) {
   if (sid) {
     const saved = await getSchoolAISetting(sid);
     const school = activeSchoolProvider(saved);
-    if (school && school.model) return applySchoolModel(school);
+    if (school && school.model) {
+      // The school's configured model is the default, but a model the user
+      // picked from that provider's catalogue should stick for this request.
+      const picked = pickedModelFor(school.kind, requestedModel);
+      return applySchoolModel(picked ? { ...school, model: picked } : school);
+    }
   }
   return applyPlatformModel(globalProvider(requestedModel));
 }
@@ -1431,6 +1450,7 @@ module.exports = {
   OLLAMA_BASE_URL,
   providerMeta,
   publicProviderCatalog,
+  pickedModelFor,
   encryptSecret,
   decryptSecret,
   last4,

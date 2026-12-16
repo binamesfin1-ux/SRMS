@@ -42,16 +42,21 @@ Everything runs on your machine — no external services required.
 
 ### Choosing an AI provider
 
-BnexusAI has one interface and two possible backends, selected automatically:
+BnexusAI has one interface and three possible sources of inference. The chat
+model dropdown shows the models of whichever one is active.
 
-| `OPENAI_API_KEY` | Provider used |
-|------------------|---------------|
-| unset | local Ollama (`OLLAMA_BASE_URL`, default model `OLLAMA_MODEL`) |
-| set   | that OpenAI-compatible endpoint, falling back to Ollama if it is unreachable |
+| Configuration | Provider used |
+|---------------|---------------|
+| A key saved in **Settings → AI** (director) | that school's provider, for every AI feature in the school |
+| else `OPENAI_API_KEY` in `server/.env` | that OpenAI-compatible endpoint |
+| else `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | Google Gemini |
+| else | local Ollama (`OLLAMA_BASE_URL`, default model `OLLAMA_MODEL`) |
 
 Point `OPENAI_BASE_URL` at any OpenAI-compatible gateway to use a different
-provider. Put real keys in `server/.env` only — `server/.env.example` is tracked
-by git and must stay empty of secrets.
+provider, or set `GEMINI_BASE_URL` / `GEMINI_MODEL` for Gemini. A model picked
+in the chat dropdown is sent to that provider and persists for the signed-in
+user. Put real keys in `server/.env` only — `server/.env.example` is tracked by
+git and must stay empty of secrets.
 
 ## Run
 
