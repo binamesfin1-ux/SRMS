@@ -53,6 +53,12 @@ router.post('/:examId/generate-questions', requireAdmin, requirePremium, examAut
   try {
     const exam = await Exam.findOne({ _id: examId, schoolId: req.session.school_id });
     if (!exam) return res.status(404).json({ error: 'Exam not found' });
+    // Generating writes questions onto the paper, so only its creator may ask
+    // for a batch. Directors, academics and other teachers may read the paper
+    // but never author into it.
+    if (!exam.createdBy || String(exam.createdBy) !== String(req.session.admin_id)) {
+      return res.status(403).json({ error: 'Only the exam creator can generate questions for this exam.' });
+    }
     if (exam.aiGenerating && exam.aiGenerating.generating) {
       return res.status(409).json({ error: 'Question generation is already in progress.' });
     }
@@ -63,6 +69,8 @@ router.post('/:examId/generate-questions', requireAdmin, requirePremium, examAut
     const passage = typeof req.body.passage === 'string' ? req.body.passage : '';
     const constants = typeof req.body.constants === 'string' ? req.body.constants : '';
     const topics = typeof req.body.topics === 'string' ? req.body.topics : '';
+    const focusArea = typeof req.body.focusArea === 'string' ? req.body.focusArea : '';
+    const referenceTitle = typeof req.body.referenceTitle === 'string' ? req.body.referenceTitle.trim() : '';
     if (passage.length > 20000 || constants.length > 20000) {
       return res.status(400).json({ error: 'Reference material is limited to 20,000 characters each.' });
     }
@@ -71,6 +79,12 @@ router.post('/:examId/generate-questions', requireAdmin, requirePremium, examAut
     }
     if (topics.length > 600) {
       return res.status(400).json({ error: 'The topic list is too long.' });
+    }
+    if (focusArea.length > 600) {
+      return res.status(400).json({ error: 'The focus area is too long.' });
+    }
+    if (referenceTitle.length > 200) {
+      return res.status(400).json({ error: 'The reference title is limited to 200 characters.' });
     }
 
     const preferredModel = (await getUserPreferredModel(req.session)) || undefined;
@@ -99,9 +113,10 @@ router.post('/:examId/generate-questions', requireAdmin, requirePremium, examAut
           model,
           signal: job.signal,
           topics,
+          focusArea,
           passage: passage || exam.referenceContent || '',
           constants: constants || exam.referenceConstants || '',
-          referenceTitle: exam.referenceTitle || ''
+          referenceTitle: referenceTitle || exam.referenceTitle || ''
         });
 
         // The worker re-reads the flag before saving: a stop requested while the
@@ -197,6 +212,9 @@ router.post(
     try {
       const exam = await Exam.findOne({ _id: examId, schoolId: req.session.school_id });
       if (!exam) return res.status(404).json({ error: 'Exam not found' });
+      if (!exam.createdBy || String(exam.createdBy) !== String(req.session.admin_id)) {
+        return res.status(403).json({ error: 'Only the exam creator can stop generation for this exam.' });
+      }
       const state = exam.aiGenerating || {};
       if (!state.generating) {
         return res.json({ stopped: false });

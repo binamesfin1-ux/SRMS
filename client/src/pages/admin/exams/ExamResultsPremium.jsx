@@ -7,6 +7,54 @@ import Markdown from '../../../components/studio/Markdown';
 import '../../pages.css';
 import './examOversight.css';
 
+// The results endpoint returns both the nested session/student records (used by
+// older pages) and flat row fields. Fold either shape into one row so the table
+// can never render blank just because a caller picked the other shape.
+function normalizeRow(r) {
+  const sess = r?.session || {};
+  const st = r?.student || {};
+  return {
+    ...r,
+    sessionId: r?.sessionId || sess._id,
+    studentId: r?.studentId || r?.student || st.studentId || sess.studentId,
+    studentName: r?.studentName || r?.name
+      || (st.firstName || st.lastName ? `${st.firstName || ''} ${st.lastName || ''}`.trim() : '')
+      || r?.studentId || sess.studentId,
+    grade: r?.grade ?? st.grade ?? null,
+    section: r?.section ?? st.section ?? '',
+    status: r?.status || sess.status || 'submitted',
+    score: r?.score ?? sess.score ?? null,
+    submittedAt: r?.submittedAt || sess.endTime || sess.submittedAt || null,
+    cheatFlags: Number(r?.cheatFlags ?? sess.cheatFlags ?? 0) || 0
+  };
+}
+
+function answersFromDetail(data) {
+  if (Array.isArray(data?.answers)) return data.answers;
+  return (data?.review || []).map((rev) => {
+    const q = rev.question || {};
+    const opts = q.options || [];
+    const toText = (raw, idx) => {
+      if (q.questionType === 'text') return String(raw ?? '');
+      const direct = opts.find(o => String(o).trim() === String(raw ?? '').trim());
+      if (direct !== undefined) return String(direct);
+      const numeric = Number(raw);
+      if (Number.isInteger(numeric) && numeric >= 0 && numeric < opts.length) return String(opts[numeric]);
+      if (Number.isInteger(idx) && idx >= 0 && idx < opts.length) return String(opts[idx]);
+      return String(raw ?? '');
+    };
+    return {
+      questionId: q._id,
+      questionText: q.questionText || '',
+      studentAnswer: toText(rev.myAnswer, rev.myAnswerIndex),
+      correctAnswer: toText(q.correctAnswer, rev.correctAnswerIndex),
+      isCorrect: !!rev.isCorrect,
+      pointsEarned: rev.pointsEarned || 0,
+      points: q.points || 0
+    };
+  });
+}
+
 export default function ExamResultsPremium() {
   const { examId } = useParams();
   const { base } = useRoleFlags();
@@ -29,17 +77,18 @@ export default function ExamResultsPremium() {
     setDetailLoading(true);
     try {
       const res = await api.get(`/admin/exams/results/${sessionId}`);
-      setDetail(res.data);
+      setDetail({ ...res.data, answers: answersFromDetail(res.data) });
     } catch {
       setDetail({ error: 'Failed to load answers for this session.' });
     } finally { setDetailLoading(false); }
   };
 
   const fetchData = async () => {
+    setLoadError('');
     try {
       const res = await api.get(`/admin/exams/${examId}/results`);
       setExam(res.data.exam);
-      setResults(res.data.results || []);
+      setResults((res.data.results || []).map(normalizeRow));
       if (res.data.exam?.resultsReleasedAt) {
         const d = new Date(res.data.exam.resultsReleasedAt);
         if (!Number.isNaN(d.getTime())) {
@@ -160,7 +209,7 @@ export default function ExamResultsPremium() {
               ) : results.map((r, idx) => (
                 <tr key={r.sessionId || idx}>
                   <td>
-                    <div className="exam-ov-table__title">{r.studentName || r.studentId}</div>
+                    <div className="exam-ov-table__title">{r.studentName || r.studentId || 'Unknown student'}</div>
                     <div className="exam-ov-table__sub">{r.studentId}{r.grade ? ` · Grade ${r.grade}` : ''}{r.section ? ` · Sec ${r.section}` : ''}</div>
                   </td>
                   <td><span className="exam-ov-chip exam-ov-chip--gray">{r.status}</span></td>

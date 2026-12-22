@@ -436,7 +436,7 @@ export default function TeacherExams() {
               exam={exam}
               subjects={subjects}
               base={base}
-              canManage={canManage}
+              canManage={canManage && String(exam.createdBy) === String(session?.admin_id)}
               canRelease={(session?.role === 'admin' || session?.role === 'director') ? true : String(exam.createdBy) === String(session?.admin_id)}
               acting={acting}
               onEdit={openEdit}

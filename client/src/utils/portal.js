@@ -67,6 +67,7 @@ export function useRoleFlags() {
 
   return {
     role,
+    userId: session?.admin_id || null,
     isDirector,
     isAcademic,
     isRegistrar,

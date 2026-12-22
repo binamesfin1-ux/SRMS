@@ -3710,6 +3710,32 @@ router.get('/exams', requireAdmin, academicDataOnly, async (req, res) => {
   res.json({ exams });
 });
 
+// Reading an exam's paper is broader than editing it: the creator, the director
+// and the academic coordinator can all inspect any exam in the school, and a
+// teacher can inspect a paper for a subject assigned to them. Writes stay with
+// the creator (see the examAuthorOnly + createdBy checks below).
+async function canViewExam(session, exam) {
+  if (!session || !exam) return false;
+  if (isDirector(session) || isAcademic(session) || session.higherExamCreator === true) return true;
+  if (String(exam.createdBy) === String(session.admin_id)) return true;
+  if (!isSubjectTeacher(session) && !isHomeroomTeacher(session)) return false;
+  if (!exam.subjectId) return false;
+  const assigned = await TeacherAssignment.exists({
+    schoolId: session.school_id,
+    adminId: session.admin_id,
+    assignmentType: 'subject',
+    subjectId: exam.subjectId
+  });
+  return !!assigned;
+}
+
+// Mutating an exam (metadata, questions, AI generation) belongs to the account
+// that created it. Directors and academics oversee exams, they do not edit them.
+function isExamCreator(session, exam) {
+  return !!session && !!exam && !!exam.createdBy
+    && String(exam.createdBy) === String(session.admin_id);
+}
+
 // ---------- Exam calculator ----------
 // Shared rules for both create and update: the creator turns the calculator on or
 // off, and supplies the password students must type to open it.
@@ -3910,9 +3936,8 @@ router.put('/exams/:id', requireAdmin, examAuthorOnly, async (req, res) => {
   try {
     const exam = await Exam.findOne({ _id: req.params.id, schoolId: req.session.school_id });
     if (!exam) return res.status(404).json({ error: 'Not found' });
-    if (!isDirector(req.session) && req.session.higherExamCreator !== true
-        && String(exam.createdBy) !== String(req.session.admin_id)) {
-      return res.status(403).json({ error: 'Forbidden' });
+    if (!isExamCreator(req.session, exam)) {
+      return res.status(403).json({ error: 'Only the exam creator can edit this exam.' });
     }
     const { title, durationMinutes, status, maxMarks, subjectId, semester } = req.body;
     // Parse the schedule up front so a typo is reported as a 400 rather than
@@ -4048,9 +4073,8 @@ router.delete('/exams/:id', requireAdmin, examAuthorOnly, async (req, res) => {
   try {
     const exam = await Exam.findOne({ _id: req.params.id, schoolId: req.session.school_id });
     if (!exam) return res.status(404).json({ error: 'Not found' });
-    if (!isDirector(req.session) && req.session.higherExamCreator !== true
-        && String(exam.createdBy) !== String(req.session.admin_id)) {
-      return res.status(403).json({ error: 'Forbidden' });
+    if (!isExamCreator(req.session, exam)) {
+      return res.status(403).json({ error: 'Only the exam creator can edit this exam.' });
     }
     await ExamQuestion.deleteMany({ examId: exam._id });
     await Exam.deleteOne({ _id: exam._id });
@@ -4066,21 +4090,26 @@ router.delete('/exams/:id', requireAdmin, examAuthorOnly, async (req, res) => {
 
 // ---------- Exam Questions ----------
 router.get('/exams/:id/questions', requireAdmin, academicDataOnly, async (req, res) => {
-  const exam = await Exam.findOne({ _id: req.params.id, schoolId: req.session.school_id });
-  if (!exam) return res.status(404).json({ error: 'Not found' });
-  if (!isDirector(req.session) && String(exam.createdBy) !== String(req.session.admin_id)) {
-    return res.status(403).json({ error: 'Forbidden' });
+  try {
+    const exam = await Exam.findOne({ _id: req.params.id, schoolId: req.session.school_id });
+    if (!exam) return res.status(404).json({ error: 'Not found' });
+    if (!(await canViewExam(req.session, exam))) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    const questions = await ExamQuestion.find({ examId: exam._id });
+    res.json({ exam, questions });
+  } catch (err) {
+    console.error('[admin.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
   }
-  const questions = await ExamQuestion.find({ examId: exam._id });
-  res.json({ exam, questions });
 });
 
 router.post('/exams/:id/questions', requireAdmin, examAuthorOnly, async (req, res) => {
   try {
     const exam = await Exam.findOne({ _id: req.params.id, schoolId: req.session.school_id });
     if (!exam) return res.status(404).json({ error: 'Not found' });
-    if (!isDirector(req.session) && String(exam.createdBy) !== String(req.session.admin_id)) {
-      return res.status(403).json({ error: 'Forbidden' });
+    if (!isExamCreator(req.session, exam)) {
+      return res.status(403).json({ error: 'Only the exam creator can edit this exam.' });
     }
     const { questionText, questionType, options, correctAnswer, points } = req.body;
     const q = await ExamQuestion.create({
@@ -4105,10 +4134,10 @@ router.put('/questions/:qid', requireAdmin, examAuthorOnly, async (req, res) => 
   if (!q) return res.status(404).json({ error: 'Not found' });
   const exam = await Exam.findOne({ _id: q.examId, schoolId: req.session.school_id });
   if (!exam) return res.status(404).json({ error: 'Not found' });
-  // Same authorship rule as the GET/POST siblings: a teacher may only touch the
-  // questions on a paper they authored (directors may edit any in the school).
-  if (!isDirector(req.session) && String(exam.createdBy) !== String(req.session.admin_id)) {
-    return res.status(403).json({ error: 'Forbidden' });
+  // Same authorship rule as the GET/POST siblings: only the paper's creator may
+  // change its questions. Directors and academics review read-only.
+  if (!isExamCreator(req.session, exam)) {
+    return res.status(403).json({ error: 'Only the exam creator can edit this exam.' });
   }
   // Copy rather than spread req.body: an id or examId in the payload must not be
   // able to move the question to a different exam or overwrite its own id.
@@ -4127,8 +4156,8 @@ router.delete('/questions/:qid', requireAdmin, examAuthorOnly, async (req, res) 
   if (!q) return res.status(404).json({ error: 'Not found' });
   const exam = await Exam.findOne({ _id: q.examId, schoolId: req.session.school_id });
   if (!exam) return res.status(404).json({ error: 'Not found' });
-  if (!isDirector(req.session) && String(exam.createdBy) !== String(req.session.admin_id)) {
-    return res.status(403).json({ error: 'Forbidden' });
+  if (!isExamCreator(req.session, exam)) {
+    return res.status(403).json({ error: 'Only the exam creator can edit this exam.' });
   }
   await ExamQuestion.deleteOne({ _id: q._id });
   res.json({ ok: true });
@@ -4361,8 +4390,8 @@ router.post('/exams/:id/questions/from-bank', requireAdmin, examAuthorOnly, asyn
   try {
     const exam = await Exam.findOne({ _id: req.params.id, schoolId: req.session.school_id });
     if (!exam) return res.status(404).json({ error: 'Not found' });
-    if (!isDirector(req.session) && String(exam.createdBy) !== String(req.session.admin_id)) {
-      return res.status(403).json({ error: 'Forbidden' });
+    if (!isExamCreator(req.session, exam)) {
+      return res.status(403).json({ error: 'Only the exam creator can edit this exam.' });
     }
     const ids = Array.isArray(req.body.questionIds) ? req.body.questionIds : [];
     if (ids.length === 0) return res.status(400).json({ error: 'Select at least one question.' });
@@ -4413,8 +4442,8 @@ router.post('/exams/:id/questions/:qid/to-bank', requireAdmin, examAuthorOnly, a
   try {
     const exam = await Exam.findOne({ _id: req.params.id, schoolId: req.session.school_id });
     if (!exam) return res.status(404).json({ error: 'Not found' });
-    if (!isDirector(req.session) && String(exam.createdBy) !== String(req.session.admin_id)) {
-      return res.status(403).json({ error: 'Forbidden' });
+    if (!isExamCreator(req.session, exam)) {
+      return res.status(403).json({ error: 'Only the exam creator can edit this exam.' });
     }
     const question = await ExamQuestion.findOne({ _id: req.params.qid, examId: exam._id });
     if (!question) return res.status(404).json({ error: 'Not found' });
@@ -4484,11 +4513,28 @@ router.get('/exams/:id/results', requireAdmin, academicDataOnly, async (req, res
     const students = await Student.find({ schoolId: req.session.school_id, studentId: { $in: sessions.map(s => s.studentId) } }).select(SENSITIVE_EXCLUDE);
     const studentMap = {};
     students.forEach(s => studentMap[s.studentId] = s);
-    const results = sessions.map(s => ({
-      session: s,
-      student: studentMap[s.studentId] || null,
-      name: studentMap[s.studentId] ? `${studentMap[s.studentId].firstName} ${studentMap[s.studentId].lastName}` : s.studentId
-    }));
+    const results = sessions.map(s => {
+      const st = studentMap[s.studentId] || null;
+      const name = st ? `${st.firstName} ${st.lastName}` : s.studentId;
+      // Keep the nested session/student objects for older consumers while also
+      // exposing the flat row shape the results tables render. Returning only
+      // one shape is what left those tables blank for every staff role.
+      return {
+        session: s,
+        student: st,
+        name,
+        sessionId: s._id,
+        studentId: s.studentId,
+        studentName: name,
+        grade: st ? st.grade : null,
+        section: st ? st.section || '' : '',
+        status: s.status,
+        score: s.score,
+        submittedAt: s.endTime || null,
+        startedAt: s.startTime || null,
+        cheatFlags: Number(s.cheatFlags) || 0
+      };
+    });
     res.json({ exam, results });
   } catch (err) {
     console.error('[admin.js]', req.method, req.originalUrl, err);
@@ -4595,6 +4641,20 @@ router.get('/exams/results/:sessionId', requireAdmin, academicDataOnly, async (r
     const answerMap = {};
     answers.forEach(a => answerMap[String(a.questionId)] = a);
 
+    const resolveMcqText = (q, raw) => {
+      const text = String(raw == null ? '' : raw).trim();
+      if (!text) return '';
+      if (q.questionType === 'text') return text;
+      const opts = q.options || [];
+      const exact = opts.find(o => String(o).trim() === text);
+      if (exact !== undefined) return String(exact);
+      if (/^\d+$/.test(text)) {
+        const idx = Number(text);
+        if (idx >= 0 && idx < opts.length) return String(opts[idx]);
+      }
+      return text;
+    };
+
     const review = questions.map(q => {
       const opts = q.options || [];
       const correctRaw = String(q.correctAnswer || '').trim();
@@ -4615,7 +4675,25 @@ router.get('/exams/results/:sessionId', requireAdmin, academicDataOnly, async (r
       };
     });
 
-    res.json({ exam, student, session, review });
+    // Flat per-question rows for the answer-review panels. The review array
+    // above stays intact for pages that render the options themselves.
+    const answerList = questions.map(q => {
+      const ans = answerMap[String(q._id)];
+      const myRaw = ans ? ans.studentAnswer : '';
+      return {
+        questionId: q._id,
+        questionText: q.questionText,
+        questionType: q.questionType,
+        options: q.options || [],
+        studentAnswer: resolveMcqText(q, myRaw),
+        correctAnswer: resolveMcqText(q, q.correctAnswer),
+        isCorrect: ans ? ans.isCorrect : false,
+        pointsEarned: ans ? ans.pointsEarned : 0,
+        points: q.points || 0
+      };
+    });
+
+    res.json({ exam, student, session, review, answers: answerList });
   } catch (err) {
     console.error('[admin.js]', req.method, req.originalUrl, err);
     res.status(500).json({ error: 'Server error' });

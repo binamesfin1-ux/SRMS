@@ -700,7 +700,7 @@ function examQuestionTotal(count) {
 // One prompt builder for every exam paper, so the passage, constants sheet and
 // topic list can never bleed into each other or be silently omitted.
 function buildExamQuestionPrompt({
-  subject, grade, difficulty, count, topics, passage, constants, referenceTitle
+  subject, grade, difficulty, count, topics, focusArea, passage, constants, referenceTitle
 } = {}) {
   const total = examQuestionTotal(count);
   const lines = [
@@ -711,6 +711,8 @@ function buildExamQuestionPrompt({
   if (difficulty) lines.push(`Difficulty: ${difficulty}`);
   const topicList = examTopics(topics);
   if (topicList.length) lines.push(`Topics: ${topicList.join(', ')}`);
+  const focusText = clipReference(focusArea, 1000);
+  if (focusText) lines.push(`Focus area: ${focusText}`);
 
   const passageText = clipReference(passage, 6000);
   if (passageText) {
@@ -800,11 +802,11 @@ function normalizeGeneratedExamQuestions(input, maxCount = 20) {
 }
 
 async function generateMCQQuestions({
-  subject, grade, difficulty, count, model, topics, passage, constants, referenceTitle, signal
+  subject, grade, difficulty, count, model, topics, focusArea, passage, constants, referenceTitle, signal
 }) {
   const total = examQuestionTotal(count);
   const prompt = buildExamQuestionPrompt({
-    subject, grade, difficulty, count: total, topics, passage, constants, referenceTitle
+    subject, grade, difficulty, count: total, topics, focusArea, passage, constants, referenceTitle
   });
   // A passage or constants sheet needs a wider window; ordinary papers stay on
   // the smaller one so local models keep their usual speed.

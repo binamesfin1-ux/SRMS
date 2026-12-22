@@ -376,7 +376,11 @@ export default function Exams() {
                   const relAt = ex.resultsReleasedAt ? new Date(ex.resultsReleasedAt).getTime() : null;
                   const relStatus = relAt === null ? 'hidden'
                     : (relAt <= Date.now() ? 'released' : 'scheduled');
-                  const canRelease = isDirector || String(ex.createdBy) === String(session?.admin_id);
+                  const isCreator = String(ex.createdBy) === String(session?.admin_id);
+                  const canRelease = isDirector || isCreator;
+                  // Editing (and opening/closing) is the creator's alone. Other
+                  // teachers see a subject-assigned paper read-only.
+                  const canEdit = canManage && isCreator;
                   return (
                   <tr key={ex._id}>
                     <td style={{ fontWeight: 600 }}>{ex.title}</td>
@@ -413,14 +417,14 @@ export default function Exams() {
                         canRelease && { divider: true },
                         canRelease && { label: 'Release results now', onClick: () => releaseNow(ex._id) },
                         canRelease && { label: 'Schedule / hide results…', onClick: () => scheduleOrHide(ex) },
-                        canManage && { divider: true },
-                        canManage && (ex.status !== 'active'
+                        canEdit && { divider: true },
+                        canEdit && (ex.status !== 'active'
                           ? { label: ex.status === 'closed' ? 'Reopen exam' : 'Start exam', onClick: () => setExamStatus(ex._id, 'active') }
                           : { label: 'Close exam', onClick: () => setExamStatus(ex._id, 'closed') }),
-                        canManage && { divider: true },
-                        canManage && { label: 'Edit', onClick: () => openEdit(ex) },
-                        canManage && ex.scheduledStart && { label: 'Clear schedule', onClick: () => clearSchedule(ex) },
-                        canManage && { label: 'Delete', danger: true, onClick: () => deleteExam(ex._id) }
+                        canEdit && { divider: true },
+                        canEdit && { label: 'Edit', onClick: () => openEdit(ex) },
+                        canEdit && ex.scheduledStart && { label: 'Clear schedule', onClick: () => clearSchedule(ex) },
+                        canEdit && { label: 'Delete', danger: true, onClick: () => deleteExam(ex._id) }
                       ]} />
                     </td>
                   </tr>

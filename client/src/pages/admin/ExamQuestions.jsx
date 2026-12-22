@@ -10,7 +10,7 @@ import '../pages.css';
 
 export default function ExamQuestions() {
   const { examId } = useParams();
-  const { canAuthorExams } = useRoleFlags();
+  const { canAuthorExams, userId } = useRoleFlags();
   const [exam, setExam] = useState(null);
   const [questions, setQuestions] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -19,7 +19,10 @@ export default function ExamQuestions() {
   const [form, setForm] = useState({ questionText: '', questionType: 'mcq', options: ['', '', '', ''], correctAnswer: '', points: 1 });
   const [formError, setFormError] = useState('');
   const [formLoading, setFormLoading] = useState(false);
-  const [aiForm, setAiForm] = useState({ subject: '', grade: '', difficulty: 'medium', count: 5 });
+  const [aiForm, setAiForm] = useState({
+    subject: '', grade: '', difficulty: 'medium', count: 5,
+    topics: '', focusArea: '', referenceTitle: '', passage: '', constants: ''
+  });
   const [aiModel, setAiModel] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiMsg, setAiMsg] = useState('');
@@ -36,10 +39,13 @@ export default function ExamQuestions() {
   // screen on a small display.
   const [tab, setTab] = useState('questions');
 
-  // Who may author here, mirroring the server: a teacher with a subject
-  // assigned, or a flagged higher exam creator. The director and the academic
-  // coordinator read the paper but never write it.
-  const canManage = canAuthorExams(mySubjects.length);
+  // Who may author here, mirroring the server: the creator of this exam, who
+  // must also be a teacher with a subject assigned (or a flagged higher exam
+  // creator). Directors, academics and other teachers read the paper only.
+  const isCreator = !!exam?.createdBy && !!userId
+    ? String(exam.createdBy) === String(userId)
+    : !exam?.createdBy;
+  const canManage = canAuthorExams(mySubjects.length) && isCreator;
 
   const fetchData = () => {
     api.get(`/admin/exams/${examId}/questions`).then(res => {
@@ -64,8 +70,16 @@ export default function ExamQuestions() {
     const match = mySubjects.find(s => String(s._id) === String(exam.subjectId));
     if (match) {
       setAiSubjectId(String(match._id));
-      setAiForm(f => ({ ...f, subject: match.name, grade: match.gradeLevel }));
     }
+    setAiForm(f => ({
+      ...f,
+      ...(match ? { subject: match.name, grade: match.gradeLevel } : {}),
+      // Start from the exam's own reference material when the form is still
+      // blank, so the author can top it up before generating.
+      referenceTitle: f.referenceTitle || exam.referenceTitle || '',
+      passage: f.passage || exam.referenceContent || '',
+      constants: f.constants || exam.referenceConstants || ''
+    }));
   }, [exam, mySubjects]);
 
   const aiSubjectMap = {};
@@ -244,6 +258,11 @@ export default function ExamQuestions() {
         grade: Number(aiForm.grade),
         difficulty: aiForm.difficulty,
         count: Number(aiForm.count),
+        topics: aiForm.topics,
+        focusArea: aiForm.focusArea,
+        referenceTitle: aiForm.referenceTitle,
+        passage: aiForm.passage,
+        constants: aiForm.constants,
         model: aiModel
       });
       // Async: generation runs in the background and is polled by the status effect.
@@ -331,7 +350,7 @@ export default function ExamQuestions() {
       {!canManage ? (
         <div className="glass panel mb-4" style={{ borderColor: 'var(--accent)' }}>
           <div className="text-muted" style={{ fontSize: 13 }}>
-            You're viewing these questions read-only. Exams are authored by teachers who have subjects assigned to them.
+            You're viewing these questions read-only. Only the exam's creator can add, edit, or delete questions.
           </div>
         </div>
       ) : null}
@@ -372,69 +391,128 @@ export default function ExamQuestions() {
             <div className="text-muted" style={{ fontSize: 12 }}>{aiService.message}</div>
           </div>
         )}
-        <form onSubmit={submitAi} style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-          <div style={{ flex: 1, minWidth: 200 }}>
-            <label className="text-muted" style={{ fontSize: 12 }}>Subject (your classes)</label>
-            <select
-              required
-              value={aiSubjectId}
-              onChange={e => {
-                const s = aiSubjectMap[e.target.value];
-                setAiSubjectId(e.target.value);
-                setAiForm(f => ({ ...f, subject: s ? s.name : '', grade: s ? Number(s.gradeLevel) : '' }));
-              }}
+        <form onSubmit={submitAi} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+            <div style={{ flex: 1, minWidth: 200 }}>
+              <label className="text-muted" style={{ fontSize: 12 }}>Subject (your classes)</label>
+              <select
+                required
+                value={aiSubjectId}
+                onChange={e => {
+                  const s = aiSubjectMap[e.target.value];
+                  setAiSubjectId(e.target.value);
+                  setAiForm(f => ({ ...f, subject: s ? s.name : '', grade: s ? Number(s.gradeLevel) : '' }));
+                }}
+              >
+                <option value="">— Choose a subject —</option>
+                {mySubjects.map(s => (
+                  <option key={s._id} value={s._id}>
+                    {s.name} — Grade {s.gradeLevel}{s.stream ? ` (${s.stream})` : ''}
+                  </option>
+                ))}
+              </select>
+              {mySubjects.length === 0 && (
+                <div className="text-muted" style={{ fontSize: 12, marginTop: 6 }}>
+                  No subjects are assigned to you yet — ask the academic coordinator to assign you a class.
+                </div>
+              )}
+            </div>
+            <div style={{ flex: 0.5, minWidth: 100 }}>
+              <label className="text-muted" style={{ fontSize: 12 }}>Difficulty</label>
+              <select value={aiForm.difficulty} onChange={e => setAiForm({ ...aiForm, difficulty: e.target.value })}>
+                <option value="easy">Easy</option>
+                <option value="medium">Medium</option>
+                <option value="hard">Hard</option>
+              </select>
+            </div>
+            <div style={{ flex: 0.5, minWidth: 80 }}>
+              <label className="text-muted" style={{ fontSize: 12 }}>Count</label>
+              <input type="number" required min={1} max={20} value={aiForm.count} onChange={e => setAiForm({ ...aiForm, count: e.target.value })} />
+            </div>
+            <ModelSelector onChange={setAiModel} label="Model" />
+          </div>
+
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+            <div style={{ flex: 1, minWidth: 220 }}>
+              <label className="text-muted" style={{ fontSize: 12 }} htmlFor="ai-topics">Topic / focus topics</label>
+              <input
+                id="ai-topics"
+                value={aiForm.topics}
+                placeholder="e.g. photosynthesis, respiration, transpiration"
+                onChange={e => setAiForm({ ...aiForm, topics: e.target.value })}
+              />
+            </div>
+            <div style={{ flex: 1, minWidth: 220 }}>
+              <label className="text-muted" style={{ fontSize: 12 }} htmlFor="ai-focus-area">Focus area / emphasis</label>
+              <input
+                id="ai-focus-area"
+                value={aiForm.focusArea}
+                placeholder="e.g. diagram interpretation and numerical problems"
+                onChange={e => setAiForm({ ...aiForm, focusArea: e.target.value })}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="text-muted" style={{ fontSize: 12 }} htmlFor="ai-reference-title">Reference title (optional)</label>
+            <input
+              id="ai-reference-title"
+              value={aiForm.referenceTitle}
+              placeholder="e.g. Unit 3 reading passage"
+              onChange={e => setAiForm({ ...aiForm, referenceTitle: e.target.value })}
+            />
+          </div>
+
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+            <div style={{ flex: 1, minWidth: 260 }}>
+              <label className="text-muted" style={{ fontSize: 12 }} htmlFor="ai-passage">Reading passage / source text (optional)</label>
+              <textarea
+                id="ai-passage"
+                rows={3}
+                value={aiForm.passage}
+                placeholder="Paste a passage the questions should be based on."
+                onChange={e => setAiForm({ ...aiForm, passage: e.target.value })}
+              />
+            </div>
+            <div style={{ flex: 1, minWidth: 260 }}>
+              <label className="text-muted" style={{ fontSize: 12 }} htmlFor="ai-constants">Constants / formula sheet (optional)</label>
+              <textarea
+                id="ai-constants"
+                rows={3}
+                value={aiForm.constants}
+                placeholder="e.g. g = 9.8 m/s², v = d / t"
+                onChange={e => setAiForm({ ...aiForm, constants: e.target.value })}
+              />
+            </div>
+          </div>
+
+          <div>
+            <button
+              className={`btn ${aiGen && aiGen.generating ? 'btn-danger' : 'btn-amber'}`}
+              type="submit"
+              disabled={
+                stopping
+                || (!aiGen?.generating && (
+                  aiLoading
+                  || !statusReady
+                  || mySubjects.length === 0
+                  || !!(aiService && (!aiService.online || !aiService.hasModel))
+                ))
+              }
             >
-              <option value="">— Choose a subject —</option>
-              {mySubjects.map(s => (
-                <option key={s._id} value={s._id}>
-                  {s.name} — Grade {s.gradeLevel}{s.stream ? ` (${s.stream})` : ''}
-                </option>
-              ))}
-            </select>
-            {mySubjects.length === 0 && (
-              <div className="text-muted" style={{ fontSize: 12, marginTop: 6 }}>
-                No subjects are assigned to you yet — ask the academic coordinator to assign you a class.
-              </div>
-            )}
+              {aiGen && aiGen.generating
+                ? (stopping || aiGen.cancelRequested ? 'Stopping…' : 'Stop generation')
+                : aiService && !aiService.online
+                  ? 'BnexusAI unavailable'
+                  : aiService && !aiService.hasModel
+                    ? 'Model unavailable'
+                    : !statusReady
+                      ? 'Checking generation status…'
+                      : aiLoading
+                        ? 'Starting…'
+                        : 'AI Generate'}
+            </button>
           </div>
-          <div style={{ flex: 0.5, minWidth: 100 }}>
-            <label className="text-muted" style={{ fontSize: 12 }}>Difficulty</label>
-            <select value={aiForm.difficulty} onChange={e => setAiForm({ ...aiForm, difficulty: e.target.value })}>
-              <option value="easy">Easy</option>
-              <option value="medium">Medium</option>
-              <option value="hard">Hard</option>
-            </select>
-          </div>
-          <div style={{ flex: 0.5, minWidth: 80 }}>
-            <label className="text-muted" style={{ fontSize: 12 }}>Count</label>
-            <input type="number" required min={1} max={20} value={aiForm.count} onChange={e => setAiForm({ ...aiForm, count: e.target.value })} />
-          </div>
-          <ModelSelector onChange={setAiModel} label="Model" />
-          <button
-            className={`btn ${aiGen && aiGen.generating ? 'btn-danger' : 'btn-amber'}`}
-            type="submit"
-            disabled={
-              stopping
-              || (!aiGen?.generating && (
-                aiLoading
-                || !statusReady
-                || mySubjects.length === 0
-                || !!(aiService && (!aiService.online || !aiService.hasModel))
-              ))
-            }
-          >
-            {aiGen && aiGen.generating
-              ? (stopping || aiGen.cancelRequested ? 'Stopping…' : 'Stop generation')
-              : aiService && !aiService.online
-                ? 'BnexusAI unavailable'
-                : aiService && !aiService.hasModel
-                  ? 'Model unavailable'
-                  : !statusReady
-                    ? 'Checking generation status…'
-                    : aiLoading
-                      ? 'Starting…'
-                      : 'AI Generate'}
-          </button>
         </form>
         {aiGen && aiGen.generating && aiGen.cancelRequested && (
           <div className="mt-2 text-muted" style={{ fontSize: 13 }}>Stopping… the batch will not be saved.</div>
