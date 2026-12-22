@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import api from '../../api';
 import { useRoleFlags } from '../../utils/portal';
+import Markdown from '../../components/studio/Markdown';
 import '../pages.css';
 
 const DIFFICULTY_COLORS = { easy: 'tag-green', medium: 'tag-amber', hard: 'tag-red' };
@@ -123,7 +124,7 @@ export default function ExamAnalytics() {
                 </div>
               </div>
 
-              <p style={{ fontSize: 14, marginBottom: 10 }}>{q.questionText}</p>
+              <p style={{ fontSize: 14, marginBottom: 10 }}><Markdown inline>{q.questionText}</Markdown></p>
 
               {q.responses === 0 ? (
                 <div className="text-muted" style={{ fontSize: 12 }}>No answers recorded yet.</div>
@@ -144,7 +145,7 @@ export default function ExamAnalytics() {
                               {opt.isCorrect ? '✓' : ''}
                             </span>
                             <span style={{ flex: 1, minWidth: 80, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {opt.label}
+                              <Markdown inline>{opt.label}</Markdown>
                             </span>
                             <div style={{ flex: 1, height: 8, background: 'rgba(255,255,255,.06)', borderRadius: 4, overflow: 'hidden', minWidth: 60 }}>
                               <div style={{

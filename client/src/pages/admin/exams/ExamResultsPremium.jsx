@@ -3,6 +3,7 @@ import { useParams, Link } from 'react-router-dom';
 import api from '../../../api';
 import { useRoleFlags } from '../../../utils/portal';
 import Icon from '../../../components/Icon';
+import Markdown from '../../../components/studio/Markdown';
 import '../../pages.css';
 import './examOversight.css';
 
@@ -187,9 +188,9 @@ export default function ExamResultsPremium() {
                   {(detail.answers || []).map((a, i) => (
                     <div className="exam-ov-list__item" key={a.questionId || i} style={{ alignItems: 'flex-start' }}>
                       <div className="exam-ov-card__item-text" style={{ flex: 1 }}>
-                        <span className="exam-ov-card__item-title">Q{i + 1}. {a.questionText}</span>
-                        <span className="exam-ov-card__item-sub">Student answer: <strong style={{ color: 'var(--text-primary)' }}>{a.studentAnswer || '—'}</strong></span>
-                        <span className="exam-ov-card__item-sub">Correct answer: {a.correctAnswer || '—'}</span>
+                        <span className="exam-ov-card__item-title">Q{i + 1}. <Markdown inline>{a.questionText}</Markdown></span>
+                        <span className="exam-ov-card__item-sub">Student answer: <strong style={{ color: 'var(--text-primary)' }}>{a.studentAnswer ? <Markdown inline>{a.studentAnswer}</Markdown> : '—'}</strong></span>
+                        <span className="exam-ov-card__item-sub">Correct answer: {a.correctAnswer ? <Markdown inline>{a.correctAnswer}</Markdown> : '—'}</span>
                       </div>
                       <span className={`exam-ov-chip ${a.isCorrect ? 'exam-ov-chip--green' : 'exam-ov-chip--red'}`}>{a.pointsEarned || 0} / {a.points || 0} pts</span>
                     </div>

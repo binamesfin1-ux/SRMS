@@ -1,4 +1,5 @@
 import Icon from '../../../components/Icon';
+import Markdown from '../../../components/studio/Markdown';
 import { Spinner } from '../../../components/ui/States';
 import {
   Bar, EVENT_META, PriorityPill, StatCard, SectionEmpty,
@@ -33,7 +34,7 @@ function Recommendation({ rec, state, onExplain, onDismiss, onAcceptStart, onAcc
       {rec.limitedEvidence && (
         <div className="ap-rec-note"><Icon name="alertTriangle" size={14} /> Based on a single result — a starting point, not a firm trend.</div>
       )}
-      {explanation && <div className="ap-rec-why">{explanation}</div>}
+      {explanation && <div className="ap-rec-why"><Markdown>{explanation}</Markdown></div>}
 
       {open ? (
         <div className="ap-accept">

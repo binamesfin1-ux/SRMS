@@ -4,6 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import Icon from '../../components/Icon';
 import ModelSelector from '../../components/ModelSelector';
 import RowMenu from '../../components/ui/RowMenu';
+import Markdown from '../../components/studio/Markdown';
 import Modal from '../../components/ui/Modal';
 import '../pages.css';
 import '../../components/premium.css';
@@ -339,7 +340,7 @@ export default function PracticeQuizzes() {
                       <span className="pm-avatar">Q{qi + 1}</span>
                       <div className="pqa-question-title">
                         <strong>Question {qi + 1}</strong>
-                        <span>{q.questionText ? `${q.questionText.slice(0, 58)}${q.questionText.length > 58 ? '…' : ''}` : 'Add a prompt and four answer choices'}</span>
+                        <span>{q.questionText ? <Markdown inline>{q.questionText}</Markdown> : 'Add a prompt and four answer choices'}</span>
                       </div>
                       <button type="button" className="pa-icon-btn" onClick={() => removeQuestion(qi)} aria-label={`Remove question ${qi + 1}`}>
                         <Icon name="trash" size={15} />

@@ -4,6 +4,7 @@ import api from '../../api';
 import { useRoleFlags } from '../../utils/portal';
 import RowMenu from '../../components/ui/RowMenu';
 import ModelSelector from '../../components/ModelSelector';
+import Markdown from '../../components/studio/Markdown';
 import QuestionBank from './QuestionBank';
 import '../pages.css';
 
@@ -529,7 +530,7 @@ export default function ExamQuestions() {
                     ]} />
                   )}
                 </div>
-                <p style={{ fontSize: 14, marginBottom: 8 }}><strong>Q{idx + 1}.</strong> {q.questionText}</p>
+                <p style={{ fontSize: 14, marginBottom: 8 }}><strong>Q{idx + 1}.</strong> <Markdown inline>{q.questionText}</Markdown></p>
                 {q.questionType === 'mcq' && q.options && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 6 }}>
                     {q.options.map((opt, oi) => (
@@ -539,7 +540,7 @@ export default function ExamQuestions() {
                         color: opt === q.correctAnswer ? 'var(--accent)' : 'var(--text-main)',
                         border: opt === q.correctAnswer ? '1px solid rgba(16,185,129,.3)' : '1px solid transparent'
                       }}>
-                        {opt} {opt === q.correctAnswer && <span style={{ fontSize: 11, marginLeft: 6 }}>✓ Correct</span>}
+                        <Markdown inline>{opt}</Markdown> {opt === q.correctAnswer && <span style={{ fontSize: 11, marginLeft: 6 }}>✓ Correct</span>}
                       </div>
                     ))}
                   </div>

@@ -3,6 +3,7 @@ import api from '../api';
 import AiSendButton from './AiSendButton';
 import useVoiceSession from './useVoiceSession';
 import BnexusVoiceOverlay from './BnexusVoice';
+import Markdown from './studio/Markdown';
 import './bnexus.css';
 
 // The personal memory fields the user can edit. The server also learns a few of
@@ -655,7 +656,7 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
           )}
           {messages.map((m, i) => (
             <div key={i} className={m.role === 'user' ? 'msg user' : 'msg ai'}>
-              {m.content}
+              {m.role === 'user' ? m.content : <Markdown>{m.content || ''}</Markdown>}
               {m.meta && <AssistantMeta meta={m.meta} confirm={confirmAction} busy={acting === m.meta.pendingConfirmation?.id} />}
             </div>
           ))}
@@ -667,7 +668,7 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
           )}
           {streaming && streaming.text && (
             <div className="msg ai">
-              {streaming.text}
+              <Markdown>{streaming.text}</Markdown>
               <span className="bnexus-caret" />
               {streaming.meta && <AssistantMeta meta={streaming.meta} confirm={confirmAction} />}
             </div>
@@ -899,11 +900,11 @@ function fallbackActions(userType) {
 function AssistantMeta({ meta, confirm, busy }) {
   return (
     <div className="bnexus-meta">
-      {meta.offlineNote && <p className="bnexus-offline-note">{meta.offlineNote}</p>}
+      {meta.offlineNote && <p className="bnexus-offline-note"><Markdown inline>{meta.offlineNote}</Markdown></p>}
       {(meta.blocks || []).map((block, i) => <Block key={i} block={block} />)}
       {meta.pendingConfirmation && (
         <div className="bnexus-confirm">
-          <p>{meta.pendingConfirmation.summary}</p>
+          <p><Markdown inline>{meta.pendingConfirmation.summary}</Markdown></p>
           <button
             className="btn btn-primary btn-sm"
             disabled={busy}
@@ -933,12 +934,12 @@ function Block({ block }) {
     case 'table':
       return (
         <div className="bnexus-table-wrap">
-          {block.title && <h5>{block.title}</h5>}
+          {block.title && <h5><Markdown inline>{block.title}</Markdown></h5>}
           <table className="bnexus-table">
-            <thead><tr>{(block.columns || []).map((c, i) => <th key={i}>{c}</th>)}</tr></thead>
+            <thead><tr>{(block.columns || []).map((c, i) => <th key={i}><Markdown inline>{c}</Markdown></th>)}</tr></thead>
             <tbody>
               {(block.rows || []).map((row, i) => (
-                <tr key={i}>{(row || []).map((cell, j) => <td key={j}>{cell}</td>)}</tr>
+                <tr key={i}>{(row || []).map((cell, j) => <td key={j}><Markdown inline>{cell}</Markdown></td>)}</tr>
               ))}
             </tbody>
           </table>
@@ -947,35 +948,35 @@ function Block({ block }) {
     case 'insight':
       return (
         <div className={`bnexus-insight tone-${block.tone || 'info'}`}>
-          {block.title && <strong>{block.title}</strong>}
-          {(block.lines || []).map((line, i) => <p key={i}>{line}</p>)}
+          {block.title && <strong><Markdown inline>{block.title}</Markdown></strong>}
+          {(block.lines || []).map((line, i) => <p key={i}><Markdown inline>{line}</Markdown></p>)}
         </div>
       );
     case 'denied':
       return (
         <div className="bnexus-denied">
-          {block.title && <strong>{block.title}</strong>}
-          <p>{block.body}</p>
+          {block.title && <strong><Markdown inline>{block.title}</Markdown></strong>}
+          <p><Markdown inline>{block.body}</Markdown></p>
         </div>
       );
     case 'guide':
       return (
         <div className="bnexus-guide">
-          {block.title && <strong>{block.title}</strong>}
-          {String(block.body || '').split('\n').filter(Boolean).map((line, i) => <p key={i}>{line}</p>)}
+          {block.title && <strong><Markdown inline>{block.title}</Markdown></strong>}
+          {String(block.body || '').split('\n').filter(Boolean).map((line, i) => <p key={i}><Markdown inline>{line}</Markdown></p>)}
         </div>
       );
     case 'report':
       return (
         <div className="bnexus-report">
-          {block.title && <strong>{block.title}</strong>}
+          {block.title && <strong><Markdown inline>{block.title}</Markdown></strong>}
           <p className="bnexus-report-meta">
             {[block.role, block.generatedAt ? new Date(block.generatedAt).toLocaleString() : ''].filter(Boolean).join(' · ')}
           </p>
           {(block.sections || []).map((section, i) => (
             <section key={i} className="bnexus-report-section">
-              <h6>{section.title}</h6>
-              {section.summary && <p>{section.summary}</p>}
+              <h6><Markdown inline>{section.title}</Markdown></h6>
+              {section.summary && <p><Markdown inline>{section.summary}</Markdown></p>}
               {(section.blocks || []).map((b, j) => <Block key={j} block={b} />)}
             </section>
           ))}
@@ -984,8 +985,8 @@ function Block({ block }) {
     case 'action':
       return (
         <div className="bnexus-action">
-          {block.title && <strong>{block.title}</strong>}
-          <p>{block.body}</p>
+          {block.title && <strong><Markdown inline>{block.title}</Markdown></strong>}
+          <p><Markdown inline>{block.body}</Markdown></p>
           {(block.actions || []).map((a, i) => ['link', 'download'].includes(a.kind) ? (
             <a
               key={i}

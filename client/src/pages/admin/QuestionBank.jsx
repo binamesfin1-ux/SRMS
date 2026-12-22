@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import api from '../../api';
 import RowMenu from '../../components/ui/RowMenu';
+import Markdown from '../../components/studio/Markdown';
 import '../pages.css';
 
 // Browse and manage the school's reusable question pool. Teachers reach this
@@ -335,10 +336,10 @@ export default function QuestionBank({ subjects = [], defaultSubjectId = '', def
                       )}
                     </div>
                 </div>
-                <p style={{ fontSize: 13, margin: 0 }}>{q.questionText}</p>
+                <p style={{ fontSize: 13, margin: 0 }}><Markdown inline>{q.questionText}</Markdown></p>
                 {q.questionType === 'mcq' && (q.options || []).length > 0 && (
                   <div className="text-muted" style={{ fontSize: 12, marginTop: 4 }}>
-                    {q.options.map((o, i) => `${String.fromCharCode(65 + i)}) ${o}`).join('   ')}
+                    <Markdown inline>{q.options.map((o, i) => `${String.fromCharCode(65 + i)}) ${o}`).join('   ')}</Markdown>
                   </div>
                 )}
               </div>

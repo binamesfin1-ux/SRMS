@@ -10,7 +10,8 @@ const {
   getUserPreferredModel,
   summarizeText,
   translateText,
-  activeProvider
+  activeProvider,
+  MATH_FORMAT_RULE
 } = require('../services/ai');
 const { Subject, ExamSchedule, StudyItem } = require('../models');
 
@@ -98,6 +99,7 @@ Subject: ${subject}${grade ? `\nGrade level: ${grade}` : ''}
 Topic: ${topic || subject}
 Difficulty: ${difficulty || 'medium'}
 Each flashcard has a concise question or term on the front and a clear answer or explanation on the back.
+${MATH_FORMAT_RULE}
 Respond with ONLY a JSON array, no prose and no markdown fence:
 [{"front":"...","back":"..."}]`;
 }
@@ -110,6 +112,7 @@ Topics to revise: ${topics || subject}
 Areas the student finds difficult: ${difficult || 'mixed'}
 ${examDate ? `Exam date: ${examDate}` : 'No exam date given.'}
 Available study time: ${minutes ? `${minutes} minutes total` : 'a few hours across the week'}
+${MATH_FORMAT_RULE}
 Respond with ONLY valid JSON, no prose and no markdown fence:
 {"title":"...","days":[{"label":"Day 1 - ...","focus":"...","tasks":["..."]}],"tips":["..."]}
 Use at most 7 days. Be specific and encouraging. Do not promise guaranteed results.`;
@@ -122,6 +125,7 @@ Subject: ${subject}${grade ? `\nGrade level: ${grade}` : ''}
 Topic: ${topic || subject}
 Objective: ${objective || 'understand the topic well'}
 Time available: ${minutes || 30} minutes
+${MATH_FORMAT_RULE}
 Respond with ONLY valid JSON, no prose and no markdown fence:
 {"objective":"...","outline":["..."],"checkpoints":[{"question":"...","hint":"..."}],"nextSteps":["..."]}
 Give 3 to 5 outline points and 2 to 4 checkpoints.`;
@@ -133,6 +137,7 @@ Subject: ${subject}${grade ? `\nGrade level: ${grade}` : ''}
 Original question: ${question}
 Student's attempt: ${attempt}
 ${expected ? `Expected answer: ${expected}` : ''}
+${MATH_FORMAT_RULE}
 Write a short analysis in markdown with these headings:
 ### Where the confusion likely is
 ### The concept to revisit

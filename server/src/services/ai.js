@@ -679,6 +679,11 @@ function examTopics(input) {
   return out;
 }
 
+// Shared instruction for every prompt that can produce maths or science text.
+// The client renders LaTeX with KaTeX, but only when the model wraps formulas in
+// standard delimiters instead of leaving commands like \text{} or ^ bare.
+const MATH_FORMAT_RULE = 'For any mathematics, science formula or unit, use standard LaTeX wrapped in $...$ for inline expressions (e.g. $8\\text{ m}^3/\\text{min}$, $x^2 + 1$) and $$...$$ for display equations. Never leave LaTeX commands or carets outside math delimiters.';
+
 function clipReference(value, max) {
   const text = String(value == null ? '' : value).trim();
   if (!text) return '';
@@ -728,6 +733,7 @@ function buildExamQuestionPrompt({
     '- exactly 1 correct option',
     '- Age-appropriate content, no duplicate options and no duplicate questions',
     '- Provide "correct_index" (0-3) and "correct_answer" (the exact option text)',
+    `- ${MATH_FORMAT_RULE}`,
     '- Respond ONLY as a valid JSON array:',
     '[{"question_text":"...","options":["a","b","c","d"],"correct_index":0,"correct_answer":"exact option text","points":1}]'
   );
@@ -896,6 +902,7 @@ Rules:
 - 15-minute breaks every 2 hours
 - Max 8 hours per day
 - Higher difficulty = more revision time
+- ${MATH_FORMAT_RULE}
 Return ONLY an HTML table with inline styles. Columns: Day | Time | Subject | Topic/Pages | Duration.`;
   const result = await queryOllama(prompt, model, { timeout: 90000 });
   if (!result) return null;
@@ -979,6 +986,7 @@ Requirements:
 - A bullet list of 3 concrete recommendations for the family (e.g. increase study time in weakest subjects, attend tutorials, consult specific teachers)
 - Mention the weakest and strongest subjects by name
 - Keep tone warm and supportive; avoid jargon
+- ${MATH_FORMAT_RULE}
 - Return plain text with a "Recommendations:" line followed by bullet points (- )`;
   const raw = await queryOllama(prompt, model, { timeout: 90000, numPredict: 500 });
   if (!raw || !raw.trim()) return null;
@@ -1103,6 +1111,7 @@ async function generatePracticeQuiz({
     '- Do not repeat a question',
     '- "correct_index" is 0-based: 0 = first option, 1 = second, 2 = third, 3 = fourth',
     '- "explanation" is one short sentence on why the answer is right',
+    `- ${MATH_FORMAT_RULE}`,
     `- Stay strictly on the topic "${topic}"`
   );
 
@@ -1239,7 +1248,8 @@ async function buildTutorPrompt({ subject, grade, question, mode = 'explain', hi
 Subject: ${subject}${grade ? `\nGrade level: ${grade}` : ''}
 Task: ${task}
 You can also gently guide the student on using EduOS (Study Planner, Practice Quiz, AI Tutor, Exam History, Report Card) when it helps their question.
-Keep the answer under 200 words.${ctx ? `\n\nEarlier in the conversation:\n${ctx}` : ''}${profileBlock}
+Keep the answer under 200 words.
+${MATH_FORMAT_RULE}${ctx ? `\n\nEarlier in the conversation:\n${ctx}` : ''}${profileBlock}
 
 Student: ${question}
 Bnexus:`;
@@ -1266,6 +1276,7 @@ async function summarizeText({ text, style = 'summary', model }) {
   };
   const brief = styles[style] || styles.summary;
   const prompt = `Rewrite the following school notes as ${brief}. Keep names and key facts accurate.
+${MATH_FORMAT_RULE}
 \nNotes:\n${text.slice(0, 3000)}\n\nOutput:`;
   const reply = await queryOllama(prompt, model, { numPredict: 350, timeout: 90000 });
   return reply ? reply.trim() : null;
@@ -1280,7 +1291,8 @@ Topic: ${topic}
 Duration: ${mins} minutes
 
 Return ONLY an HTML table with inline styles, columns: Stage | Time | Activity | Materials.
-Include stages: Objectives, Introduction, Main activity, Practice, Wrap-up. Keep each activity one short sentence.`;
+Include stages: Objectives, Introduction, Main activity, Practice, Wrap-up. Keep each activity one short sentence.
+${MATH_FORMAT_RULE}`;
 
   const result = await queryOllama(prompt, model, { numPredict: 700, timeout: 90000 });
   if (!result) return null;
@@ -1293,6 +1305,7 @@ async function gradeFeedback({ question, studentAnswer, rubric, model }) {
 Question: ${question || 'N/A'}
 Student's answer: ${studentAnswer || '(blank)'}
 Marking guide: ${rubric ? rubric : 'Generic: 0-10 marks, correct main idea, correct reasoning, clear writing.'}
+${MATH_FORMAT_RULE}
 
 Respond ONLY as valid JSON:
 {"score":0-10,"strengths":"one short sentence","improvements":"one short sentence","suggestion":"one short actionable tip"}`;
@@ -1333,7 +1346,8 @@ ${statsText}
 Task: ${focus === 'atrisk'
     ? 'List up to 5 students most at risk and, for each, one short reason and one short suggested action.'
     : 'Write 3 short observations (one sentence each) and one actionable recommendation for the school.'}
-Keep it short and practical. Use plain bullet lines starting with "- ".`;
+Keep it short and practical. Use plain bullet lines starting with "- ".
+${MATH_FORMAT_RULE}`;
 
   const reply = await queryOllama(prompt, model, { numPredict: 400, timeout: 90000 });
   return reply ? reply.trim() : null;
@@ -1355,6 +1369,7 @@ module.exports = {
   moderateMessage,
   generateMCQQuestions,
   examTopics,
+  MATH_FORMAT_RULE,
   buildExamQuestionPrompt,
   normalizeGeneratedExamQuestions,
   generatePracticeQuiz,

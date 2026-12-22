@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import Icon from '../../../components/Icon';
+import Markdown from '../../../components/studio/Markdown';
 import api from '../../../api';
 import './examOversight.css';
 
@@ -108,7 +109,7 @@ export default function ExamDetailDrawer({ examId, onClose }) {
                   {questions.map((q, idx) => (
                     <div className="exam-ov-list__item" key={q._id || idx}>
                       <div className="exam-ov-card__item-text">
-                        <span className="exam-ov-card__item-title">Q{idx + 1}. {q.questionText?.slice(0, 140)}{q.questionText?.length > 140 ? '…' : ''}</span>
+                        <span className="exam-ov-card__item-title">Q{idx + 1}. <Markdown inline>{q.questionText}</Markdown></span>
                         <span className="exam-ov-card__item-sub">{q.questionType} · {q.points} pt(s) · {q.difficultyBand || 'difficulty unmeasured'}</span>
                       </div>
                       <span className="exam-ov-chip exam-ov-chip--gray">{q.options?.length || 0} options</span>

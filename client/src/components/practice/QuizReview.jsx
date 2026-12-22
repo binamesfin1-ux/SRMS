@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import Icon from '../Icon';
+import Markdown from '../studio/Markdown';
 import '../../pages/student/practiceQuiz.css';
 
 const OPTION_KEYS = ['A', 'B', 'C', 'D', 'E', 'F'];
@@ -137,7 +138,7 @@ export default function QuizReview({
           <div className="pa-review-question">
             <span className="pa-question-number">Q{rows.findIndex((r) => r.q._id === q._id) + 1}</span>
             <div>
-              <h4>{q.questionText}</h4>
+              <h4><Markdown inline>{q.questionText}</Markdown></h4>
               <span className={`pa-chip ${correct ? 'pa-chip-success' : unanswered ? 'pa-chip-soft' : 'pa-chip-danger'}`}>
                 {correct ? 'Correct' : unanswered ? 'Unanswered' : 'Incorrect'}
               </span>
@@ -151,7 +152,7 @@ export default function QuizReview({
               return (
                 <div key={`${q._id}-${oi}`} className={`pq-option pa-review-option${cls}`}>
                   <span className="pq-option-key">{OPTION_KEYS[oi] || oi + 1}</span>
-                  <span>{option}</span>
+                  <span><Markdown inline>{option}</Markdown></span>
                   {isRight && <strong>Correct answer</strong>}
                   {isPicked && !isRight && <strong>Your answer</strong>}
                 </div>
@@ -160,7 +161,7 @@ export default function QuizReview({
           </div>
           {q.explanation && (
             <div className="pq-explanation">
-              <strong>Why:</strong> {q.explanation}
+              <strong>Why:</strong> <Markdown inline>{q.explanation}</Markdown>
             </div>
           )}
         </div>

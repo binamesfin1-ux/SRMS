@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Icon from '../Icon';
 import Modal from '../ui/Modal';
+import Markdown from '../studio/Markdown';
 import '../../pages/student/practiceQuiz.css';
 
 const OPTION_KEYS = ['A', 'B', 'C', 'D', 'E', 'F'];
@@ -207,7 +208,7 @@ export default function QuizPlayer({
                 {marked.has(String(current?._id)) ? 'Marked for review' : 'Mark for review'}
               </button>
             </div>
-            <h3 className="pa-question-text">{current?.questionText}</h3>
+            <h3 className="pa-question-text"><Markdown inline>{current?.questionText || ''}</Markdown></h3>
             <div className="pa-options">
               {(current?.options || []).map((option, oi) => {
                 const selected = picks[current._id] === oi;
@@ -221,7 +222,7 @@ export default function QuizPlayer({
                     disabled={busy || remaining === 0}
                   >
                     <span className="pq-option-key">{OPTION_KEYS[oi] || oi + 1}</span>
-                    <span>{option}</span>
+                    <span><Markdown inline>{option}</Markdown></span>
                     {selected && <Icon name="checkCircle" size={17} />}
                   </button>
                 );

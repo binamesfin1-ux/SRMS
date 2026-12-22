@@ -297,7 +297,7 @@ function FlashcardDeck({ cards, onSave }) {
       </div>
       <button type="button" className={`studio-flash-card${flipped ? ' is-flipped' : ''}`} onClick={() => setFlipped(f => !f)}>
         <span className="studio-flash-label">{flipped ? 'Answer' : 'Question'}</span>
-        <span className="studio-flash-text">{flipped ? card.back : card.front}</span>
+        <span className="studio-flash-text"><Markdown inline>{flipped ? card.back : card.front}</Markdown></span>
         <span className="studio-flash-tap">Tap to {flipped ? 'hide' : 'reveal'}</span>
       </button>
       <div className="studio-flash-controls">
@@ -320,17 +320,17 @@ function FlashcardDeck({ cards, onSave }) {
 function ExamPlan({ plan, onSave }) {
   return (
     <div className="studio-tool-result">
-      <h4 style={{ marginTop: 0 }}>{plan.title}</h4>
+      <h4 style={{ marginTop: 0 }}><Markdown inline>{plan.title}</Markdown></h4>
       <div className="studio-plan">
         {(plan.days || []).map((d, i) => (
           <div className="studio-plan-day" key={i}>
-            <div className="studio-plan-day-head"><strong>{d.label}</strong>{d.focus && <span>{d.focus}</span>}</div>
-            <ul>{d.tasks.map((t, j) => <li key={j}>{t}</li>)}</ul>
+            <div className="studio-plan-day-head"><strong><Markdown inline>{d.label}</Markdown></strong>{d.focus && <span><Markdown inline>{d.focus}</Markdown></span>}</div>
+            <ul>{d.tasks.map((t, j) => <li key={j}><Markdown inline>{t}</Markdown></li>)}</ul>
           </div>
         ))}
       </div>
       {(plan.tips || []).length > 0 && (
-        <ul className="studio-plan-tips">{plan.tips.map((t, i) => <li key={i}>{t}</li>)}</ul>
+        <ul className="studio-plan-tips">{plan.tips.map((t, i) => <li key={i}><Markdown inline>{t}</Markdown></li>)}</ul>
       )}
       <p className="text-muted" style={{ fontSize: 12 }}>This plan is a study aid, not a guarantee. You can also build one in your Academic Planner.</p>
       <button type="button" className="btn btn-outline btn-sm" onClick={onSave}><Icon name="star" size={13} /> Save plan</button>
@@ -342,11 +342,11 @@ function StudySession({ session }) {
   const [revealed, setRevealed] = useState({});
   return (
     <div className="studio-tool-result">
-      {session.objective && <p><strong>Goal:</strong> {session.objective}</p>}
+      {session.objective && <p><strong>Goal:</strong> <Markdown inline>{session.objective}</Markdown></p>}
       {session.outline?.length > 0 && (
         <>
           <h5>Session outline</h5>
-          <ol>{session.outline.map((o, i) => <li key={i}>{o}</li>)}</ol>
+          <ol>{session.outline.map((o, i) => <li key={i}><Markdown inline>{o}</Markdown></li>)}</ol>
         </>
       )}
       {session.checkpoints?.length > 0 && (
@@ -355,8 +355,8 @@ function StudySession({ session }) {
           <div className="studio-checkpoints">
             {session.checkpoints.map((c, i) => (
               <div className="studio-checkpoint" key={i}>
-                <p>{c.question}</p>
-                {revealed[i] ? <p className="text-muted">{c.hint}</p> : (
+                <p><Markdown inline>{c.question}</Markdown></p>
+                {revealed[i] ? <p className="text-muted"><Markdown inline>{c.hint}</Markdown></p> : (
                   <button type="button" className="btn btn-ghost btn-sm" onClick={() => setRevealed(r => ({ ...r, [i]: true }))}>Show hint</button>
                 )}
               </div>
@@ -367,7 +367,7 @@ function StudySession({ session }) {
       {session.nextSteps?.length > 0 && (
         <>
           <h5>Recommended next steps</h5>
-          <ul>{session.nextSteps.map((n, i) => <li key={i}>{n}</li>)}</ul>
+          <ul>{session.nextSteps.map((n, i) => <li key={i}><Markdown inline>{n}</Markdown></li>)}</ul>
         </>
       )}
     </div>
@@ -440,11 +440,11 @@ function QuizRunner({ subject, topic, difficulty, count, model, setBusy, onSaved
         <h4>{quiz.topic || quiz.subject} quiz</h4>
         {quiz.questions.map((q, i) => (
           <div className="studio-quiz-q" key={q._id || i}>
-            <p>{i + 1}. {q.questionText}</p>
+            <p>{i + 1}. <Markdown inline>{q.questionText}</Markdown></p>
             {(q.options || []).map((opt, j) => (
               <label key={j} className={`studio-quiz-opt${answers[q._id] === j ? ' is-picked' : ''}`}>
                 <input type="radio" name={`q_${q._id}`} checked={answers[q._id] === j} onChange={() => setAnswers(a => ({ ...a, [q._id]: j }))} />
-                <span>{opt}</span>
+                <span><Markdown inline>{opt}</Markdown></span>
               </label>
             ))}
           </div>
@@ -465,12 +465,12 @@ function QuizRunner({ subject, topic, difficulty, count, model, setBusy, onSaved
         <p className="text-muted" style={{ fontSize: 12 }}>Practice only — this never changes your official marks.</p>
         {graded.quiz?.questions?.map((q, i) => (
           <div className="studio-quiz-q" key={q._id || i}>
-            <p>{i + 1}. {q.questionText}</p>
+            <p>{i + 1}. <Markdown inline>{q.questionText}</Markdown></p>
             {(q.options || []).map((opt, j) => {
               const cls = j === q.correctIndex ? ' is-correct' : (graded.quiz.questions[i] && answers[q._id] === j ? ' is-wrong' : '');
-              return <div key={j} className={`studio-quiz-opt${cls}`}>{opt}</div>;
+              return <div key={j} className={`studio-quiz-opt${cls}`}><Markdown inline>{opt}</Markdown></div>;
             })}
-            {q.explanation && <p className="studio-quiz-exp"><strong>Why:</strong> {q.explanation}</p>}
+            {q.explanation && <p className="studio-quiz-exp"><strong>Why:</strong> <Markdown inline>{q.explanation}</Markdown></p>}
           </div>
         ))}
         <div className="studio-tool-actions">

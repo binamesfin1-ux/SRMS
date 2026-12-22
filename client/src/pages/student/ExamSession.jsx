@@ -4,6 +4,7 @@ import api, { WS_URL } from '../../api';
 import { useAuth } from '../../context/AuthContext';
 import ExamCalculator from '../../components/ExamCalculator';
 import CalculatorUnlock from '../../components/CalculatorUnlock';
+import Markdown from '../../components/studio/Markdown';
 import {
   setExamActive,
   markShellAlive,
@@ -619,20 +620,20 @@ export default function ExamSession() {
           </div>
           {data.reference.content && (
             <div style={{
-              whiteSpace: 'pre-wrap', lineHeight: 1.7, fontSize: 14,
+              lineHeight: 1.7, fontSize: 14,
               background: 'rgba(148,163,184,.12)', borderRadius: 8, padding: '12px 16px'
             }}>
-              {data.reference.content}
+              <Markdown>{data.reference.content}</Markdown>
             </div>
           )}
           {data.reference.constants && (
             <div style={{
               marginTop: data.reference.content ? 12 : 0,
-              whiteSpace: 'pre-wrap', lineHeight: 1.7, fontSize: 14,
+              lineHeight: 1.7, fontSize: 14,
               fontFamily: 'monospace', background: 'rgba(148,163,184,.12)',
               borderRadius: 8, padding: '12px 16px'
             }}>
-              {data.reference.constants}
+              <Markdown>{data.reference.constants}</Markdown>
             </div>
           )}
         </section>
@@ -648,7 +649,7 @@ export default function ExamSession() {
               }}>
                 {idx + 1}
               </div>
-              <div style={{ fontWeight: 600, fontSize: 15, flex: 1 }}>{q.questionText}</div>
+              <div style={{ fontWeight: 600, fontSize: 15, flex: 1 }}><Markdown inline>{q.questionText}</Markdown></div>
               <span className="tag tag-blue">{q.points} {q.points === 1 ? 'pt' : 'pts'}</span>
             </div>
 
@@ -680,7 +681,7 @@ export default function ExamSession() {
                     }}>
                       {letter}
                     </div>
-                    <span style={{ color: selected ? 'var(--text-main)' : 'var(--text-muted)' }}>{opt}</span>
+                    <span style={{ color: selected ? 'var(--text-main)' : 'var(--text-muted)' }}><Markdown inline>{opt}</Markdown></span>
                   </label>
                 );
               })}

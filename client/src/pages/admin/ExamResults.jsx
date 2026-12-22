@@ -2,6 +2,7 @@ import { useState, useEffect, Fragment } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import api from '../../api';
 import { useRoleFlags } from '../../utils/portal';
+import Markdown from '../../components/studio/Markdown';
 import '../pages.css';
 
 export default function ExamResults() {
@@ -174,7 +175,7 @@ export default function ExamResults() {
                                         border: '1px solid var(--card-border)', borderRadius: 10, padding: 12
                                       }}>
                                         <div className="flex items-center gap-3 mb-2">
-                                          <span style={{ fontWeight: 600, fontSize: 14, flex: 1 }}>{qi + 1}. {rev.question.questionText}</span>
+                                          <span style={{ fontWeight: 600, fontSize: 14, flex: 1 }}>{qi + 1}. <Markdown inline>{rev.question.questionText}</Markdown></span>
                                           <span className={`tag ${rev.isCorrect ? 'tag-green' : 'tag-red'}`}>
                                             {rev.isCorrect ? `+${rev.pointsEarned || 0}` : '+0'}
                                           </span>
@@ -191,13 +192,13 @@ export default function ExamResults() {
                                           if (isChosen && isCorrectOpt) { label = <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--accent)', marginLeft: 8 }}>✓ CHOSEN & CORRECT</span>; }
                                           return (
                                             <div key={oi} style={{ padding: '7px 12px', borderRadius: 8, fontSize: 13, background: bg, border: `1px solid ${border}` }}>
-                                              <span style={{ fontWeight: 600 }}>{letter}.</span> {opt} {label}
+                                              <span style={{ fontWeight: 600 }}>{letter}.</span> <Markdown inline>{opt}</Markdown> {label}
                                             </div>
                                           );
                                         }) : (
                                           <div style={{ fontSize: 13, marginLeft: 4 }}>
-                                            <div className="text-muted">Student's answer: <b>{answered ? rev.myAnswer : 'Not answered'}</b></div>
-                                            <div className="text-muted">Correct answer: <b>{String(rev.question.correctAnswer)}</b></div>
+                                            <div className="text-muted">Student's answer: <b>{answered ? <Markdown inline>{String(rev.myAnswer)}</Markdown> : 'Not answered'}</b></div>
+                                            <div className="text-muted">Correct answer: <b><Markdown inline>{String(rev.question.correctAnswer)}</Markdown></b></div>
                                           </div>
                                         )}
                                         {!answered && opts.length > 0 && (

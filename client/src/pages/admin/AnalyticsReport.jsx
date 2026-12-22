@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import api from '../../api';
 import { useRoleFlags } from '../../utils/portal';
 import Icon from '../../components/Icon';
+import Markdown from '../../components/studio/Markdown';
 import Modal from '../../components/ui/Modal';
 import '../pages.css';
 import '../../components/charts.css';
@@ -1412,16 +1413,16 @@ export default function AnalyticsReport() {
                     </div>
                     <div className={`ar-ai-layout${narrativeHasSide ? '' : ' is-single'}`}>
                       <div className="ar-ai-lead">
-                        {narrative.summary && <p className="ar-ai-summary">{narrative.summary}</p>}
+                        {narrative.summary && <p className="ar-ai-summary"><Markdown inline>{narrative.summary}</Markdown></p>}
                         {recommendationLines.length > 0 && (
                           <div className="ar-ai-recommendation">
                             <div className="ar-ai-block-title"><Icon name="sparkles" size={15} /> What to do next</div>
                             {recommendationLines.length > 1 ? (
                               <ol className="ar-ai-steps">
-                                {recommendationLines.map((line, index) => <li key={`step-${index}`}>{line}</li>)}
+                                {recommendationLines.map((line, index) => <li key={`step-${index}`}><Markdown inline>{line}</Markdown></li>)}
                               </ol>
                             ) : (
-                              <p>{recommendationLines[0]}</p>
+                              <p><Markdown inline>{recommendationLines[0]}</Markdown></p>
                             )}
                           </div>
                         )}
@@ -1431,13 +1432,13 @@ export default function AnalyticsReport() {
                           {narrative.strengths && (
                             <div className="ar-ai-block ar-ai-strengths">
                               <div className="ar-ai-block-title"><Icon name="checkCircle" size={15} /> Strengths</div>
-                              <p>{narrative.strengths}</p>
+                              <p><Markdown inline>{narrative.strengths}</Markdown></p>
                             </div>
                           )}
                           {narrative.concerns && (
                             <div className="ar-ai-block ar-ai-concerns">
                               <div className="ar-ai-block-title"><Icon name="alertTriangle" size={15} /> Concerns</div>
-                              <p>{narrative.concerns}</p>
+                              <p><Markdown inline>{narrative.concerns}</Markdown></p>
                             </div>
                           )}
                         </div>

@@ -458,7 +458,7 @@ function SavedView({ item }) {
       {cards?.length ? (
         <ul className="studio-saved-cards">
           {cards.map((c, i) => (
-            <li key={i}><strong>{c.front}</strong><span>{c.back}</span></li>
+            <li key={i}><strong><Markdown inline>{c.front}</Markdown></strong><span><Markdown inline>{c.back}</Markdown></span></li>
           ))}
         </ul>
       ) : item.body ? (

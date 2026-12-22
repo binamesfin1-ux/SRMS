@@ -3,6 +3,8 @@ import api from '../../api';
 import { useAuth } from '../../context/AuthContext';
 import BnexusChat from '../../components/BnexusChat';
 import ModelSelector from '../../components/ModelSelector';
+import Markdown from '../../components/studio/Markdown';
+import HtmlMath from '../../components/HtmlMath';
 import { sanitizeHtml } from '../../utils/sanitizeHtml';
 import '../pages.css';
 
@@ -152,7 +154,7 @@ export default function AITools() {
           </div>
           {lpTable && (
             <>
-              <div style={{ marginTop: 16 }} dangerouslySetInnerHTML={{ __html: sanitizeHtml(lpTable) }} />
+              <div style={{ marginTop: 16 }}><HtmlMath html={sanitizeHtml(lpTable)} /></div>
               <button className="btn btn-outline btn-sm" style={{ marginTop: 12 }} onClick={() => downloadHtml(lpTable, 'lesson-plan.html')}>Download as HTML</button>
             </>
           )}
@@ -187,9 +189,9 @@ export default function AITools() {
                 <span style={{ opacity: .7 }}>Suggested score</span>
                 <strong>{fbOut.score}/10</strong>
               </div>
-              <div className="ai-fb-row"><span style={{ opacity: .7 }}>Strengths</span><span>{fbOut.strengths}</span></div>
-              <div className="ai-fb-row"><span style={{ opacity: .7 }}>Improve</span><span>{fbOut.improvements}</span></div>
-              <div className="ai-fb-row"><span style={{ opacity: .7 }}>Suggestion</span><span>{fbOut.suggestion}</span></div>
+              <div className="ai-fb-row"><span style={{ opacity: .7 }}>Strengths</span><span><Markdown inline>{fbOut.strengths}</Markdown></span></div>
+              <div className="ai-fb-row"><span style={{ opacity: .7 }}>Improve</span><span><Markdown inline>{fbOut.improvements}</Markdown></span></div>
+              <div className="ai-fb-row"><span style={{ opacity: .7 }}>Suggestion</span><span><Markdown inline>{fbOut.suggestion}</Markdown></span></div>
             </div>
           )}
         </div>
@@ -225,8 +227,8 @@ export default function AITools() {
             </button>
           </div>
           {inOut && (
-            <div style={{ marginTop: 16, padding: 14, borderRadius: 10, background: 'rgba(255,255,255,.06)', fontSize: 14, lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
-              {inOut}
+            <div style={{ marginTop: 16, padding: 14, borderRadius: 10, background: 'rgba(255,255,255,.06)', fontSize: 14, lineHeight: 1.6 }}>
+              <Markdown>{inOut}</Markdown>
             </div>
           )}
         </div>

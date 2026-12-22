@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import api from '../../api';
+import Markdown from '../../components/studio/Markdown';
 import '../pages.css';
 
 export default function ExamResult() {
@@ -99,7 +100,7 @@ export default function ExamResult() {
                 }}>
                   {correct ? '✓' : '✗'}
                 </div>
-                <div style={{ fontWeight: 600, fontSize: 14, flex: 1 }}>{q.questionText}</div>
+                <div style={{ fontWeight: 600, fontSize: 14, flex: 1 }}><Markdown inline>{q.questionText}</Markdown></div>
                 <span className={`tag ${correct ? 'tag-green' : 'tag-red'}`}>
                   {correct ? `+${r.pointsEarned || 0}` : `+0`}
                 </span>
@@ -134,7 +135,7 @@ export default function ExamResult() {
                         padding: '8px 12px', borderRadius: 8, fontSize: 13,
                         background: bg, border: `1px solid ${border}`
                       }}>
-                        <span style={{ fontWeight: 600 }}>{letter}.</span> {opt}{label}
+                        <span style={{ fontWeight: 600 }}>{letter}.</span> <Markdown inline>{opt}</Markdown>{label}
                       </div>
                     );
                   })}
@@ -145,13 +146,13 @@ export default function ExamResult() {
                 <div style={{ marginLeft: 44, fontSize: 13 }}>
                   <div className="text-muted" style={{ marginBottom: 4 }}>Your Answer:</div>
                   <div style={{ padding: '8px 12px', background: correct ? 'rgba(16,185,129,.1)' : 'rgba(239,68,68,.1)', borderRadius: 8, border: `1px solid ${correct ? 'var(--accent)' : 'var(--danger)'}` }}>
-                    {r.myAnswer != null ? String(r.myAnswer) : 'Not answered'}
+                    {r.myAnswer != null ? <Markdown inline>{String(r.myAnswer)}</Markdown> : 'Not answered'}
                   </div>
                   {q.correctAnswer != null && (
                     <>
                       <div className="text-muted" style={{ marginTop: 8, marginBottom: 4 }}>Correct Answer:</div>
                       <div style={{ padding: '8px 12px', background: 'rgba(16,185,129,.1)', borderRadius: 8, border: '1px solid var(--accent)' }}>
-                        {String(q.correctAnswer)}
+                        <Markdown inline>{String(q.correctAnswer)}</Markdown>
                       </div>
                     </>
                   )}
