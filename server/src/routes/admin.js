@@ -4510,13 +4510,35 @@ router.get('/exams/:id/results', requireAdmin, academicDataOnly, async (req, res
     const exam = await Exam.findOne({ _id: req.params.id, schoolId: req.session.school_id });
     if (!exam) return res.status(404).json({ error: 'Not found' });
     const sessions = await ExamSession.find({ examId: exam._id, status: 'submitted' });
-    const students = await Student.find({ schoolId: req.session.school_id, studentId: { $in: sessions.map(s => s.studentId) } }).select(SENSITIVE_EXCLUDE);
+    const [students, questions, answerRows] = await Promise.all([
+      Student.find({ schoolId: req.session.school_id, studentId: { $in: sessions.map(s => s.studentId) } }).select(SENSITIVE_EXCLUDE),
+      ExamQuestion.find({ examId: exam._id }).select('_id').lean(),
+      ExamAnswer.find({ sessionId: { $in: sessions.map(s => s._id) } }).select('questionId sessionId isCorrect').lean()
+    ]);
     const passMark = await passMarkFor(req.session.school_id, exam.gradeLevel);
+    const maxMarks = Number(exam.maxMarks) > 0 ? Number(exam.maxMarks) : 10;
+    // Pass rules are stored as a percentage of the paper. The print sheet shows
+    // the raw threshold too (80% of a 10-mark paper is 8, of 50 is 40).
+    const passMarkRaw = Math.round(((Number(passMark) * maxMarks) / 100) * 100) / 100;
+    const questionCount = questions.length;
+    const questionIds = new Set(questions.map(q => String(q._id)));
+    const correctBySession = new Map();
+    for (const a of answerRows) {
+      // Ignore answers left behind for questions removed from the paper, so the
+      // count can never exceed the visible question total.
+      if (!questionIds.has(String(a.questionId))) continue;
+      const key = String(a.sessionId);
+      const prev = correctBySession.get(key) || { count: 0, seen: 0 };
+      prev.count += a.isCorrect ? 1 : 0;
+      prev.seen += 1;
+      correctBySession.set(key, prev);
+    }
     const studentMap = {};
     students.forEach(s => studentMap[s.studentId] = s);
     const results = sessions.map(s => {
       const st = studentMap[s.studentId] || null;
       const name = st ? `${st.firstName} ${st.lastName}` : s.studentId;
+      const answerTally = correctBySession.get(String(s._id));
       // Keep the nested session/student objects for older consumers while also
       // exposing the flat row shape the results tables render. Returning only
       // one shape is what left those tables blank for every staff role.
@@ -4531,12 +4553,15 @@ router.get('/exams/:id/results', requireAdmin, academicDataOnly, async (req, res
         section: st ? st.section || '' : '',
         status: s.status,
         score: s.score,
+        // null (not 0) when a legacy submitted session predates stored answers.
+        correctCount: answerTally ? answerTally.count : null,
+        questionCount,
         submittedAt: s.endTime || null,
         startedAt: s.startTime || null,
         cheatFlags: Number(s.cheatFlags) || 0
       };
     });
-    res.json({ exam, results, passMark });
+    res.json({ exam, results, passMark, passMarkRaw, maxMarks, questionCount });
   } catch (err) {
     console.error('[admin.js]', req.method, req.originalUrl, err);
     res.status(500).json({ error: 'Server error' });

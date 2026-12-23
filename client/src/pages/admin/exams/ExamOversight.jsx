@@ -61,6 +61,11 @@ function normalizePrintRow(r) {
   const name = r?.studentName || r?.name
     || [st.firstName, st.lastName].filter(Boolean).join(' ')
     || studentId;
+  const toCount = (v) => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
   return {
     ...r,
     sessionId: r?.sessionId || sess._id || '',
@@ -69,7 +74,9 @@ function normalizePrintRow(r) {
     grade: r?.grade ?? st.grade ?? null,
     section: r?.section ?? st.section ?? '',
     status: r?.status || sess.status || 'submitted',
-    score: r?.score ?? sess.score ?? null
+    score: r?.score ?? sess.score ?? null,
+    correctCount: toCount(r?.correctCount),
+    questionCount: toCount(r?.questionCount)
   };
 }
 
@@ -157,6 +164,8 @@ export default function ExamOversight() {
   const [printExamsLoading, setPrintExamsLoading] = useState(false);
   const [printExamResults, setPrintExamResults] = useState([]);
   const [printPassMark, setPrintPassMark] = useState(null);
+  const [printPassMarkRaw, setPrintPassMarkRaw] = useState(null);
+  const [printMaxMarks, setPrintMaxMarks] = useState(null);
   const [printLoading, setPrintLoading] = useState(false);
   const [printError, setPrintError] = useState('');
 
@@ -387,6 +396,8 @@ export default function ExamOversight() {
     if (activeTab !== 'print' || !printExam) {
       setPrintExamResults([]);
       setPrintPassMark(null);
+      setPrintPassMarkRaw(null);
+      setPrintMaxMarks(null);
       setPrintLoading(false);
       return undefined;
     }
@@ -395,6 +406,8 @@ export default function ExamOversight() {
     setPrintError('');
     setPrintExamResults([]);
     setPrintPassMark(null);
+    setPrintPassMarkRaw(null);
+    setPrintMaxMarks(null);
     api.get(`/admin/exams/${printExam}/results`)
       .then(res => {
         if (cancelled) return;
@@ -402,6 +415,12 @@ export default function ExamOversight() {
         const pm = res.data?.passMark ?? res.data?.exam?.passMark ?? null;
         const pmNum = pm == null ? null : Number(pm);
         setPrintPassMark(Number.isFinite(pmNum) ? pmNum : null);
+        const raw = res.data?.passMarkRaw;
+        const rawNum = raw == null ? null : Number(raw);
+        setPrintPassMarkRaw(Number.isFinite(rawNum) ? rawNum : null);
+        const mm = res.data?.maxMarks ?? res.data?.exam?.maxMarks ?? null;
+        const mmNum = mm == null ? null : Number(mm);
+        setPrintMaxMarks(Number.isFinite(mmNum) && mmNum > 0 ? mmNum : null);
       })
       .catch(e => {
         if (!cancelled) {
@@ -444,6 +463,16 @@ export default function ExamOversight() {
       return gradeMatches && String(r.section || '') === String(printSection);
     });
   }, [printExam, printSection, printExamResults, printGrade]);
+  // The school pass rule is a percentage (for example 80%). On a paper out of
+  // 10 that is 8 marks; on a paper out of 50 it is 40 marks. Keep the percentage
+  // comparison for pass/fail and show the raw threshold alongside it.
+  const printMax = printMaxMarks
+    ?? (Number(printSelectedExam?.maxMarks) > 0 ? Number(printSelectedExam.maxMarks) : null);
+  const fmtMark = (v) => {
+    if (v == null || !Number.isFinite(Number(v))) return '—';
+    const n = Math.round(Number(v) * 100) / 100;
+    return Number.isInteger(n) ? String(n) : String(n);
+  };
   const printStats = useMemo(() => {
     const scores = printResults
       .map(r => (r.score == null ? null : Number(r.score)))
@@ -455,6 +484,9 @@ export default function ExamOversight() {
     const passRate = passMark != null && scores.length ? (passed / scores.length) * 100 : null;
     const failRate = passRate != null ? 100 - passRate : null;
     const average = scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : null;
+    const passMarkRaw = printPassMarkRaw != null
+      ? printPassMarkRaw
+      : (passMark != null && printMax != null ? (passMark * printMax) / 100 : null);
     return {
       total,
       scored: scores.length,
@@ -465,9 +497,11 @@ export default function ExamOversight() {
       average,
       highest: scores.length ? Math.max(...scores) : null,
       lowest: scores.length ? Math.min(...scores) : null,
-      passMark
+      passMark,
+      passMarkRaw,
+      maxMarks: printMax
     };
-  }, [printResults, printPassMark]);
+  }, [printResults, printPassMark, printPassMarkRaw, printMax]);
   const fmtRate = (v) => (v == null || !Number.isFinite(Number(v)) ? '—' : `${Number(v).toFixed(1)}%`);
   const printExamLabel = (ex) => {
     const subject = ex.subject?.name
@@ -1191,7 +1225,10 @@ export default function ExamOversight() {
                 </p>
                 <p style={{ color: '#444', fontSize: 15, marginTop: 6 }}>
                   Grade {printGrade}{printSection ? ` · Section ${printSection}` : ''}
-                  {' · '}Pass mark {printStats.passMark != null ? `${printStats.passMark}%` : '—'}
+                  {' · '}Pass mark {printStats.passMarkRaw != null && printStats.maxMarks != null
+                    ? `${fmtMark(printStats.passMarkRaw)} / ${fmtMark(printStats.maxMarks)}`
+                    : '—'}
+                  {printStats.passMark != null ? ` (${fmtMark(printStats.passMark)}%)` : ''}
                 </p>
                 <p style={{ color: '#666', fontSize: 13, marginTop: 4 }}>
                   {currentAcademicYear ? `Academic Year ${currentAcademicYear} · ` : ''}Generated on {new Date().toLocaleDateString()}
@@ -1234,9 +1271,13 @@ export default function ExamOversight() {
                 <article className="print-stat" style={{ '--stat-accent': '#d97706', '--stat-bg': '#fffbeb' }}>
                   <div className="print-stat__label">Pass Mark</div>
                   <div className="print-stat__value" data-testid="print-stat-pass-mark">
-                    {printStats.passMark != null ? `${printStats.passMark}%` : '—'}
+                    {printStats.passMarkRaw != null && printStats.maxMarks != null
+                      ? `${fmtMark(printStats.passMarkRaw)} / ${fmtMark(printStats.maxMarks)}`
+                      : '—'}
                   </div>
-                  <div className="print-stat__hint">Grade {printGrade}</div>
+                  <div className="print-stat__hint">
+                    {printStats.passMark != null ? `${fmtMark(printStats.passMark)}% threshold` : 'Unavailable'} · out of {printStats.maxMarks != null ? fmtMark(printStats.maxMarks) : '—'}
+                  </div>
                 </article>
               </div>
 
@@ -1248,7 +1289,7 @@ export default function ExamOversight() {
                       <th style={{ textAlign: 'left', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Student Name</th>
                       <th style={{ textAlign: 'left', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Student ID</th>
                       <th style={{ textAlign: 'center', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Score (%)</th>
-                      <th style={{ textAlign: 'center', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Result</th>
+                      <th style={{ textAlign: 'center', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Correct Answers</th>
                       <th style={{ textAlign: 'center', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Status</th>
                     </tr>
                   </thead>
@@ -1274,20 +1315,13 @@ export default function ExamOversight() {
                               {pct != null ? `${pct}%` : '—'}
                             </span>
                           </td>
-                          <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', textAlign: 'center', background: rowBg }}>
-                            {isPass === null ? (
-                              <span className="print-result-badge" style={{ background: '#f1f5f9', color: '#475569' }}>—</span>
-                            ) : (
-                              <span
-                                className="print-result-badge"
-                                style={{
-                                  background: isPass ? '#16a34a' : '#dc2626',
-                                  color: '#fff'
-                                }}
-                              >
-                                {isPass ? 'PASS' : 'FAIL'}
-                              </span>
-                            )}
+                          <td
+                            data-testid={`print-correct-${r.studentId || i}`}
+                            style={{ padding: '10px 14px', border: '1px solid #dee2e6', color: '#111', textAlign: 'center', fontWeight: 700, background: rowBg }}
+                          >
+                            {r.correctCount != null && r.questionCount != null
+                              ? `${r.correctCount} / ${r.questionCount}`
+                              : '—'}
                           </td>
                           <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', color: '#111', textAlign: 'center', background: rowBg }}>
                             {r.status === 'submitted' ? 'Submitted' : (r.status || 'Submitted')}
@@ -1347,15 +1381,6 @@ export default function ExamOversight() {
               border-radius: 999px;
               font-size: 13px;
               font-weight: 800;
-            }
-            .print-result-badge {
-              display: inline-block;
-              min-width: 52px;
-              padding: 3px 10px;
-              border-radius: 999px;
-              font-size: 11px;
-              font-weight: 800;
-              letter-spacing: .04em;
             }
             @media print {
               body { background: #fff !important; }

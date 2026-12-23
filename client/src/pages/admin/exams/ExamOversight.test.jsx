@@ -34,6 +34,7 @@ const examRow = {
   _id: 'exam-1',
   title: 'Physics Midterm',
   gradeLevel: 11,
+  maxMarks: 10,
   status: 'active',
   academicYear: '2026/2027',
   createdBy: 'teacher-1',
@@ -84,12 +85,17 @@ beforeEach(() => {
       return Promise.resolve({
         data: {
           exam: examRow,
-          passMark: 75,
+          passMark: 80,
+          passMarkRaw: 8,
+          maxMarks: 10,
+          questionCount: 10,
           results: [
             {
               session: { _id: 'sess-1', score: 80, status: 'submitted' },
               student: { studentId: 'STU1001', firstName: 'Sara', lastName: 'Kebede', grade: 11, section: 'A' },
-              name: 'Sara Kebede'
+              name: 'Sara Kebede',
+              correctCount: 8,
+              questionCount: 10
             },
             {
               sessionId: 'sess-3',
@@ -98,7 +104,9 @@ beforeEach(() => {
               grade: 11,
               section: 'A',
               status: 'submitted',
-              score: 55
+              score: 55,
+              correctCount: 5,
+              questionCount: 10
             },
             {
               sessionId: 'sess-2',
@@ -107,7 +115,9 @@ beforeEach(() => {
               grade: 11,
               section: 'B',
               status: 'submitted',
-              score: 60
+              score: 60,
+              correctCount: 6,
+              questionCount: 10
             }
           ]
         }
@@ -246,10 +256,12 @@ describe('ExamOversight panels', () => {
     expect(screen.getByText('STU1001')).toBeTruthy();
     expect(screen.getByText('80%')).toBeTruthy();
     expect(screen.getAllByText(/Physics — Physics Midterm/i).length).toBeGreaterThan(0);
-    expect(screen.getByText(/Grade 11 · Section A · Pass mark 75%/i)).toBeTruthy();
+    expect(screen.getByText(/Grade 11 · Section A · Pass mark 8 \/ 10 \(80%\)/i)).toBeTruthy();
     // Hana is also in section A and failed; Dawit in section B is excluded.
     expect(screen.getByText('Hana Tesfaye')).toBeTruthy();
     expect(screen.queryByText('Dawit Alemu')).toBeNull();
+    // 80% of a 10-mark paper is a raw pass mark of 8.
+    expect(screen.getByTestId('print-stat-pass-mark').textContent).toBe('8 / 10');
     // Summary statistics reflect only the selected section and its pass mark.
     expect(screen.getByTestId('print-stat-sat').textContent).toBe('2');
     expect(screen.getByTestId('print-stat-passed').textContent).toBe('1');
@@ -257,9 +269,12 @@ describe('ExamOversight panels', () => {
     expect(screen.getByTestId('print-stat-pass-rate').textContent).toBe('50.0%');
     expect(screen.getByTestId('print-stat-fail-rate').textContent).toBe('50.0%');
     expect(screen.getByTestId('print-stat-average').textContent).toBe('67.5%');
-    expect(screen.getByTestId('print-stat-pass-mark').textContent).toBe('75%');
-    expect(screen.getAllByText('PASS').length).toBe(1);
-    expect(screen.getAllByText('FAIL').length).toBe(1);
+    // Each student shows how many questions they got right out of the total.
+    expect(screen.getByTestId('print-correct-STU1001').textContent).toBe('8 / 10');
+    expect(screen.getByTestId('print-correct-STU1003').textContent).toBe('5 / 10');
+    // The ambiguous Result column was removed; colour + percentage convey it.
+    expect(screen.queryByRole('columnheader', { name: 'Result' })).toBeNull();
+    expect(screen.getByRole('columnheader', { name: 'Correct Answers' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Print Class Sheet/i }));
     expect(printSpy).toHaveBeenCalledTimes(1);

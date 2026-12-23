@@ -89,6 +89,11 @@ test('results rows expose the flat fields the staff tables render for every role
     const res = await request('GET', `/api/admin/exams/${exam._id}/results`, { cookie: account.cookie });
     assert.equal(res.status, 200, JSON.stringify(res.data));
     assert.equal(res.data.passMark, expectedPassMark, 'print sheet receives the school pass mark for this grade');
+    // Pass threshold is a percentage; the raw mark scales with the paper total.
+    const expectedRaw = Math.round(((expectedPassMark * 10) / 100) * 100) / 100;
+    assert.equal(res.data.passMarkRaw, expectedRaw, 'raw pass mark is threshold% of the paper total');
+    assert.equal(res.data.maxMarks, 10);
+    assert.equal(res.data.questionCount, 1);
     assert.equal(res.data.results.length, 1);
     const row = res.data.results[0];
     assert.equal(String(row.sessionId), String(session._id));
@@ -98,6 +103,8 @@ test('results rows expose the flat fields the staff tables render for every role
     assert.equal(row.section, 'A');
     assert.equal(row.status, 'submitted');
     assert.equal(row.score, 100);
+    assert.equal(row.correctCount, 1, 'student shows how many questions they got right');
+    assert.equal(row.questionCount, 1, 'and out of how many');
     assert.equal(row.cheatFlags, 2);
     assert.ok(row.submittedAt, 'submitted time is present');
     // The nested shape is preserved for older views.
