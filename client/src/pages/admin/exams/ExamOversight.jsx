@@ -80,6 +80,35 @@ function normalizePrintRow(r) {
   };
 }
 
+function computePrintStats(rows, passMark, passMarkRaw, maxMarks) {
+  const scores = rows
+    .map(r => (r.score == null ? null : Number(r.score)))
+    .filter(v => v != null && Number.isFinite(v));
+  const total = rows.length;
+  const passed = passMark != null ? scores.filter(s => s >= passMark).length : null;
+  const failed = passMark != null ? scores.length - passed : null;
+  const passRate = passMark != null && scores.length ? (passed / scores.length) * 100 : null;
+  const failRate = passRate != null ? 100 - passRate : null;
+  const average = scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : null;
+  const rawPass = passMarkRaw != null
+    ? passMarkRaw
+    : (passMark != null && maxMarks != null ? (passMark * maxMarks) / 100 : null);
+  return {
+    total,
+    scored: scores.length,
+    passed,
+    failed,
+    passRate,
+    failRate,
+    average,
+    highest: scores.length ? Math.max(...scores) : null,
+    lowest: scores.length ? Math.min(...scores) : null,
+    passMark,
+    passMarkRaw: rawPass,
+    maxMarks
+  };
+}
+
 function EType({ type }) {
   const sev = severityOf(type);
   const { background, color } = severityTone(sev);
@@ -159,7 +188,7 @@ export default function ExamOversight() {
 
   // Print state
   const [printExam, setPrintExam] = useState('');
-  const [printSection, setPrintSection] = useState('');
+  const [printSelectedSections, setPrintSelectedSections] = useState([]);
   const [printExams, setPrintExams] = useState([]);
   const [printExamsLoading, setPrintExamsLoading] = useState(false);
   const [printExamResults, setPrintExamResults] = useState([]);
@@ -454,15 +483,6 @@ export default function ExamOversight() {
     }
     return [...sections].sort((a, b) => a.localeCompare(b));
   }, [printExamResults, printGrade]);
-  const printResults = useMemo(() => {
-    if (!printExam || !printSection) return [];
-    const targetGrade = printGrade != null ? Number(printGrade) : null;
-    return printExamResults.filter(r => {
-      const rowGrade = r.grade != null ? Number(r.grade) : targetGrade;
-      const gradeMatches = targetGrade == null || rowGrade == null || rowGrade === targetGrade;
-      return gradeMatches && String(r.section || '') === String(printSection);
-    });
-  }, [printExam, printSection, printExamResults, printGrade]);
   // The school pass rule is a percentage (for example 80%). On a paper out of
   // 10 that is 8 marks; on a paper out of 50 it is 40 marks. Keep the percentage
   // comparison for pass/fail and show the raw threshold alongside it.
@@ -473,35 +493,35 @@ export default function ExamOversight() {
     const n = Math.round(Number(v) * 100) / 100;
     return Number.isInteger(n) ? String(n) : String(n);
   };
-  const printStats = useMemo(() => {
-    const scores = printResults
-      .map(r => (r.score == null ? null : Number(r.score)))
-      .filter(v => v != null && Number.isFinite(v));
-    const total = printResults.length;
-    const passMark = printPassMark;
-    const passed = passMark != null ? scores.filter(s => s >= passMark).length : null;
-    const failed = passMark != null ? scores.length - passed : null;
-    const passRate = passMark != null && scores.length ? (passed / scores.length) * 100 : null;
-    const failRate = passRate != null ? 100 - passRate : null;
-    const average = scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : null;
-    const passMarkRaw = printPassMarkRaw != null
-      ? printPassMarkRaw
-      : (passMark != null && printMax != null ? (passMark * printMax) / 100 : null);
-    return {
-      total,
-      scored: scores.length,
-      passed,
-      failed,
-      passRate,
-      failRate,
-      average,
-      highest: scores.length ? Math.max(...scores) : null,
-      lowest: scores.length ? Math.min(...scores) : null,
-      passMark,
-      passMarkRaw,
-      maxMarks: printMax
-    };
-  }, [printResults, printPassMark, printPassMarkRaw, printMax]);
+  const printSelectedValid = useMemo(
+    () => printSections.filter(section => printSelectedSections.includes(section)),
+    [printSections, printSelectedSections]
+  );
+  // Every selected section gets its own block and its own statistics so
+  // multiple sections can print in one job without their rows mixing.
+  const printSectionReports = useMemo(() => {
+    if (!printExam || printSelectedValid.length === 0) return [];
+    const targetGrade = printGrade != null ? Number(printGrade) : null;
+    return printSelectedValid.map(section => {
+      const rows = printExamResults.filter(r => {
+        const rowGrade = r.grade != null ? Number(r.grade) : targetGrade;
+        const gradeMatches = targetGrade == null || rowGrade == null || rowGrade === targetGrade;
+        return gradeMatches && String(r.section || '') === String(section);
+      });
+      return {
+        section,
+        rows,
+        stats: computePrintStats(rows, printPassMark, printPassMarkRaw, printMax)
+      };
+    });
+  }, [printExam, printSelectedValid, printGrade, printExamResults, printPassMark, printPassMarkRaw, printMax]);
+  const togglePrintSection = (section) => {
+    setPrintSelectedSections(prev => (
+      prev.includes(section) ? prev.filter(s => s !== section) : [...prev, section]
+    ));
+  };
+  const allPrintSectionsSelected = printSections.length > 0
+    && printSections.every(section => printSelectedSections.includes(section));
   const fmtRate = (v) => (v == null || !Number.isFinite(Number(v)) ? '—' : `${Number(v).toFixed(1)}%`);
   const printExamLabel = (ex) => {
     const subject = ex.subject?.name
@@ -1129,10 +1149,10 @@ export default function ExamOversight() {
               <div>
                 <h2 className="exam-ov-panel__title">Print Class Results</h2>
                 <p className="exam-ov-panel__subtitle">
-                  Choose an exam from {academicYearCur} and a section. The exam&apos;s subject and grade are shown with its title.
+                  Choose an exam from {academicYearCur} and one or more sections. Each selected section prints as its own sheet, never mixed together.
                 </p>
               </div>
-              {printResults.length > 0 && (
+              {printSectionReports.length > 0 && (
                 <button type="button" className="exam-ov-btn" onClick={doPrint}>
                   <Icon name="printer" size={14} /> Print Class Sheet
                 </button>
@@ -1148,7 +1168,7 @@ export default function ExamOversight() {
                   disabled={printExamsLoading}
                   onChange={e => {
                     setPrintExam(e.target.value);
-                    setPrintSection('');
+                    setPrintSelectedSections([]);
                     setPrintError('');
                   }}
                 >
@@ -1164,26 +1184,51 @@ export default function ExamOversight() {
                   ))}
                 </select>
               </div>
-              <div className="exam-ov-filter">
-                <span className="exam-ov-filter__label">Section</span>
-                <select
-                  className="exam-ov-filter__select"
-                  aria-label="Section to print"
-                  value={printSection}
-                  disabled={!printExam || printLoading || printSections.length === 0}
-                  onChange={e => setPrintSection(e.target.value)}
-                >
-                  <option value="">
-                    {!printExam
-                      ? 'Select Exam first'
-                      : printLoading
-                        ? 'Loading sections…'
-                        : printSections.length === 0
-                          ? 'No sections with submissions'
-                          : 'Select Section'}
-                  </option>
-                  {printSections.map(s => <option key={s} value={s}>{s}</option>)}
-                </select>
+              <div className="exam-ov-filter" style={{ minWidth: 260 }}>
+                <span className="exam-ov-filter__label">Sections to print</span>
+                {!printExam ? (
+                  <span className="exam-ov-filter__hint" style={{ display: 'block', paddingTop: 6 }}>Select Exam first</span>
+                ) : printLoading ? (
+                  <span className="exam-ov-filter__hint" style={{ display: 'block', paddingTop: 6 }}>Loading sections…</span>
+                ) : printSections.length === 0 ? (
+                  <span className="exam-ov-filter__hint" style={{ display: 'block', paddingTop: 6 }}>No sections with submissions</span>
+                ) : (
+                  <div role="group" aria-label="Sections to print" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', paddingTop: 4 }}>
+                    {printSections.map(section => (
+                      <label
+                        key={section}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '6px 10px',
+                          borderRadius: 8,
+                          border: printSelectedSections.includes(section) ? '1px solid #3b82f6' : '1px solid rgba(148,163,184,0.35)',
+                          background: printSelectedSections.includes(section) ? 'rgba(59,130,246,0.12)' : 'transparent',
+                          cursor: 'pointer',
+                          fontSize: 13,
+                          fontWeight: 600
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={printSelectedSections.includes(section)}
+                          onChange={() => togglePrintSection(section)}
+                        />
+                        Section {section}
+                      </label>
+                    ))}
+                    {printSections.length > 1 && (
+                      <button
+                        type="button"
+                        className="exam-ov-btn"
+                        onClick={() => setPrintSelectedSections(allPrintSectionsSelected ? [] : [...printSections])}
+                      >
+                        {allPrintSectionsSelected ? 'Clear all' : 'Select all'}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
               {printExam && (
                 <div className="exam-ov-filter">
@@ -1216,131 +1261,142 @@ export default function ExamOversight() {
             </section>
           )}
 
-          {printResults.length > 0 && (
-            <section className="exam-ov-panel print-area" style={{ background: '#fff', color: '#111', border: 'none', boxShadow: 'none' }}>
-              <div style={{ padding: '40px 40px 24px', textAlign: 'center' }}>
-                <h2 style={{ color: '#111', fontSize: 28, fontWeight: 800, margin: 0 }}>{session?.school_name || 'EduOS'}</h2>
-                <p style={{ color: '#222', fontSize: 18, fontWeight: 600, marginTop: 10, marginBottom: 0 }}>
-                  {printSubjectName ? `${printSubjectName} — ` : ''}{printSelectedExam?.title || 'Exam'}
-                </p>
-                <p style={{ color: '#444', fontSize: 15, marginTop: 6 }}>
-                  Grade {printGrade}{printSection ? ` · Section ${printSection}` : ''}
-                  {' · '}Pass mark {printStats.passMarkRaw != null && printStats.maxMarks != null
-                    ? `${fmtMark(printStats.passMarkRaw)} / ${fmtMark(printStats.maxMarks)}`
-                    : '—'}
-                  {printStats.passMark != null ? ` (${fmtMark(printStats.passMark)}%)` : ''}
-                </p>
-                <p style={{ color: '#666', fontSize: 13, marginTop: 4 }}>
-                  {currentAcademicYear ? `Academic Year ${currentAcademicYear} · ` : ''}Generated on {new Date().toLocaleDateString()}
-                </p>
-              </div>
+          {printSectionReports.length > 0 && (
+            <div className="exam-ov-panel print-area" style={{ background: '#fff', color: '#111', border: 'none', boxShadow: 'none' }}>
+              {printSectionReports.map(({ section, rows, stats }, blockIndex) => (
+                <section
+                  key={section}
+                  className="print-section-block"
+                  data-testid={`print-section-${section}`}
+                >
+                  <div style={{ padding: '40px 40px 24px', textAlign: 'center' }}>
+                    <h2 style={{ color: '#111', fontSize: 28, fontWeight: 800, margin: 0 }}>{session?.school_name || 'EduOS'}</h2>
+                    <p style={{ color: '#222', fontSize: 18, fontWeight: 600, marginTop: 10, marginBottom: 0 }}>
+                      {printSubjectName ? `${printSubjectName} — ` : ''}{printSelectedExam?.title || 'Exam'}
+                    </p>
+                    <p style={{ color: '#444', fontSize: 15, marginTop: 6 }}>
+                      Grade {printGrade}{section ? ` · Section ${section}` : ''}
+                      {' · '}Pass mark {stats.passMarkRaw != null && stats.maxMarks != null
+                        ? `${fmtMark(stats.passMarkRaw)} / ${fmtMark(stats.maxMarks)}`
+                        : '—'}
+                      {stats.passMark != null ? ` (${fmtMark(stats.passMark)}%)` : ''}
+                    </p>
+                    <p style={{ color: '#666', fontSize: 13, marginTop: 4 }}>
+                      {currentAcademicYear ? `Academic Year ${currentAcademicYear} · ` : ''}Generated on {new Date().toLocaleDateString()}
+                      {printSectionReports.length > 1 ? ` · Sheet ${blockIndex + 1} of ${printSectionReports.length}` : ''}
+                    </p>
+                  </div>
 
-              <div className="print-summary">
-                <article className="print-stat" style={{ '--stat-accent': '#2563eb', '--stat-bg': '#eff6ff' }}>
-                  <div className="print-stat__label">Students Sat</div>
-                  <div className="print-stat__value" data-testid="print-stat-sat">{printStats.total}</div>
-                  <div className="print-stat__hint">Submitted scripts</div>
-                </article>
-                <article className="print-stat" style={{ '--stat-accent': '#16a34a', '--stat-bg': '#f0fdf4' }}>
-                  <div className="print-stat__label">Passed</div>
-                  <div className="print-stat__value" data-testid="print-stat-passed">{printStats.passed ?? '—'}</div>
-                  <div className="print-stat__hint">{printStats.passMark != null ? `Score ≥ ${printStats.passMark}%` : 'Pass mark unavailable'}</div>
-                </article>
-                <article className="print-stat" style={{ '--stat-accent': '#dc2626', '--stat-bg': '#fef2f2' }}>
-                  <div className="print-stat__label">Failed</div>
-                  <div className="print-stat__value" data-testid="print-stat-failed">{printStats.failed ?? '—'}</div>
-                  <div className="print-stat__hint">{printStats.passMark != null ? `Score < ${printStats.passMark}%` : 'Pass mark unavailable'}</div>
-                </article>
-                <article className="print-stat" style={{ '--stat-accent': printStats.passRate != null && printStats.passRate >= 50 ? '#16a34a' : '#d97706', '--stat-bg': printStats.passRate != null && printStats.passRate >= 50 ? '#f0fdf4' : '#fffbeb' }}>
-                  <div className="print-stat__label">Pass Rate</div>
-                  <div className="print-stat__value" data-testid="print-stat-pass-rate">{fmtRate(printStats.passRate)}</div>
-                  <div className="print-stat__hint">{printStats.scored ? `${printStats.passed ?? 0} of ${printStats.scored} passed` : 'No scored scripts'}</div>
-                </article>
-                <article className="print-stat" style={{ '--stat-accent': '#dc2626', '--stat-bg': '#fef2f2' }}>
-                  <div className="print-stat__label">Fail Rate</div>
-                  <div className="print-stat__value" data-testid="print-stat-fail-rate">{fmtRate(printStats.failRate)}</div>
-                  <div className="print-stat__hint">{printStats.scored ? `${printStats.failed ?? 0} of ${printStats.scored} failed` : 'No scored scripts'}</div>
-                </article>
-                <article className="print-stat" style={{ '--stat-accent': '#7c3aed', '--stat-bg': '#f5f3ff' }}>
-                  <div className="print-stat__label">Average Score</div>
-                  <div className="print-stat__value" data-testid="print-stat-average">{fmtRate(printStats.average)}</div>
-                  <div className="print-stat__hint">
-                    Highest {fmtRate(printStats.highest)} · Lowest {fmtRate(printStats.lowest)}
+                  <div className="print-summary">
+                    <article className="print-stat" style={{ '--stat-accent': '#2563eb', '--stat-bg': '#eff6ff' }}>
+                      <div className="print-stat__label">Students Sat</div>
+                      <div className="print-stat__value" data-testid={`print-stat-sat-${section}`}>{stats.total}</div>
+                      <div className="print-stat__hint">Submitted scripts</div>
+                    </article>
+                    <article className="print-stat" style={{ '--stat-accent': '#16a34a', '--stat-bg': '#f0fdf4' }}>
+                      <div className="print-stat__label">Passed</div>
+                      <div className="print-stat__value" data-testid={`print-stat-passed-${section}`}>{stats.passed ?? '—'}</div>
+                      <div className="print-stat__hint">{stats.passMark != null ? `Score ≥ ${stats.passMark}%` : 'Pass mark unavailable'}</div>
+                    </article>
+                    <article className="print-stat" style={{ '--stat-accent': '#dc2626', '--stat-bg': '#fef2f2' }}>
+                      <div className="print-stat__label">Failed</div>
+                      <div className="print-stat__value" data-testid={`print-stat-failed-${section}`}>{stats.failed ?? '—'}</div>
+                      <div className="print-stat__hint">{stats.passMark != null ? `Score < ${stats.passMark}%` : 'Pass mark unavailable'}</div>
+                    </article>
+                    <article className="print-stat" style={{ '--stat-accent': stats.passRate != null && stats.passRate >= 50 ? '#16a34a' : '#d97706', '--stat-bg': stats.passRate != null && stats.passRate >= 50 ? '#f0fdf4' : '#fffbeb' }}>
+                      <div className="print-stat__label">Pass Rate</div>
+                      <div className="print-stat__value" data-testid={`print-stat-pass-rate-${section}`}>{fmtRate(stats.passRate)}</div>
+                      <div className="print-stat__hint">{stats.scored ? `${stats.passed ?? 0} of ${stats.scored} passed` : 'No scored scripts'}</div>
+                    </article>
+                    <article className="print-stat" style={{ '--stat-accent': '#dc2626', '--stat-bg': '#fef2f2' }}>
+                      <div className="print-stat__label">Fail Rate</div>
+                      <div className="print-stat__value" data-testid={`print-stat-fail-rate-${section}`}>{fmtRate(stats.failRate)}</div>
+                      <div className="print-stat__hint">{stats.scored ? `${stats.failed ?? 0} of ${stats.scored} failed` : 'No scored scripts'}</div>
+                    </article>
+                    <article className="print-stat" style={{ '--stat-accent': '#7c3aed', '--stat-bg': '#f5f3ff' }}>
+                      <div className="print-stat__label">Average Score</div>
+                      <div className="print-stat__value" data-testid={`print-stat-average-${section}`}>{fmtRate(stats.average)}</div>
+                      <div className="print-stat__hint">
+                        Highest {fmtRate(stats.highest)} · Lowest {fmtRate(stats.lowest)}
+                      </div>
+                    </article>
+                    <article className="print-stat" style={{ '--stat-accent': '#d97706', '--stat-bg': '#fffbeb' }}>
+                      <div className="print-stat__label">Pass Mark</div>
+                      <div className="print-stat__value" data-testid={`print-stat-pass-mark-${section}`}>
+                        {stats.passMarkRaw != null && stats.maxMarks != null
+                          ? `${fmtMark(stats.passMarkRaw)} / ${fmtMark(stats.maxMarks)}`
+                          : '—'}
+                      </div>
+                      <div className="print-stat__hint">
+                        {stats.passMark != null ? `${fmtMark(stats.passMark)}% threshold` : 'Unavailable'} · out of {stats.maxMarks != null ? fmtMark(stats.maxMarks) : '—'}
+                      </div>
+                    </article>
                   </div>
-                </article>
-                <article className="print-stat" style={{ '--stat-accent': '#d97706', '--stat-bg': '#fffbeb' }}>
-                  <div className="print-stat__label">Pass Mark</div>
-                  <div className="print-stat__value" data-testid="print-stat-pass-mark">
-                    {printStats.passMarkRaw != null && printStats.maxMarks != null
-                      ? `${fmtMark(printStats.passMarkRaw)} / ${fmtMark(printStats.maxMarks)}`
-                      : '—'}
-                  </div>
-                  <div className="print-stat__hint">
-                    {printStats.passMark != null ? `${fmtMark(printStats.passMark)}% threshold` : 'Unavailable'} · out of {printStats.maxMarks != null ? fmtMark(printStats.maxMarks) : '—'}
-                  </div>
-                </article>
-              </div>
 
-              <div style={{ padding: '0 40px 40px' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                  <thead>
-                    <tr style={{ background: '#1e293b' }}>
-                      <th style={{ textAlign: 'left', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>#</th>
-                      <th style={{ textAlign: 'left', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Student Name</th>
-                      <th style={{ textAlign: 'left', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Student ID</th>
-                      <th style={{ textAlign: 'center', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Score (%)</th>
-                      <th style={{ textAlign: 'center', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Correct Answers</th>
-                      <th style={{ textAlign: 'center', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {printResults.map((r, i) => {
-                      const scoreNum = r.score != null && Number.isFinite(Number(r.score)) ? Number(r.score) : null;
-                      const pct = scoreNum != null ? Math.round(scoreNum) : null;
-                      const isPass = scoreNum != null && printStats.passMark != null ? scoreNum >= printStats.passMark : null;
-                      const rowBg = isPass === true ? '#f0fdf4' : isPass === false ? '#fef2f2' : '#fff';
-                      return (
-                        <tr key={r.sessionId || r.studentId || i} style={{ background: rowBg }}>
-                          <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', color: '#111', background: rowBg }}>{i + 1}</td>
-                          <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', color: '#111', fontWeight: 600, background: rowBg }}>{r.studentName || '—'}</td>
-                          <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', color: '#111', background: rowBg }}>{r.studentId || '—'}</td>
-                          <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', textAlign: 'center', background: rowBg }}>
-                            <span
-                              className="print-score-badge"
-                              style={{
-                                background: isPass === true ? '#dcfce7' : isPass === false ? '#fee2e2' : '#f1f5f9',
-                                color: isPass === true ? '#166534' : isPass === false ? '#991b1b' : '#334155'
-                              }}
-                            >
-                              {pct != null ? `${pct}%` : '—'}
-                            </span>
-                          </td>
-                          <td
-                            data-testid={`print-correct-${r.studentId || i}`}
-                            style={{ padding: '10px 14px', border: '1px solid #dee2e6', color: '#111', textAlign: 'center', fontWeight: 700, background: rowBg }}
-                          >
-                            {r.correctCount != null && r.questionCount != null
-                              ? `${r.correctCount} / ${r.questionCount}`
-                              : '—'}
-                          </td>
-                          <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', color: '#111', textAlign: 'center', background: rowBg }}>
-                            {r.status === 'submitted' ? 'Submitted' : (r.status || 'Submitted')}
-                          </td>
+                  <div style={{ padding: '0 40px 40px' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                      <thead>
+                        <tr style={{ background: '#1e293b' }}>
+                          <th style={{ textAlign: 'left', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>#</th>
+                          <th style={{ textAlign: 'left', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Student Name</th>
+                          <th style={{ textAlign: 'left', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Student ID</th>
+                          <th style={{ textAlign: 'center', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Score (%)</th>
+                          <th style={{ textAlign: 'center', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Correct Answers</th>
+                          <th style={{ textAlign: 'center', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Status</th>
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </section>
+                      </thead>
+                      <tbody>
+                        {rows.map((r, i) => {
+                          const scoreNum = r.score != null && Number.isFinite(Number(r.score)) ? Number(r.score) : null;
+                          const pct = scoreNum != null ? Math.round(scoreNum) : null;
+                          const isPass = scoreNum != null && stats.passMark != null ? scoreNum >= stats.passMark : null;
+                          const rowBg = isPass === true ? '#f0fdf4' : isPass === false ? '#fef2f2' : '#fff';
+                          return (
+                            <tr key={r.sessionId || r.studentId || i} style={{ background: rowBg }}>
+                              <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', color: '#111', background: rowBg }}>{i + 1}</td>
+                              <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', color: '#111', fontWeight: 600, background: rowBg }}>{r.studentName || '—'}</td>
+                              <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', color: '#111', background: rowBg }}>{r.studentId || '—'}</td>
+                              <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', textAlign: 'center', background: rowBg }}>
+                                <span
+                                  className="print-score-badge"
+                                  style={{
+                                    background: isPass === true ? '#dcfce7' : isPass === false ? '#fee2e2' : '#f1f5f9',
+                                    color: isPass === true ? '#166534' : isPass === false ? '#991b1b' : '#334155'
+                                  }}
+                                >
+                                  {pct != null ? `${pct}%` : '—'}
+                                </span>
+                              </td>
+                              <td
+                                data-testid={`print-correct-${r.studentId || i}`}
+                                style={{ padding: '10px 14px', border: '1px solid #dee2e6', color: '#111', textAlign: 'center', fontWeight: 700, background: rowBg }}
+                              >
+                                {r.correctCount != null && r.questionCount != null
+                                  ? `${r.correctCount} / ${r.questionCount}`
+                                  : '—'}
+                              </td>
+                              <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', color: '#111', textAlign: 'center', background: rowBg }}>
+                                {r.status === 'submitted' ? 'Submitted' : (r.status || 'Submitted')}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              ))}
+            </div>
           )}
 
-          {!printLoading && !printError && printExam && printSection && printResults.length === 0 && printExamResults.length > 0 && (
-            <section className="exam-ov-panel no-print"><div className="exam-ov-empty">No results found for this section.</div></section>
+          {!printLoading && !printError && printExam && printSelectedSections.length > 0 && printSectionReports.length === 0 && printExamResults.length > 0 && (
+            <section className="exam-ov-panel no-print"><div className="exam-ov-empty">No results found for the selected section(s).</div></section>
           )}
 
           <style>{`
             .print-area { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            .print-section-block { background: #fff; color: #111; }
+            .print-section-block + .print-section-block { border-top: 1px dashed #cbd5e1; }
             .print-summary {
               display: grid;
               grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
@@ -1383,12 +1439,29 @@ export default function ExamOversight() {
               font-weight: 800;
             }
             @media print {
-              body { background: #fff !important; }
-              body * { visibility: hidden !important; }
-              .print-area, .print-area * { visibility: visible !important; }
+              html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+              /* Drop the app shell from the print flow so the sheet paginates
+                 normally across pages; keeping only the branch that contains
+                 the print area also removes blank leading pages. */
+              body *:not(:has(.print-area)):not(.print-area):not(.print-area *) {
+                display: none !important;
+              }
+              .shell, .shell-main, .shell-content, .exam-ov-page {
+                display: block !important;
+                grid-template-columns: none !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                gap: 0 !important;
+                width: 100% !important;
+                max-width: none !important;
+                min-height: 0 !important;
+                height: auto !important;
+                overflow: visible !important;
+                background: #fff !important;
+              }
               .print-area {
-                position: absolute !important;
-                left: 0; top: 0; width: 100%;
+                position: static !important;
+                width: 100% !important;
                 display: block !important;
                 margin: 0 !important;
                 border: none !important;
@@ -1403,6 +1476,13 @@ export default function ExamOversight() {
                 print-color-adjust: exact !important;
               }
               .no-print { display: none !important; }
+              .print-section-block + .print-section-block {
+                border-top: none !important;
+                break-before: page;
+                page-break-before: always;
+              }
+              .print-area thead { display: table-header-group; }
+              .print-area tr, .print-stat { break-inside: avoid; page-break-inside: avoid; }
               @page { margin: 12mm; }
             }
           `}</style>

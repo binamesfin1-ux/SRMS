@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import ExamOversight from './ExamOversight';
 import api from '../../../api';
@@ -245,12 +245,12 @@ describe('ExamOversight panels', () => {
     expect(screen.queryByRole('combobox', { name: /^Grade/i })).toBeNull();
 
     fireEvent.change(examSelect, { target: { value: 'exam-1' } });
-    const sectionSelect = screen.getByLabelText('Section to print');
-    await screen.findByRole('option', { name: 'A' });
-    await screen.findByRole('option', { name: 'B' });
-    expect(sectionSelect.disabled).toBe(false);
+    const sectionA = await screen.findByRole('checkbox', { name: 'Section A' });
+    const sectionB = screen.getByRole('checkbox', { name: 'Section B' });
+    expect(sectionA.disabled).toBe(false);
+    expect(sectionB.disabled).toBe(false);
 
-    fireEvent.change(sectionSelect, { target: { value: 'A' } });
+    fireEvent.click(sectionA);
 
     await screen.findByText('Sara Kebede');
     expect(screen.getByText('STU1001')).toBeTruthy();
@@ -261,20 +261,59 @@ describe('ExamOversight panels', () => {
     expect(screen.getByText('Hana Tesfaye')).toBeTruthy();
     expect(screen.queryByText('Dawit Alemu')).toBeNull();
     // 80% of a 10-mark paper is a raw pass mark of 8.
-    expect(screen.getByTestId('print-stat-pass-mark').textContent).toBe('8 / 10');
+    expect(screen.getByTestId('print-stat-pass-mark-A').textContent).toBe('8 / 10');
     // Summary statistics reflect only the selected section and its pass mark.
-    expect(screen.getByTestId('print-stat-sat').textContent).toBe('2');
-    expect(screen.getByTestId('print-stat-passed').textContent).toBe('1');
-    expect(screen.getByTestId('print-stat-failed').textContent).toBe('1');
-    expect(screen.getByTestId('print-stat-pass-rate').textContent).toBe('50.0%');
-    expect(screen.getByTestId('print-stat-fail-rate').textContent).toBe('50.0%');
-    expect(screen.getByTestId('print-stat-average').textContent).toBe('67.5%');
+    expect(screen.getByTestId('print-stat-sat-A').textContent).toBe('2');
+    expect(screen.getByTestId('print-stat-passed-A').textContent).toBe('1');
+    expect(screen.getByTestId('print-stat-failed-A').textContent).toBe('1');
+    expect(screen.getByTestId('print-stat-pass-rate-A').textContent).toBe('50.0%');
+    expect(screen.getByTestId('print-stat-fail-rate-A').textContent).toBe('50.0%');
+    expect(screen.getByTestId('print-stat-average-A').textContent).toBe('67.5%');
     // Each student shows how many questions they got right out of the total.
     expect(screen.getByTestId('print-correct-STU1001').textContent).toBe('8 / 10');
     expect(screen.getByTestId('print-correct-STU1003').textContent).toBe('5 / 10');
     // The ambiguous Result column was removed; colour + percentage convey it.
     expect(screen.queryByRole('columnheader', { name: 'Result' })).toBeNull();
     expect(screen.getByRole('columnheader', { name: 'Correct Answers' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Print Class Sheet/i }));
+    expect(printSpy).toHaveBeenCalledTimes(1);
+    printSpy.mockRestore();
+  });
+
+  it('prints multiple selected sections in one job as separate sheets without mixing rows', async () => {
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Print Results/i }));
+    const examSelect = await screen.findByLabelText('Exam to print');
+    await screen.findByRole('option', { name: 'Physics — Physics Midterm (Grade 11)' });
+    fireEvent.change(examSelect, { target: { value: 'exam-1' } });
+
+    const sectionA = await screen.findByRole('checkbox', { name: 'Section A' });
+    const sectionB = screen.getByRole('checkbox', { name: 'Section B' });
+    fireEvent.click(sectionA);
+    fireEvent.click(sectionB);
+
+    const blockA = await screen.findByTestId('print-section-A');
+    const blockB = screen.getByTestId('print-section-B');
+
+    // Section A keeps its own students and stats.
+    expect(within(blockA).getByText('Sara Kebede')).toBeTruthy();
+    expect(within(blockA).getByText('Hana Tesfaye')).toBeTruthy();
+    expect(within(blockA).queryByText('Dawit Alemu')).toBeNull();
+    expect(within(blockA).getByTestId('print-stat-sat-A').textContent).toBe('2');
+    expect(within(blockA).getByTestId('print-stat-pass-rate-A').textContent).toBe('50.0%');
+
+    // Section B keeps only its own student and separate pass/fail stats.
+    expect(within(blockB).getByText('Dawit Alemu')).toBeTruthy();
+    expect(within(blockB).queryByText('Sara Kebede')).toBeNull();
+    expect(within(blockB).queryByText('Hana Tesfaye')).toBeNull();
+    expect(within(blockB).getByTestId('print-stat-sat-B').textContent).toBe('1');
+    expect(within(blockB).getByTestId('print-stat-passed-B').textContent).toBe('0');
+    expect(within(blockB).getByTestId('print-stat-failed-B').textContent).toBe('1');
+    expect(within(blockB).getByTestId('print-stat-pass-rate-B').textContent).toBe('0.0%');
+    expect(within(blockB).getByTestId('print-stat-average-B').textContent).toBe('60.0%');
 
     fireEvent.click(screen.getByRole('button', { name: /Print Class Sheet/i }));
     expect(printSpy).toHaveBeenCalledTimes(1);
