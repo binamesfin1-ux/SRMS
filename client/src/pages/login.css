@@ -615,6 +615,13 @@
 .auth-inline-link svg { transition: transform .18s ease; }
 .auth-inline-link svg.is-open { transform: rotate(180deg); }
 
+.auth-applicant-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
 .auth-submit {
   min-height: 46px;
   margin-top: 2px;

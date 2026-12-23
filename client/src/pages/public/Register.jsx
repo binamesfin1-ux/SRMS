@@ -17,11 +17,25 @@ const MAX_DOC_MB = 10;
 
 const PAY_METHODS = ['Receipt', 'Telebirr', 'CBE Birr', 'Bank Transfer', 'Mobile Banking'];
 
+const CONFIRMATION_KEY = 'eduos_registration_confirmation';
+
+function loadStoredConfirmation() {
+  try {
+    const raw = sessionStorage.getItem(CONFIRMATION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && parsed.success ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function Register() {
   const navigate = useNavigate();
   const { setSession } = useAuth();
+  const storedConfirmation = loadStoredConfirmation();
   const [schools, setSchools] = useState([]);
-  const [schoolId, setSchoolId] = useState('');
+  const [schoolId, setSchoolId] = useState(() => storedConfirmation?.schoolId || '');
   const [settings, setSettings] = useState(null);
   const [registration, setRegistration] = useState({
     loading: true,
@@ -38,11 +52,11 @@ export default function Register() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [openingPortal, setOpeningPortal] = useState('');
-  const [success, setSuccess] = useState(null);
-  const [credentials, setCredentials] = useState(null);
-  const [parentCredentials, setParentCredentials] = useState(null);
-  const [submitEmail, setSubmitEmail] = useState(null);
-  const [parentSubmitEmail, setParentSubmitEmail] = useState(null);
+  const [success, setSuccess] = useState(() => storedConfirmation?.success || null);
+  const [credentials, setCredentials] = useState(() => storedConfirmation?.credentials || null);
+  const [parentCredentials, setParentCredentials] = useState(() => storedConfirmation?.parentCredentials || null);
+  const [submitEmail, setSubmitEmail] = useState(() => storedConfirmation?.submitEmail || null);
+  const [parentSubmitEmail, setParentSubmitEmail] = useState(() => storedConfirmation?.parentSubmitEmail || null);
   const [existingReportCard, setExistingReportCard] = useState(false);
 
   const [student, setStudent] = useState({ fullName: '', age: '', email: '', phone: '' });
@@ -309,11 +323,22 @@ export default function Register() {
       }
 
       const res = await api.post(`/registrar/registration/${activeId}/submit`, { applicantToken: activeToken });
-      setSuccess(res.data.registration);
-      setCredentials(res.data.credentials || null);
-      setParentCredentials(res.data.parentCredentials || null);
-      setSubmitEmail(res.data.email || null);
-      setParentSubmitEmail(res.data.parentEmail || null);
+      const confirmation = {
+        success: res.data.registration,
+        credentials: res.data.credentials || null,
+        parentCredentials: res.data.parentCredentials || null,
+        submitEmail: res.data.email || null,
+        parentSubmitEmail: res.data.parentEmail || null,
+        schoolId
+      };
+      // Keep the issued sign-in details for this browser tab so a refresh never
+      // loses the only copy when email delivery fails.
+      try { sessionStorage.setItem(CONFIRMATION_KEY, JSON.stringify(confirmation)); } catch {}
+      setSuccess(confirmation.success);
+      setCredentials(confirmation.credentials);
+      setParentCredentials(confirmation.parentCredentials);
+      setSubmitEmail(confirmation.submitEmail);
+      setParentSubmitEmail(confirmation.parentSubmitEmail);
       // The draft is spent once it is with the registrar; drop the local
       // session keys so a later visit starts a clean application.
       sessionStorage.removeItem('eduos_reg_id');
@@ -418,6 +443,12 @@ export default function Register() {
             Application number: <strong style={{ color: 'var(--text-main)' }}>{credentials?.applicationNumber || success.applicationNumber || success._id}</strong>
           </p>
 
+          <div className="alert" style={{ textAlign: 'left', marginBottom: 16 }}>
+            You can check whether this application is accepted or rejected at any time: open the
+            Applicant Portal below, or sign in again later with the applicant username and password
+            below. Keep these details safe - email delivery may not always succeed.
+          </div>
+
           {credentials ? (
             <div style={credentialCardStyle}>
               <div style={{ fontWeight: 600, marginBottom: 10 }}>Your applicant sign-in</div>
@@ -499,6 +530,18 @@ export default function Register() {
               </button>
             )}
             <Link to="/login" className="btn btn-ghost">Go to sign in</Link>
+          </div>
+          <div style={{ textAlign: 'center', marginTop: 14 }}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                sessionStorage.removeItem(CONFIRMATION_KEY);
+                window.location.reload();
+              }}
+            >
+              Start a new application
+            </button>
           </div>
         </div>
       </div>

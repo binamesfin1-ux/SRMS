@@ -582,6 +582,11 @@ export default function UnifiedLogin() {
               </div>
             )}
 
+            <p className="auth-applicant-note">
+              Applied for admission? Sign in with the applicant username and password issued at
+              registration to check whether your application is accepted or rejected.
+            </p>
+
             <button className="btn btn-primary btn-block auth-submit" disabled={loading}>
               <span>{loading ? 'Signing in…' : 'Sign In'}</span>
               <Icon name="chevronRight" size={16} />
