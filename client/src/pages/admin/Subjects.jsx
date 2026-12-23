@@ -220,7 +220,7 @@ function SubjectCard({ subject, canManage, selected, onSelect, onOpen, onEdit, o
         <span className="tag tag-blue">{subject.gradeLabel}</span>
         <span className="tag tag-gray">{subject.streamLabel}</span>
         <span className={`tag ${subject.isEes ? 'tag-green' : 'tag-amber'}`}>
-          {subject.isEes ? 'EES' : 'Non-EES'}
+          {subject.isEes ? 'Decisive' : 'Non-decisive'}
         </span>
       </div>
       <div className="subjects-card-meta">
@@ -537,7 +537,7 @@ export default function AdminSubjects() {
       if (gradeChanged) fields.gradeLevel = 'Grade cannot be changed while this configuration is in use.';
       if (streamChanged) fields.stream = 'Stream cannot be changed while this configuration is in use.';
       setEditFields(fields);
-      setEditError('Revert the grade or stream change, or remove the linked records first. Name and EES changes are still allowed.');
+      setEditError('Revert the grade or stream change, or remove the linked records first. Name and decisive status changes are still allowed.');
       return;
     }
     if (inUse && (nameChanged || eesChanged)) {
@@ -580,7 +580,7 @@ export default function AdminSubjects() {
       });
       setBulkEesTarget(null);
       setSelectedIds([]);
-      notify(`EES updated for ${res.data?.updated || 0} configuration${res.data?.updated === 1 ? '' : 's'}.`);
+      notify(`Decisive status updated for ${res.data?.updated || 0} configuration${res.data?.updated === 1 ? '' : 's'}.`);
       refreshAll();
     } catch (err) {
       reportActionError(err.response?.data?.error || 'Could not update the selected subjects.');
@@ -743,10 +743,10 @@ export default function AdminSubjects() {
             <span><strong>{selectedSubjects.length}</strong> selected</span>
             <div className="subjects-bulk-actions">
               <button className="btn btn-outline btn-sm" type="button" onClick={() => setBulkEesTarget(true)}>
-                Mark EES
+                Mark Decisive
               </button>
               <button className="btn btn-ghost btn-sm" type="button" onClick={() => setBulkEesTarget(false)}>
-                Clear EES
+                Clear Decisive
               </button>
               <button className="btn btn-ghost btn-sm" type="button" onClick={() => setSelectedIds([])}>
                 Clear selection
@@ -773,7 +773,7 @@ export default function AdminSubjects() {
                   <SortHeader label="Subject" value="name" sort={sort} dir={dir} onSort={changeSort} />
                   <SortHeader label="Grade" value="grade" sort={sort} dir={dir} onSort={changeSort} />
                   <SortHeader label="Stream" value="stream" sort={sort} dir={dir} onSort={changeSort} />
-                  <SortHeader label="EES" value="ees" sort={sort} dir={dir} onSort={changeSort} />
+                  <SortHeader label="Decisive" value="ees" sort={sort} dir={dir} onSort={changeSort} />
                   <th scope="col">Usage</th>
                   <SortHeader label="Updated" value="updated" sort={sort} dir={dir} onSort={changeSort} />
                   <th scope="col" className="subjects-actions-col">Actions</th>
@@ -923,7 +923,7 @@ export default function AdminSubjects() {
           <SummaryCard icon="book" label="Unique subjects" value={summary.uniqueSubjects ?? 0} hint="Distinct subject names" tone="violet" loading={initialLoading} />
           <SummaryCard icon="grad" label="Grades covered" value={summary.gradesCovered ?? 0} hint="Grades with a configuration" tone="green" loading={initialLoading} />
           <SummaryCard icon="filter" label="Streams covered" value={summary.streamsCovered ?? 0} hint="Non-general streams" tone="amber" loading={initialLoading} />
-          <SummaryCard icon="checkCircle" label="EES configurations" value={summary.eesConfigurations ?? 0} hint="Included in EES calculations" tone="green" loading={initialLoading} />
+          <SummaryCard icon="checkCircle" label="Decisive configurations" value={summary.eesConfigurations ?? 0} hint="Included in decisive calculations" tone="green" loading={initialLoading} />
           <SummaryCard
             icon={summary.configurationIssues ? 'alertTriangle' : 'shield'}
             label="Configuration issues"
@@ -1012,11 +1012,11 @@ export default function AdminSubjects() {
               </label>
 
               <label className="subjects-filter">
-                <span>EES</span>
+                <span>Decisive</span>
                 <select value={ees} onChange={(event) => updateParams({ ees: event.target.value }, { resetPage: true })}>
                   <option value="all">All</option>
-                  <option value="yes">EES only</option>
-                  <option value="no">Non-EES only</option>
+                  <option value="yes">Decisive only</option>
+                  <option value="no">Non-decisive only</option>
                 </select>
               </label>
 
@@ -1249,7 +1249,7 @@ export default function AdminSubjects() {
               </p>
             </div>
             <p className="subjects-muted">
-              EES changes affect future EES-based pass/fail calculations. Existing historical results
+              Decisive changes affect future decisive pass/fail calculations. Existing historical results
               are not recalculated automatically. Grade or stream changes are blocked by the server
               while the configuration is in use.
             </p>
@@ -1322,9 +1322,9 @@ export default function AdminSubjects() {
       <Modal
         open={bulkEesTarget !== null}
         onClose={() => { if (!bulkBusy) setBulkEesTarget(null); }}
-        title={<span className="subjects-modal-title">Update EES designation</span>}
+        title={<span className="subjects-modal-title">Update decisive designation</span>}
         maxWidth={520}
-        label="Update EES designation"
+        label="Update decisive designation"
         footer={bulkEesTarget !== null ? (
           <div className="subjects-modal-actions">
             <button className="btn btn-ghost btn-sm" type="button" onClick={() => setBulkEesTarget(null)} disabled={bulkBusy}>Cancel</button>
@@ -1336,19 +1336,19 @@ export default function AdminSubjects() {
       >
         <div className="subjects-confirm">
           <p>
-            Set <strong>{bulkEesTarget ? 'EES' : 'Non-EES'}</strong> for the selected{' '}
+            Set <strong>{bulkEesTarget ? 'Decisive' : 'Non-decisive'}</strong> for the selected{' '}
             {selectedSubjects.length} configuration{selectedSubjects.length === 1 ? '' : 's'}?
           </p>
           <div className="subjects-bulk-preview">
             {selectedSubjects.map((subject) => (
               <div key={subject._id}>
                 <span>{subject.name} · {subject.gradeLabel} · {subject.streamLabel}</span>
-                <small>{subject.isEes ? 'Currently EES' : 'Currently non-EES'} → {bulkEesTarget ? 'EES' : 'Non-EES'}</small>
+                <small>{subject.isEes ? 'Currently decisive' : 'Currently non-decisive'} → {bulkEesTarget ? 'Decisive' : 'Non-decisive'}</small>
               </div>
             ))}
           </div>
           <p className="subjects-muted">
-            This changes the designation for future EES calculations only. Historical results are not
+            This changes the designation for future decisive calculations only. Historical results are not
             recalculated automatically.
           </p>
         </div>

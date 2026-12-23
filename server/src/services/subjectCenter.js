@@ -140,7 +140,7 @@ function validateCreate(body = {}) {
     });
   }
   if (body.isEes !== undefined && !isBooleanValue(body.isEes)) {
-    errors.push({ field: 'isEes', message: 'EES must be true or false.' });
+    errors.push({ field: 'isEes', message: 'Decisive must be true or false.' });
   }
 
   if (errors.length) {
@@ -187,7 +187,7 @@ function mergeUpdate(current, body = {}) {
     });
   }
   if (has('isEes') && !isBooleanValue(body.isEes)) {
-    errors.push({ field: 'isEes', message: 'EES must be true or false.' });
+    errors.push({ field: 'isEes', message: 'Decisive must be true or false.' });
   }
 
   if (errors.length) {
@@ -537,7 +537,7 @@ function parseListQuery(query = {}) {
 
   const ees = query.ees === undefined || query.ees === '' ? 'all' : String(query.ees).toLowerCase();
   if (!['all', 'yes', 'no'].includes(ees)) {
-    throw new SubjectError(400, 'EES filter must be all, yes or no.', { field: 'ees' });
+    throw new SubjectError(400, 'Decisive filter must be all, yes or no.', { field: 'ees' });
   }
 
   const usage = query.usage === undefined || query.usage === '' ? 'all' : String(query.usage).toLowerCase();
@@ -990,10 +990,10 @@ async function bulkSetEes({ schoolId, ids, isEes, actor }) {
     throw new SubjectError(400, 'One or more selected subject identifiers are invalid.', { field: 'ids' });
   }
   if (isEes === undefined) {
-    throw new SubjectError(400, 'Choose whether the selected subjects should be EES.', { field: 'isEes' });
+    throw new SubjectError(400, 'Choose whether the selected subjects should be decisive.', { field: 'isEes' });
   }
   if (!isBooleanValue(isEes)) {
-    throw new SubjectError(400, 'EES must be true or false.', { field: 'isEes' });
+    throw new SubjectError(400, 'Decisive must be true or false.', { field: 'isEes' });
   }
   const target = parseBoolean(isEes, false);
 
@@ -1042,7 +1042,7 @@ function csvCell(value) {
 async function subjectsCsv({ schoolId, query = {} }) {
   const result = await listSubjects({ schoolId, query, canEdit: false, paginate: false });
   const header = [
-    'Subject', 'Grade', 'Stream', 'EES', 'Usage',
+    'Subject', 'Grade', 'Stream', 'Decisive', 'Usage',
     'Teacher assignments', 'Exams', 'Marks', 'Timetable entries',
     'Question bank items', 'Learning resources', 'Assignments', 'Updated'
   ];

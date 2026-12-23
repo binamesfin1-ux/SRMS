@@ -1008,7 +1008,7 @@ export default function AnalyticsReport() {
                     <HorizontalBars
                       rows={subjects.slice(0, 12).map(s => ({
                         key: s.subjectId,
-                        label: s.name + (s.isEes ? ' (EES)' : ''),
+                        label: s.name + (s.isEes ? ' (Decisive)' : ''),
                         value: s.average,
                         color: s.average < 55 ? C.fail : (s.average < 70 ? C.amber : C.subject),
                         sublabel: `${s.gradedCount} results · grades ${s.grades.join(', ')} · pass ${pctText(s.passRate)}${s.trend != null ? ` · ${s.trend >= 0 ? '▲' : '▼'} ${Math.abs(s.trend)}` : ''}`
@@ -1524,7 +1524,7 @@ export default function AnalyticsReport() {
                       <HorizontalBars
                         rows={classData.subjects.filter(s => s.evaluatedAverage != null).map(s => ({
                           key: s.subjectId,
-                          label: s.name + (s.isEes ? ' (EES)' : ''),
+                          label: s.name + (s.isEes ? ' (Decisive)' : ''),
                           value: s.evaluatedAverage,
                           color: s.evaluatedAverage < 55 ? C.fail : s.evaluatedAverage < 70 ? C.amber : C.subject,
                           sublabel: `sem1 ${n1(s.sem1Average)} · sem2 ${n1(s.sem2Average)} · ${s.failingCount} failing`
@@ -1551,7 +1551,7 @@ export default function AnalyticsReport() {
                             <tr key={sub.subjectId}>
                               <td>
                                 <span className="ar-table-primary">{sub.name}</span>
-                                {sub.isEes && <span className="tag tag-blue">EES</span>}
+                                {sub.isEes && <span className="tag tag-blue">Decisive</span>}
                               </td>
                               <td>{n1(sub.sem1Average)}</td>
                               <td>{n1(sub.sem2Average)}</td>
@@ -1742,7 +1742,7 @@ export default function AnalyticsReport() {
                 )}
                 <div className="ar-fact-grid">
                   <span className="ar-fact"><span>Teachers</span><strong>{teacherCount}</strong></span>
-                  <span className="ar-fact"><span>EES subjects</span><strong>{school?.eesSubjectCount ?? 0}</strong></span>
+                  <span className="ar-fact"><span>Decisive subjects</span><strong>{school?.eesSubjectCount ?? 0}</strong></span>
                   <span className="ar-fact"><span>Exams run</span><strong>{school?.examsRun ?? 0}</strong></span>
                   <span className="ar-fact"><span>Attendance</span><strong>{pctText(attendance.schoolRate)}</strong></span>
                 </div>

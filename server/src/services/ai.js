@@ -894,13 +894,13 @@ async function generateStudyPlan({ subjects, days, difficulty, model }) {
   const eesSubjects = subjects.filter(s => s.isEes);
   const normalSubjects = subjects.filter(s => !s.isEes);
   const prompt = `Create a study plan table in HTML for a student.
-Subjects (with EES getting 60% more time):
-${eesSubjects.length ? 'EES (priority): ' + eesSubjects.map(s => s.name).join(', ') : 'None'}
+Subjects (with decisive subjects getting 60% more time):
+${eesSubjects.length ? 'Decisive (priority): ' + eesSubjects.map(s => s.name).join(', ') : 'None'}
 ${normalSubjects.length ? 'Regular: ' + normalSubjects.map(s => s.name).join(', ') : 'None'}
 Days: ${days}
 Difficulty: ${difficulty}
 Rules:
-- EES subjects get 60% more time
+- Decisive subjects get 60% more time
 - 15-minute breaks every 2 hours
 - Max 8 hours per day
 - Higher difficulty = more revision time

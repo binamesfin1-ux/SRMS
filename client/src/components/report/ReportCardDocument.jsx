@@ -128,7 +128,7 @@ export default function ReportCardDocument({ report, rawCard, className = '' }) 
 
   const metricCards = [
     { key: 'total', label: 'Total average', metric: summary.totalAverage, kind: 'score' },
-    ...(summary.hasEES ? [{ key: 'ees', label: 'EES average', metric: summary.eesAverage, kind: 'score' }] : []),
+    ...(summary.hasEES ? [{ key: 'ees', label: 'Decisive average', metric: summary.eesAverage, kind: 'score' }] : []),
     { key: 'eval', label: 'Evaluation average', metric: summary.evaluationAverage, kind: 'score' },
     { key: 'passed', label: 'Subjects passed', value: summary.subjectsPassed, kind: 'count', tone: 'good' },
     { key: 'failed', label: 'Subjects failed', value: summary.subjectsFailed, kind: 'count', tone: summary.subjectsFailed ? 'bad' : 'neutral' },
@@ -198,7 +198,7 @@ export default function ReportCardDocument({ report, rawCard, className = '' }) 
             <thead>
               <tr>
                 <th className="rc-th-subject">Subject</th>
-                {showEesCol && <th>EES</th>}
+                {showEesCol && <th>Decisive</th>}
                 <th>Sem 1</th>
                 <th>Sem 2</th>
                 <th>Overall</th>

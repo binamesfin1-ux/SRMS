@@ -103,7 +103,7 @@ const modules = [
     icon: 'grad',
     title: 'Academics & Curriculum',
     tag: 'Owned by the academic coordinator',
-    body: 'The academic coordinator owns the structure of each school: subjects for every grade from 1 to 12, streams where they apply, EES weighting for grades 11–12, pass marks, grade scales, academic years, terms and semesters.',
+    body: 'The academic coordinator owns the structure of each school: subjects for every grade from 1 to 12, streams where they apply, Decisive weighting for grades 11–12, pass marks, grade scales, academic years, terms and semesters.',
     points: ['Subject catalogue per grade and stream', 'Pass rules and grade scales', 'Curriculum coverage per class', 'Academic years, terms and semesters']
   },
   {
@@ -242,7 +242,7 @@ const cellTone = (value) => {
 
 const workflow = [
   { title: 'Register the school', body: 'A director account is created and the school profile, streams and grade levels are set up once.', owner: 'Platform owner' },
-  { title: 'Build the curriculum', body: 'The academic coordinator adds the subjects for each grade, marks EES subjects, and sets pass marks.', owner: 'Academics' },
+  { title: 'Build the curriculum', body: 'The academic coordinator adds the subjects for each grade, marks decisive subjects, and sets pass marks.', owner: 'Academics' },
   { title: 'Enroll students', body: 'The registrar creates student accounts with their ID, class and photo, and links each one to a family account.', owner: 'Registrar' },
   { title: 'Assign staff', body: 'Teachers are given subject assignments and homeroom classes, which is what scopes what they can see and edit.', owner: 'Director' },
   { title: 'Teach and assess', body: 'Papers are set, students sit them, and results are graded automatically or entered by hand on the marks grid.', owner: 'Teachers' },

@@ -87,7 +87,7 @@ const CAPABILITIES = [
     description: "The subjects configured for the signed-in student's grade and which have marks recorded.",
     scope: 'Own grade configuration only.',
     inputs: [],
-    result: 'Subject list with EES/regular classification.',
+    result: 'Subject list with decisive/non-decisive classification.',
     href: '/student/subjects'
   },
   {
@@ -751,7 +751,7 @@ const CAPABILITIES = [
       { name: 'name', type: 'string', required: true, description: 'Subject name' },
       { name: 'gradeLevel', type: 'number', required: true, description: 'Grade 0-13' },
       { name: 'stream', type: 'string', required: false, description: 'Natural Science, Social Science or empty' },
-      { name: 'isEes', type: 'boolean', required: false, description: 'Decisive/EES subject' }
+      { name: 'isEes', type: 'boolean', required: false, description: 'Decisive subject' }
     ],
     result: 'Created subject configuration; nothing is written until confirmed.',
     href: '/academics/subjects',

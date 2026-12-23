@@ -134,10 +134,10 @@ export default function SubjectForm({
               aria-describedby={`${eesId}-help${fieldErrors.isEes ? ` ${eesId}-error` : ''}`}
             />
             <div>
-              <label htmlFor={eesId}>EES subject</label>
+              <label htmlFor={eesId}>Decisive subject</label>
               <p id={`${eesId}-help`}>
-                EES designation determines whether this subject participates in the school&apos;s
-                EES-based pass/fail calculation. It applies to this grade/stream configuration.
+                Decisive designation determines whether this subject participates in the school&apos;s
+                decisive pass/fail calculation. It applies to this grade/stream configuration.
               </p>
               <FieldError id={`${eesId}-error`} message={fieldErrors.isEes} />
             </div>
@@ -151,8 +151,8 @@ export default function SubjectForm({
           <div>
             <strong>This configuration is already in use.</strong>
             <span>
-              {usage.total} linked record{usage.total === 1 ? '' : 's'} reference it. Changing EES
-              affects future EES calculations; historical results are not recalculated automatically.
+              {usage.total} linked record{usage.total === 1 ? '' : 's'} reference it. Changing this designation
+              affects future decisive calculations; historical results are not recalculated automatically.
               {placementChanged && ' Moving it to another grade or stream is blocked while it is in use.'}
             </span>
           </div>

@@ -10,7 +10,7 @@ function SubjectChip({ subject, onOpenSubject }) {
       title={`Open ${subject.name}`}
     >
       <span>{subject.name}</span>
-      {subject.isEes && <span className="subjects-chip-ees">EES</span>}
+      {subject.isEes && <span className="subjects-chip-ees">Decisive</span>}
     </button>
   );
 }
@@ -81,7 +81,7 @@ export default function CurriculumMatrix({ data, loading, error, onRetry, onOpen
                 </p>
               </div>
               {grade.generalEesSubjects?.length > 0 && (
-                <span className="tag tag-green">{grade.generalEesSubjects.length} general EES</span>
+                <span className="tag tag-green">{grade.generalEesSubjects.length} general decisive</span>
               )}
             </header>
 
@@ -113,7 +113,7 @@ export default function CurriculumMatrix({ data, loading, error, onRetry, onOpen
                         </p>
                       </div>
                       <span className={`tag ${stream.eesSubjects?.length ? 'tag-green' : 'tag-gray'}`}>
-                        {stream.eesSubjects?.length || 0} EES
+                        {stream.eesSubjects?.length || 0} decisive
                       </span>
                     </div>
                     <SubjectChips

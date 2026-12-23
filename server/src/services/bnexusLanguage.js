@@ -14,7 +14,7 @@
 
 const OFFICIAL_TERMS = [
   'EduProject', 'EduOS', 'BnexusAI', 'Grade', 'Section', 'Semester', 'Natural Science',
-  'Social Science', 'EES', 'report card', 'transcript', 'homeroom', 'registrar', 'academics'
+  'Social Science', 'Decisive', 'report card', 'transcript', 'homeroom', 'registrar', 'academics'
 ];
 
 // Script detection is the reliable part. Latin-script languages need a small

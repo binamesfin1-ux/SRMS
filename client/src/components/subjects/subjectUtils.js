@@ -4,7 +4,7 @@ export const SORT_OPTIONS = [
   { value: 'grade', label: 'Grade' },
   { value: 'name', label: 'Subject name' },
   { value: 'stream', label: 'Stream' },
-  { value: 'ees', label: 'EES status' },
+  { value: 'ees', label: 'Decisive status' },
   { value: 'updated', label: 'Last updated' }
 ];
 

@@ -329,7 +329,7 @@ export default function AcademicRulesPanel({
               ? <span className={messageTone(subjectMessage)} role="status">{subjectMessage.text || subjectMessage}</span>
               : !canEdit
                 ? <span className="set-muted">Read-only. Only the academic coordinator can change subject participation.</span>
-                : <span className="set-muted">Applying a selection writes the same EES flag used by the marks engine.</span>}
+                : <span className="set-muted">Applying a selection writes the same decisive flag used by the marks engine.</span>}
           </div>
           {canEdit && (
             <div className="set-action-row">

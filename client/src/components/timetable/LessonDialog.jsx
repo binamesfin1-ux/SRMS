@@ -207,7 +207,7 @@ export default function LessonDialog({
           <option value="">Choose a subject…</option>
           {classSubjects.map((subject) => (
             <option key={subject._id} value={subject._id}>
-              {subject.name}{subject.isEes ? ' · EES' : ''}{subject.stream ? ` · ${subject.stream}` : ''}
+              {subject.name}{subject.isEes ? ' · Decisive' : ''}{subject.stream ? ` · ${subject.stream}` : ''}
             </option>
           ))}
         </select>

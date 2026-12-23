@@ -261,7 +261,7 @@ test('export reflects the active filters and is permission-gated', async () => {
   const text = await res.text();
   assert.match(text, /Export Mathematics/);
   assert.doesNotMatch(text, /Export Physics/);
-  assert.match(text, /Subject,Grade,Stream,EES/);
+  assert.match(text, /Subject,Grade,Stream,Decisive/);
 
   const denied = await fetch(
     `${baseUrl()}/api/admin/subjects/export`,

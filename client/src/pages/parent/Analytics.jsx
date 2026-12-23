@@ -199,7 +199,7 @@ export default function ParentAnalytics() {
                         <tr key={`${s.name}-${i}`}>
                           <td>
                             <strong>{s.name}</strong>
-                            {s.isEes && <span className="pm-badge violet" style={{ marginLeft: 6 }}>EES</span>}
+                            {s.isEes && <span className="pm-badge violet" style={{ marginLeft: 6 }}>Decisive</span>}
                           </td>
                           <td>{s.sem1 != null ? s.sem1 : '--'}</td>
                           <td>{s.sem2 != null ? s.sem2 : '--'}</td>

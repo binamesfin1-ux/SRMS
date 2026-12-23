@@ -110,7 +110,7 @@ export default function SubjectDetailsDrawer({
                 <span className="tag tag-blue">{subject.gradeLabel}</span>
                 <span className="tag tag-gray">{subject.streamLabel}</span>
                 <span className={`tag ${subject.isEes ? 'tag-green' : 'tag-amber'}`}>
-                  {subject.isEes ? 'EES subject' : 'Non-EES'}
+                  {subject.isEes ? 'Decisive subject' : 'Non-decisive'}
                 </span>
                 {subject.shared && (
                   <span className="tag tag-dark">{subject.configurationCount} configurations</span>
@@ -137,7 +137,7 @@ export default function SubjectDetailsDrawer({
               <DetailStat label="Grade" value={subject.gradeLabel} />
               <DetailStat label="Stream" value={subject.streamLabel} />
               <DetailStat label="Usage" value={usageSummary(subject)} hint={`${usage.total} linked record${usage.total === 1 ? '' : 's'}`} />
-              <DetailStat label="EES" value={subject.isEes ? 'Yes' : 'No'} hint="Grade/stream configuration" />
+              <DetailStat label="Decisive" value={subject.isEes ? 'Yes' : 'No'} hint="Grade/stream configuration" />
               <DetailStat label="Created" value={formatDate(subject.createdAt)} />
               <DetailStat label="Updated" value={formatDate(subject.updatedAt)} />
             </div>
@@ -146,19 +146,19 @@ export default function SubjectDetailsDrawer({
           <section className="subjects-drawer-section subjects-ees-panel" aria-labelledby="subject-ees-heading">
             <div className="subjects-section-heading">
               <div>
-                <h4 id="subject-ees-heading">EES configuration</h4>
+                <h4 id="subject-ees-heading">Decisive configuration</h4>
                 <p>
-                  EES designation determines whether this subject participates in the school&apos;s
-                  EES-based pass/fail calculation.
+                  Decisive designation determines whether this subject participates in the school&apos;s
+                  decisive pass/fail calculation.
                 </p>
               </div>
               <span className={`tag ${subject.isEes ? 'tag-green' : 'tag-gray'}`}>
-                {subject.isEes ? 'Included in EES' : 'Not included in EES'}
+                {subject.isEes ? 'Decisive' : 'Non-decisive'}
               </span>
             </div>
             <p className="subjects-muted">
               This setting belongs to the grade/stream configuration, not to the subject name globally.
-              Changing it affects future EES calculations; existing results are not recalculated automatically.
+              Changing it affects future decisive calculations; existing results are not recalculated automatically.
             </p>
           </section>
 
@@ -190,7 +190,7 @@ export default function SubjectDetailsDrawer({
                       <small>{sibling.streamLabel}</small>
                     </span>
                     <span className={`tag ${sibling.isEes ? 'tag-green' : 'tag-gray'}`}>
-                      {sibling.isEes ? 'EES' : 'Non-EES'}
+                      {sibling.isEes ? 'Decisive' : 'Non-decisive'}
                     </span>
                     <Icon name="chevronRight" size={15} />
                   </button>

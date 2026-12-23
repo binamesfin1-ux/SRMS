@@ -267,7 +267,7 @@ async function selfSubjects(ctx) {
     summary: `You take ${subjects.length} subject(s) in grade ${s.grade}${s.stream ? ' (' + s.stream + ')' : ''}.`,
     blocks: [{
       type: 'table', title: `Subjects — Grade ${s.grade}`, columns: ['Subject', 'Type', 'Marks recorded'],
-      rows: subjects.map(sub => [sub.name, sub.isEes ? 'EES' : 'Regular', marked.has(String(sub._id)) ? 'Yes' : 'No'])
+      rows: subjects.map(sub => [sub.name, sub.isEes ? 'Decisive' : 'Non-decisive', marked.has(String(sub._id)) ? 'Yes' : 'No'])
     }]
   });
 }

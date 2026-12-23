@@ -31,7 +31,7 @@ const TEMPLATE_TOGGLES = [
   ['showRank', 'Class rank'],
   ['showAttendance', 'Attendance section'],
   ['showSubjects', 'Subject table'],
-  ['showEes', 'EES column'],
+  ['showEes', 'Decisive column'],
   ['showInsights', 'Performance insights'],
   ['showComments', 'Comments'],
   ['showSignatures', 'Signature lines'],

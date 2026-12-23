@@ -1422,7 +1422,7 @@ export default function AcademicStructure() {
                 <div className="ay-wizard-panel-head">
                   <div>
                     <h3>Outcome review</h3>
-                    <p>Pass/fail is taken from recorded marks and the school pass mark. Non-EES subjects do not decide senior pass/fail.</p>
+                    <p>Pass/fail is taken from recorded marks and the school pass mark. Non-decisive subjects do not decide senior pass/fail.</p>
                   </div>
                   <Badge tone={counts.requiringReview ? 'amber' : 'green'}>{plan.length} students</Badge>
                 </div>

@@ -222,7 +222,7 @@ export default function ExamGateway() {
                     onChange={() => toggle(pickedSubjects, setPickedSubjects, s.name)}
                     style={{ width: 'auto', minWidth: 0 }}
                   />
-                  {s.name}{s.isEes ? ' · EES' : ''}
+                  {s.name}{s.isEes ? ' · Decisive' : ''}
                 </label>
               ))}
             </div>

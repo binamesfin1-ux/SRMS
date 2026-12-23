@@ -496,7 +496,7 @@ export default function MarksEntry() {
                     return (
                       <th key={sub._id} className={sub.isEes ? 'ms-ees' : ''}>
                         {sub.name}
-                        {sub.isEes ? <span className="ms-ees-tag">EES</span> : null}
+                        {sub.isEes ? <span className="ms-ees-tag">Decisive</span> : null}
                         {auto?.autoCalculated ? (
                           <span className="ms-auto-tag" title={`Calculated automatically from ${auto.contributingCount} exam(s). Manual entry still works and overrides this.`}>
                             Auto

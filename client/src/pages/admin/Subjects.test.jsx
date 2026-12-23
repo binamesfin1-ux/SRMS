@@ -217,7 +217,7 @@ describe('Subjects & Curriculum', () => {
     fireEvent.change(within(dialog).getByLabelText(/Subject name/), { target: { value: 'Biology' } });
     fireEvent.change(within(dialog).getByLabelText(/^Grade/), { target: { value: '11' } });
     fireEvent.change(within(dialog).getByLabelText(/^Stream/), { target: { value: 'Natural Science' } });
-    fireEvent.click(within(dialog).getByLabelText(/EES subject/));
+    fireEvent.click(within(dialog).getByLabelText(/Decisive subject/));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Add subject' }));
 
     await waitFor(() => {

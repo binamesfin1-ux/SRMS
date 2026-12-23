@@ -23,7 +23,7 @@ export default function CurriculumHealth({ diagnostics = [], truncated = false, 
         <EmptyState
           icon="checkCircle"
           title="No configuration issues detected"
-          hint="Grades, streams, EES settings and the dependencies we can verify from existing records look consistent."
+          hint="Grades, streams, decisive subject settings and the dependencies we can verify from existing records look consistent."
         />
       </div>
     );

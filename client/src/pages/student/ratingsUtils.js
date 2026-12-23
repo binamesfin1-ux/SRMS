@@ -100,7 +100,7 @@ export function itemSubtitle(item, targetType) {
   if (targetType === 'subject') {
     const bits = [`Grade ${item.gradeLevel}`];
     if (item.stream) bits.push(item.stream);
-    if (item.isEes) bits.push('EES');
+    if (item.isEes) bits.push('Decisive');
     return bits.join(' • ');
   }
   if (targetType === 'exam') {

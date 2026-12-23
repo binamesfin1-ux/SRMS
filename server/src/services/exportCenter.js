@@ -591,7 +591,7 @@ register({
     F('stream', 'Stream', 'placement'),
     F('academicYear', 'Academic year', 'academic'),
     F('overallAverage', 'Overall average', 'academic', { numeric: true }),
-    F('eesAverage', 'EES average', 'academic', { numeric: true, default: false }),
+    F('eesAverage', 'Decisive average', 'academic', { numeric: true, default: false }),
     F('evaluationAverage', 'Evaluation average', 'academic', { numeric: true, default: false }),
     F('rank', 'Rank', 'academic', { numeric: true }),
     F('result', 'Result', 'academic'),
@@ -1064,7 +1064,7 @@ register({
   label: 'Subject catalogue',
   category: 'setup',
   icon: 'bookOpen',
-  description: 'Subjects offered per grade and stream, including EES subjects.',
+  description: 'Subjects offered per grade and stream, including decisive subjects.',
   importCompatible: false,
   importNote: 'Reporting export. Subjects are maintained from the Academics workspace.',
   formats: ['csv', 'xlsx', 'json'],
@@ -1073,7 +1073,7 @@ register({
     F('name', 'Subject', 'record'),
     F('gradeLevel', 'Grade', 'placement', { numeric: true }),
     F('stream', 'Stream', 'placement'),
-    F('isEes', 'EES subject', 'record')
+    F('isEes', 'Decisive subject', 'record')
   ],
   async buildFilter(ctx) {
     const filter = { ...baseFilter(ctx) };

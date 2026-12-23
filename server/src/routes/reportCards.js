@@ -374,7 +374,7 @@ staffRouter.get('/export', requireAdmin, reportReaderOnly, async (req, res) => {
 
     const header = [
       'Student', 'Student ID', 'Grade', 'Section', 'Academic year', 'Status', 'Revision',
-      'Total average', 'EES average', 'Evaluation average', 'Rank', 'Result',
+      'Total average', 'Decisive average', 'Evaluation average', 'Rank', 'Result',
       'Attendance rate', 'Last generated', 'Needs attention', 'Issues'
     ];
     const cell = (value) => {
