@@ -46,6 +46,33 @@ function percentText(value) {
   return `${n.toFixed(1)}%`;
 }
 
+// The print sheet reads the same results endpoint every other results view
+// uses. Fold either the flat row shape or the older nested session/student
+// shape into one predictable row so the sheet can never render `[object Object]`
+// or drop a submission.
+function normalizePrintRow(r) {
+  const sess = r?.session || {};
+  const st = r?.student && typeof r.student === 'object' ? r.student : {};
+  const studentId = r?.studentId
+    || st.studentId
+    || (typeof r?.student === 'string' || typeof r?.student === 'number' ? r.student : '')
+    || sess.studentId
+    || '';
+  const name = r?.studentName || r?.name
+    || [st.firstName, st.lastName].filter(Boolean).join(' ')
+    || studentId;
+  return {
+    ...r,
+    sessionId: r?.sessionId || sess._id || '',
+    studentId,
+    studentName: name,
+    grade: r?.grade ?? st.grade ?? null,
+    section: r?.section ?? st.section ?? '',
+    status: r?.status || sess.status || 'submitted',
+    score: r?.score ?? sess.score ?? null
+  };
+}
+
 function EType({ type }) {
   const sev = severityOf(type);
   const { background, color } = severityTone(sev);
@@ -125,14 +152,17 @@ export default function ExamOversight() {
 
   // Print state
   const [printExam, setPrintExam] = useState('');
-  const [printGrade, setPrintGrade] = useState('');
   const [printSection, setPrintSection] = useState('');
-  const [studentsList, setStudentsList] = useState([]);
-  const [printResults, setPrintResults] = useState([]);
-  const [printTitle, setPrintTitle] = useState('');
+  const [printExams, setPrintExams] = useState([]);
+  const [printExamsLoading, setPrintExamsLoading] = useState(false);
+  const [printExamResults, setPrintExamResults] = useState([]);
   const [printLoading, setPrintLoading] = useState(false);
+  const [printError, setPrintError] = useState('');
 
-  const academicYearCur = session?.academicYear || options.academicYears?.find(y => y.isCurrent)?.name || '—';
+  const currentAcademicYear = options.academicYears?.find(y => y.isCurrent)?.name
+    || session?.academicYear
+    || '';
+  const academicYearCur = currentAcademicYear || '—';
 
   const loadOverview = useCallback(async () => {
     try {
@@ -325,31 +355,94 @@ export default function ExamOversight() {
   };
 
   // Print functions
+  // Only papers from the current academic year are offered for printing. The
+  // grade comes from the selected exam, so the user only picks the exam and
+  // the section; grade and subject are shown in the exam label for clarity.
   useEffect(() => {
-    if (activeTab === 'print') {
-      api.get('/admin/exams').then(res => setOptions(o => ({ ...o, exams: res.data.exams || [] }))).catch(() => {});
-      api.get('/admin/class-list').then(res => setStudentsList(res.data.students || [])).catch(() => {});
-    }
-  }, [activeTab]);
-
-  const printExamsList = options.exams || exams.exams || [];
-  const printGrades = [...new Set(studentsList.map(s => s.grade))].sort((a, b) => a - b);
-  const printSections = [...new Set(studentsList.filter(s => !printGrade || s.grade === Number(printGrade)).map(s => s.section))].sort();
-
-  const generatePrint = async () => {
-    if (!printExam || !printGrade || !printSection) return;
-    setPrintLoading(true);
-    try {
-      const res = await api.get(`/admin/exams/${printExam}/results`);
-      const allResults = res.data.results || [];
-      const gradeNum = Number(printGrade);
-      const filtered = allResults.filter(r => {
-        const st = studentsList.find(s => s.studentId === r.student?.studentId || s.studentId === r.student || s.studentId === r.studentId);
-        return st && st.grade === gradeNum && st.section === printSection;
+    if (activeTab !== 'print') return undefined;
+    let cancelled = false;
+    setPrintExamsLoading(true);
+    setPrintError('');
+    const params = { limit: 100 };
+    if (currentAcademicYear) params.academicYear = currentAcademicYear;
+    api.get('/exam-oversight/exams', { params })
+      .then(res => {
+        if (cancelled) return;
+        const list = res.data?.exams || [];
+        setPrintExams(currentAcademicYear
+          ? list.filter(ex => String(ex.academicYear || '') === String(currentAcademicYear))
+          : list);
+      })
+      .catch(e => {
+        if (!cancelled) setPrintError(e.response?.data?.error || 'Could not load exams for printing.');
+      })
+      .finally(() => {
+        if (!cancelled) setPrintExamsLoading(false);
       });
-      setPrintResults(filtered);
-      setPrintTitle(res.data.exam?.title || 'Exam');
-    } catch {} finally { setPrintLoading(false); }
+    return () => { cancelled = true; };
+  }, [activeTab, currentAcademicYear]);
+
+  useEffect(() => {
+    if (activeTab !== 'print' || !printExam) {
+      setPrintExamResults([]);
+      setPrintLoading(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setPrintLoading(true);
+    setPrintError('');
+    setPrintExamResults([]);
+    api.get(`/admin/exams/${printExam}/results`)
+      .then(res => {
+        if (cancelled) return;
+        setPrintExamResults((res.data?.results || []).map(normalizePrintRow));
+      })
+      .catch(e => {
+        if (!cancelled) {
+          setPrintError(e.response?.data?.error
+            || (e.response?.status === 403
+              ? 'You do not have permission to view results for this exam.'
+              : 'Could not load results for this exam.'));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setPrintLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [activeTab, printExam]);
+
+  const printSelectedExam = useMemo(
+    () => printExams.find(ex => String(ex._id) === String(printExam)) || null,
+    [printExams, printExam]
+  );
+  const printGrade = printSelectedExam?.gradeLevel ?? null;
+  const printSubjectName = printSelectedExam?.subject?.name
+    || (options.subjects || []).find(s => String(s._id) === String(printSelectedExam?.subjectId))?.name
+    || '';
+  const printSections = useMemo(() => {
+    const targetGrade = printGrade != null ? Number(printGrade) : null;
+    const sections = new Set();
+    for (const r of printExamResults) {
+      const rowGrade = r.grade != null ? Number(r.grade) : null;
+      if (targetGrade != null && rowGrade != null && rowGrade !== targetGrade) continue;
+      if (r.section) sections.add(String(r.section));
+    }
+    return [...sections].sort((a, b) => a.localeCompare(b));
+  }, [printExamResults, printGrade]);
+  const printResults = useMemo(() => {
+    if (!printExam || !printSection) return [];
+    const targetGrade = printGrade != null ? Number(printGrade) : null;
+    return printExamResults.filter(r => {
+      const rowGrade = r.grade != null ? Number(r.grade) : targetGrade;
+      const gradeMatches = targetGrade == null || rowGrade == null || rowGrade === targetGrade;
+      return gradeMatches && String(r.section || '') === String(printSection);
+    });
+  }, [printExam, printSection, printExamResults, printGrade]);
+  const printExamLabel = (ex) => {
+    const subject = ex.subject?.name
+      || (options.subjects || []).find(s => String(s._id) === String(ex.subjectId))?.name
+      || 'No subject';
+    return `${subject} — ${ex.title} (Grade ${ex.gradeLevel})`;
   };
 
   const doPrint = () => { window.print(); };
@@ -966,47 +1059,108 @@ export default function ExamOversight() {
       )}
       {activeTab === 'print' && (
         <div className="exam-ov-page" style={{ gap: 20 }}>
-          <section className="exam-ov-panel">
+          <section className="exam-ov-panel no-print">
             <header className="exam-ov-panel__header">
               <div>
                 <h2 className="exam-ov-panel__title">Print Class Results</h2>
-                <p className="exam-ov-panel__subtitle">Generate clean, printable class-wide exam result sheets</p>
+                <p className="exam-ov-panel__subtitle">
+                  Choose an exam from {academicYearCur} and a section. The exam&apos;s subject and grade are shown with its title.
+                </p>
               </div>
-              {printResults.length > 0 && <button className="exam-ov-btn" onClick={doPrint}><Icon name="printer" size={14} /> Print Class Sheet</button>}
+              {printResults.length > 0 && (
+                <button type="button" className="exam-ov-btn" onClick={doPrint}>
+                  <Icon name="printer" size={14} /> Print Class Sheet
+                </button>
+              )}
             </header>
             <div style={{ padding: '20px 26px', display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'end' }}>
-              <div className="exam-ov-filter">
-                <span className="exam-ov-filter__label">Exam</span>
-                <select className="exam-ov-filter__select" value={printExam} onChange={e => setPrintExam(e.target.value)}>
-                  <option value="">Select Exam</option>
-                  {printExamsList.map(ex => <option key={ex._id} value={ex._id}>{ex.title}</option>)}
-                </select>
-              </div>
-              <div className="exam-ov-filter">
-                <span className="exam-ov-filter__label">Grade</span>
-                <select className="exam-ov-filter__select" value={printGrade} onChange={e => { setPrintGrade(e.target.value); setPrintSection(''); }}>
-                  <option value="">Select Grade</option>
-                  {printGrades.map(g => <option key={g} value={g}>Grade {g}</option>)}
+              <div className="exam-ov-filter" style={{ minWidth: 320 }}>
+                <span className="exam-ov-filter__label">Exam (current academic year)</span>
+                <select
+                  className="exam-ov-filter__select"
+                  aria-label="Exam to print"
+                  value={printExam}
+                  disabled={printExamsLoading}
+                  onChange={e => {
+                    setPrintExam(e.target.value);
+                    setPrintSection('');
+                    setPrintError('');
+                  }}
+                >
+                  <option value="">
+                    {printExamsLoading
+                      ? 'Loading exams…'
+                      : printExams.length === 0
+                        ? 'No exams in current academic year'
+                        : 'Select Exam'}
+                  </option>
+                  {printExams.map(ex => (
+                    <option key={ex._id} value={ex._id}>{printExamLabel(ex)}</option>
+                  ))}
                 </select>
               </div>
               <div className="exam-ov-filter">
                 <span className="exam-ov-filter__label">Section</span>
-                <select className="exam-ov-filter__select" value={printSection} onChange={e => setPrintSection(e.target.value)}>
-                  <option value="">Select Section</option>
+                <select
+                  className="exam-ov-filter__select"
+                  aria-label="Section to print"
+                  value={printSection}
+                  disabled={!printExam || printLoading || printSections.length === 0}
+                  onChange={e => setPrintSection(e.target.value)}
+                >
+                  <option value="">
+                    {!printExam
+                      ? 'Select Exam first'
+                      : printLoading
+                        ? 'Loading sections…'
+                        : printSections.length === 0
+                          ? 'No sections with submissions'
+                          : 'Select Section'}
+                  </option>
                   {printSections.map(s => <option key={s} value={s}>{s}</option>)}
                 </select>
               </div>
-              <button className="exam-ov-btn" onClick={generatePrint} disabled={printLoading || !printExam || !printGrade || !printSection}>
-                <Icon name="search" size={14} /> {printLoading ? 'Generating...' : 'Generate Sheet'}
-              </button>
+              {printExam && (
+                <div className="exam-ov-filter">
+                  <span className="exam-ov-filter__label">Grade</span>
+                  <span className="exam-ov-chip exam-ov-chip--blue">Grade {printGrade ?? '—'}</span>
+                </div>
+              )}
             </div>
           </section>
+
+          {printError && (
+            <section className="exam-ov-panel no-print">
+              <div className="exam-ov-empty" style={{ color: '#f87171' }}>{printError}</div>
+            </section>
+          )}
+
+          {printLoading && (
+            <section className="exam-ov-panel no-print"><div className="spinner" /></section>
+          )}
+
+          {!printLoading && !printError && printExam && printExamResults.length === 0 && (
+            <section className="exam-ov-panel no-print">
+              <div className="exam-ov-empty">No submitted results for this exam yet.</div>
+            </section>
+          )}
+
+          {!printLoading && !printError && printExam && printExamResults.length > 0 && printSections.length === 0 && (
+            <section className="exam-ov-panel no-print">
+              <div className="exam-ov-empty">Submissions for this exam do not match its grade level.</div>
+            </section>
+          )}
 
           {printResults.length > 0 && (
             <section className="exam-ov-panel print-area" style={{ background: '#fff', color: '#111', border: 'none', boxShadow: 'none' }}>
               <div style={{ padding: '40px', textAlign: 'center' }}>
                 <h2 style={{ color: '#111', fontSize: 28, fontWeight: 800, margin: 0 }}>{session?.school_name || 'EduOS'}</h2>
-                <p style={{ color: '#444', fontSize: 16, marginTop: 8 }}>{printTitle} — Grade {printGrade} {printSection}</p>
+                <p style={{ color: '#222', fontSize: 18, fontWeight: 600, marginTop: 10, marginBottom: 0 }}>
+                  {printSubjectName ? `${printSubjectName} — ` : ''}{printSelectedExam?.title || 'Exam'}
+                </p>
+                <p style={{ color: '#444', fontSize: 15, marginTop: 6 }}>
+                  Grade {printGrade}{printSection ? ` · Section ${printSection}` : ''}
+                </p>
                 <p style={{ color: '#666', fontSize: 13, marginTop: 4 }}>Generated on {new Date().toLocaleDateString()}</p>
               </div>
               <div style={{ padding: '0 40px 40px' }}>
@@ -1022,15 +1176,18 @@ export default function ExamOversight() {
                   </thead>
                   <tbody>
                     {printResults.map((r, i) => {
-                      const st = studentsList.find(s => s.studentId === r.student || s.studentId === r.studentId);
-                      const pct = r.score != null ? Math.round(r.score) : (r.session?.score != null ? Math.round(r.session.score) : '—');
+                      const pct = r.score != null ? Math.round(Number(r.score)) : null;
                       return (
-                        <tr key={i}>
+                        <tr key={r.sessionId || r.studentId || i}>
                           <td style={{ padding: '10px 16px', border: '1px solid #dee2e6', color: '#111' }}>{i + 1}</td>
-                          <td style={{ padding: '10px 16px', border: '1px solid #dee2e6', color: '#111', fontWeight: 600 }}>{st ? `${st.firstName} ${st.lastName}` : r.studentName || r.name || '—'}</td>
-                          <td style={{ padding: '10px 16px', border: '1px solid #dee2e6', color: '#111' }}>{r.student || r.studentId}</td>
-                          <td style={{ padding: '10px 16px', border: '1px solid #dee2e6', color: '#111', textAlign: 'center', fontWeight: 700 }}>{pct}%</td>
-                          <td style={{ padding: '10px 16px', border: '1px solid #dee2e6', color: '#111', textAlign: 'center' }}>{r.status || 'Submitted'}</td>
+                          <td style={{ padding: '10px 16px', border: '1px solid #dee2e6', color: '#111', fontWeight: 600 }}>{r.studentName || '—'}</td>
+                          <td style={{ padding: '10px 16px', border: '1px solid #dee2e6', color: '#111' }}>{r.studentId || '—'}</td>
+                          <td style={{ padding: '10px 16px', border: '1px solid #dee2e6', color: '#111', textAlign: 'center', fontWeight: 700 }}>
+                            {pct != null ? `${pct}%` : '—'}
+                          </td>
+                          <td style={{ padding: '10px 16px', border: '1px solid #dee2e6', color: '#111', textAlign: 'center' }}>
+                            {r.status === 'submitted' ? 'Submitted' : (r.status || 'Submitted')}
+                          </td>
                         </tr>
                       );
                     })}
@@ -1040,17 +1197,29 @@ export default function ExamOversight() {
             </section>
           )}
 
-          {printResults.length === 0 && !printLoading && printExam && printGrade && printSection && (
-            <section className="exam-ov-panel"><div className="exam-ov-empty">No results found for this selection.</div></section>
+          {!printLoading && !printError && printExam && printSection && printResults.length === 0 && printExamResults.length > 0 && (
+            <section className="exam-ov-panel no-print"><div className="exam-ov-empty">No results found for this section.</div></section>
           )}
 
           <style>{`
             @media print {
-              .exam-ov-hero, .exam-ov-tabs, .exam-ov-actions, .no-print { display: none !important; }
-              .exam-ov-page { gap: 0; }
-              .exam-ov-panel { border: none !important; box-shadow: none !important; background: #fff !important; }
-              .print-area { display: block !important; }
               body { background: #fff !important; }
+              body * { visibility: hidden !important; }
+              .print-area, .print-area * { visibility: visible !important; }
+              .print-area {
+                position: absolute !important;
+                left: 0; top: 0; width: 100%;
+                display: block !important;
+                margin: 0 !important;
+                border: none !important;
+                box-shadow: none !important;
+                background: #fff !important;
+                color: #111 !important;
+              }
+              .print-area * { background: transparent !important; color: #111 !important; }
+              .print-area thead tr, .print-area thead th { background: #f2f2f2 !important; }
+              .no-print { display: none !important; }
+              @page { margin: 16mm; }
             }
           `}</style>
         </div>

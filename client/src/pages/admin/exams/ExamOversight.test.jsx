@@ -46,6 +46,17 @@ const examRow = {
   scheduledStart: '2026-12-24T09:00:00.000Z'
 };
 
+const oldExamRow = {
+  ...examRow,
+  _id: 'exam-old',
+  title: 'Last Year Physics',
+  academicYear: '2025/2026',
+  status: 'closed',
+  createdBy: 'old-teacher',
+  createdByUser: { _id: 'old-teacher', name: 'Old Teacher' },
+  subject: { ...examRow.subject, name: 'Old Physics' }
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   api.get.mockImplementation((url) => {
@@ -67,7 +78,30 @@ beforeEach(() => {
       });
     }
     if (url === '/exam-oversight/exams') {
-      return Promise.resolve({ data: { exams: [examRow], total: 1, page: 1, limit: 50 } });
+      return Promise.resolve({ data: { exams: [examRow, oldExamRow], total: 2, page: 1, limit: 50 } });
+    }
+    if (url === '/admin/exams/exam-1/results') {
+      return Promise.resolve({
+        data: {
+          exam: examRow,
+          results: [
+            {
+              session: { _id: 'sess-1', score: 80, status: 'submitted' },
+              student: { studentId: 'STU1001', firstName: 'Sara', lastName: 'Kebede', grade: 11, section: 'A' },
+              name: 'Sara Kebede'
+            },
+            {
+              sessionId: 'sess-2',
+              studentId: 'STU1002',
+              studentName: 'Dawit Alemu',
+              grade: 11,
+              section: 'B',
+              status: 'submitted',
+              score: 55
+            }
+          ]
+        }
+      });
     }
     if (url === '/exam-oversight/results') {
       return Promise.resolve({
@@ -145,7 +179,7 @@ describe('ExamOversight panels', () => {
     fireEvent.click(await screen.findByRole('button', { name: /All Exams/i }));
     await screen.findByText('Physics Midterm');
     expect(screen.getByRole('cell', { name: 'Aisha Bekele' })).toBeTruthy();
-    expect(screen.getByText(/Physics · Grade 11/)).toBeTruthy();
+    expect(screen.getByText(/^Physics · Grade 11/)).toBeTruthy();
     expect(screen.getAllByRole('link', { name: /Questions/i }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole('link', { name: /Results/i }).length).toBeGreaterThan(0);
     // Oversight roles never get edit or delete controls.
@@ -175,5 +209,39 @@ describe('ExamOversight panels', () => {
     fireEvent.click(screen.getByRole('button', { name: /Assessment Insights/i }));
     await screen.findByText('73.5%');
     expect(screen.getAllByText('100.0%').length).toBeGreaterThan(0);
+  });
+
+  it('prints class results from only the exam and section, limited to the current academic year', async () => {
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Print Results/i }));
+
+    const examSelect = await screen.findByLabelText('Exam to print');
+    await screen.findByRole('option', { name: 'Physics — Physics Midterm (Grade 11)' });
+    // Old academic-year papers never appear in the print picker.
+    expect(screen.queryByRole('option', { name: /Last Year Physics/i })).toBeNull();
+    // There is no separate grade picker: the exam carries its own grade.
+    expect(screen.queryByRole('combobox', { name: /^Grade/i })).toBeNull();
+
+    fireEvent.change(examSelect, { target: { value: 'exam-1' } });
+    const sectionSelect = screen.getByLabelText('Section to print');
+    await screen.findByRole('option', { name: 'A' });
+    await screen.findByRole('option', { name: 'B' });
+    expect(sectionSelect.disabled).toBe(false);
+
+    fireEvent.change(sectionSelect, { target: { value: 'A' } });
+
+    await screen.findByText('Sara Kebede');
+    expect(screen.getByText('STU1001')).toBeTruthy();
+    expect(screen.getByText('80%')).toBeTruthy();
+    expect(screen.getAllByText(/Physics — Physics Midterm/i).length).toBeGreaterThan(0);
+    expect(screen.getByText(/Grade 11 · Section A/i)).toBeTruthy();
+    // Only the chosen section is included in the sheet.
+    expect(screen.queryByText('Dawit Alemu')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Print Class Sheet/i }));
+    expect(printSpy).toHaveBeenCalledTimes(1);
+    printSpy.mockRestore();
   });
 });
