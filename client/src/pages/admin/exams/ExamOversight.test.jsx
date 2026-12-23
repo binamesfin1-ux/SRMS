@@ -84,11 +84,21 @@ beforeEach(() => {
       return Promise.resolve({
         data: {
           exam: examRow,
+          passMark: 75,
           results: [
             {
               session: { _id: 'sess-1', score: 80, status: 'submitted' },
               student: { studentId: 'STU1001', firstName: 'Sara', lastName: 'Kebede', grade: 11, section: 'A' },
               name: 'Sara Kebede'
+            },
+            {
+              sessionId: 'sess-3',
+              studentId: 'STU1003',
+              studentName: 'Hana Tesfaye',
+              grade: 11,
+              section: 'A',
+              status: 'submitted',
+              score: 55
             },
             {
               sessionId: 'sess-2',
@@ -97,7 +107,7 @@ beforeEach(() => {
               grade: 11,
               section: 'B',
               status: 'submitted',
-              score: 55
+              score: 60
             }
           ]
         }
@@ -236,9 +246,20 @@ describe('ExamOversight panels', () => {
     expect(screen.getByText('STU1001')).toBeTruthy();
     expect(screen.getByText('80%')).toBeTruthy();
     expect(screen.getAllByText(/Physics — Physics Midterm/i).length).toBeGreaterThan(0);
-    expect(screen.getByText(/Grade 11 · Section A/i)).toBeTruthy();
-    // Only the chosen section is included in the sheet.
+    expect(screen.getByText(/Grade 11 · Section A · Pass mark 75%/i)).toBeTruthy();
+    // Hana is also in section A and failed; Dawit in section B is excluded.
+    expect(screen.getByText('Hana Tesfaye')).toBeTruthy();
     expect(screen.queryByText('Dawit Alemu')).toBeNull();
+    // Summary statistics reflect only the selected section and its pass mark.
+    expect(screen.getByTestId('print-stat-sat').textContent).toBe('2');
+    expect(screen.getByTestId('print-stat-passed').textContent).toBe('1');
+    expect(screen.getByTestId('print-stat-failed').textContent).toBe('1');
+    expect(screen.getByTestId('print-stat-pass-rate').textContent).toBe('50.0%');
+    expect(screen.getByTestId('print-stat-fail-rate').textContent).toBe('50.0%');
+    expect(screen.getByTestId('print-stat-average').textContent).toBe('67.5%');
+    expect(screen.getByTestId('print-stat-pass-mark').textContent).toBe('75%');
+    expect(screen.getAllByText('PASS').length).toBe(1);
+    expect(screen.getAllByText('FAIL').length).toBe(1);
 
     fireEvent.click(screen.getByRole('button', { name: /Print Class Sheet/i }));
     expect(printSpy).toHaveBeenCalledTimes(1);

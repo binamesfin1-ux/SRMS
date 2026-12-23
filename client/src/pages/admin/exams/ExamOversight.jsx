@@ -156,6 +156,7 @@ export default function ExamOversight() {
   const [printExams, setPrintExams] = useState([]);
   const [printExamsLoading, setPrintExamsLoading] = useState(false);
   const [printExamResults, setPrintExamResults] = useState([]);
+  const [printPassMark, setPrintPassMark] = useState(null);
   const [printLoading, setPrintLoading] = useState(false);
   const [printError, setPrintError] = useState('');
 
@@ -385,6 +386,7 @@ export default function ExamOversight() {
   useEffect(() => {
     if (activeTab !== 'print' || !printExam) {
       setPrintExamResults([]);
+      setPrintPassMark(null);
       setPrintLoading(false);
       return undefined;
     }
@@ -392,10 +394,14 @@ export default function ExamOversight() {
     setPrintLoading(true);
     setPrintError('');
     setPrintExamResults([]);
+    setPrintPassMark(null);
     api.get(`/admin/exams/${printExam}/results`)
       .then(res => {
         if (cancelled) return;
         setPrintExamResults((res.data?.results || []).map(normalizePrintRow));
+        const pm = res.data?.passMark ?? res.data?.exam?.passMark ?? null;
+        const pmNum = pm == null ? null : Number(pm);
+        setPrintPassMark(Number.isFinite(pmNum) ? pmNum : null);
       })
       .catch(e => {
         if (!cancelled) {
@@ -438,6 +444,31 @@ export default function ExamOversight() {
       return gradeMatches && String(r.section || '') === String(printSection);
     });
   }, [printExam, printSection, printExamResults, printGrade]);
+  const printStats = useMemo(() => {
+    const scores = printResults
+      .map(r => (r.score == null ? null : Number(r.score)))
+      .filter(v => v != null && Number.isFinite(v));
+    const total = printResults.length;
+    const passMark = printPassMark;
+    const passed = passMark != null ? scores.filter(s => s >= passMark).length : null;
+    const failed = passMark != null ? scores.length - passed : null;
+    const passRate = passMark != null && scores.length ? (passed / scores.length) * 100 : null;
+    const failRate = passRate != null ? 100 - passRate : null;
+    const average = scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : null;
+    return {
+      total,
+      scored: scores.length,
+      passed,
+      failed,
+      passRate,
+      failRate,
+      average,
+      highest: scores.length ? Math.max(...scores) : null,
+      lowest: scores.length ? Math.min(...scores) : null,
+      passMark
+    };
+  }, [printResults, printPassMark]);
+  const fmtRate = (v) => (v == null || !Number.isFinite(Number(v)) ? '—' : `${Number(v).toFixed(1)}%`);
   const printExamLabel = (ex) => {
     const subject = ex.subject?.name
       || (options.subjects || []).find(s => String(s._id) === String(ex.subjectId))?.name
@@ -1153,39 +1184,112 @@ export default function ExamOversight() {
 
           {printResults.length > 0 && (
             <section className="exam-ov-panel print-area" style={{ background: '#fff', color: '#111', border: 'none', boxShadow: 'none' }}>
-              <div style={{ padding: '40px', textAlign: 'center' }}>
+              <div style={{ padding: '40px 40px 24px', textAlign: 'center' }}>
                 <h2 style={{ color: '#111', fontSize: 28, fontWeight: 800, margin: 0 }}>{session?.school_name || 'EduOS'}</h2>
                 <p style={{ color: '#222', fontSize: 18, fontWeight: 600, marginTop: 10, marginBottom: 0 }}>
                   {printSubjectName ? `${printSubjectName} — ` : ''}{printSelectedExam?.title || 'Exam'}
                 </p>
                 <p style={{ color: '#444', fontSize: 15, marginTop: 6 }}>
                   Grade {printGrade}{printSection ? ` · Section ${printSection}` : ''}
+                  {' · '}Pass mark {printStats.passMark != null ? `${printStats.passMark}%` : '—'}
                 </p>
-                <p style={{ color: '#666', fontSize: 13, marginTop: 4 }}>Generated on {new Date().toLocaleDateString()}</p>
+                <p style={{ color: '#666', fontSize: 13, marginTop: 4 }}>
+                  {currentAcademicYear ? `Academic Year ${currentAcademicYear} · ` : ''}Generated on {new Date().toLocaleDateString()}
+                </p>
               </div>
+
+              <div className="print-summary">
+                <article className="print-stat" style={{ '--stat-accent': '#2563eb', '--stat-bg': '#eff6ff' }}>
+                  <div className="print-stat__label">Students Sat</div>
+                  <div className="print-stat__value" data-testid="print-stat-sat">{printStats.total}</div>
+                  <div className="print-stat__hint">Submitted scripts</div>
+                </article>
+                <article className="print-stat" style={{ '--stat-accent': '#16a34a', '--stat-bg': '#f0fdf4' }}>
+                  <div className="print-stat__label">Passed</div>
+                  <div className="print-stat__value" data-testid="print-stat-passed">{printStats.passed ?? '—'}</div>
+                  <div className="print-stat__hint">{printStats.passMark != null ? `Score ≥ ${printStats.passMark}%` : 'Pass mark unavailable'}</div>
+                </article>
+                <article className="print-stat" style={{ '--stat-accent': '#dc2626', '--stat-bg': '#fef2f2' }}>
+                  <div className="print-stat__label">Failed</div>
+                  <div className="print-stat__value" data-testid="print-stat-failed">{printStats.failed ?? '—'}</div>
+                  <div className="print-stat__hint">{printStats.passMark != null ? `Score < ${printStats.passMark}%` : 'Pass mark unavailable'}</div>
+                </article>
+                <article className="print-stat" style={{ '--stat-accent': printStats.passRate != null && printStats.passRate >= 50 ? '#16a34a' : '#d97706', '--stat-bg': printStats.passRate != null && printStats.passRate >= 50 ? '#f0fdf4' : '#fffbeb' }}>
+                  <div className="print-stat__label">Pass Rate</div>
+                  <div className="print-stat__value" data-testid="print-stat-pass-rate">{fmtRate(printStats.passRate)}</div>
+                  <div className="print-stat__hint">{printStats.scored ? `${printStats.passed ?? 0} of ${printStats.scored} passed` : 'No scored scripts'}</div>
+                </article>
+                <article className="print-stat" style={{ '--stat-accent': '#dc2626', '--stat-bg': '#fef2f2' }}>
+                  <div className="print-stat__label">Fail Rate</div>
+                  <div className="print-stat__value" data-testid="print-stat-fail-rate">{fmtRate(printStats.failRate)}</div>
+                  <div className="print-stat__hint">{printStats.scored ? `${printStats.failed ?? 0} of ${printStats.scored} failed` : 'No scored scripts'}</div>
+                </article>
+                <article className="print-stat" style={{ '--stat-accent': '#7c3aed', '--stat-bg': '#f5f3ff' }}>
+                  <div className="print-stat__label">Average Score</div>
+                  <div className="print-stat__value" data-testid="print-stat-average">{fmtRate(printStats.average)}</div>
+                  <div className="print-stat__hint">
+                    Highest {fmtRate(printStats.highest)} · Lowest {fmtRate(printStats.lowest)}
+                  </div>
+                </article>
+                <article className="print-stat" style={{ '--stat-accent': '#d97706', '--stat-bg': '#fffbeb' }}>
+                  <div className="print-stat__label">Pass Mark</div>
+                  <div className="print-stat__value" data-testid="print-stat-pass-mark">
+                    {printStats.passMark != null ? `${printStats.passMark}%` : '—'}
+                  </div>
+                  <div className="print-stat__hint">Grade {printGrade}</div>
+                </article>
+              </div>
+
               <div style={{ padding: '0 40px 40px' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                   <thead>
-                    <tr style={{ background: '#f8f9fa' }}>
-                      <th style={{ textAlign: 'left', padding: '12px 16px', border: '1px solid #dee2e6', color: '#111', fontSize: 13 }}>#</th>
-                      <th style={{ textAlign: 'left', padding: '12px 16px', border: '1px solid #dee2e6', color: '#111', fontSize: 13 }}>Student Name</th>
-                      <th style={{ textAlign: 'left', padding: '12px 16px', border: '1px solid #dee2e6', color: '#111', fontSize: 13 }}>Student ID</th>
-                      <th style={{ textAlign: 'center', padding: '12px 16px', border: '1px solid #dee2e6', color: '#111', fontSize: 13 }}>Score (%)</th>
-                      <th style={{ textAlign: 'center', padding: '12px 16px', border: '1px solid #dee2e6', color: '#111', fontSize: 13 }}>Status</th>
+                    <tr style={{ background: '#1e293b' }}>
+                      <th style={{ textAlign: 'left', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>#</th>
+                      <th style={{ textAlign: 'left', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Student Name</th>
+                      <th style={{ textAlign: 'left', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Student ID</th>
+                      <th style={{ textAlign: 'center', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Score (%)</th>
+                      <th style={{ textAlign: 'center', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Result</th>
+                      <th style={{ textAlign: 'center', padding: '11px 14px', border: '1px solid #1e293b', color: '#fff', fontSize: 13 }}>Status</th>
                     </tr>
                   </thead>
                   <tbody>
                     {printResults.map((r, i) => {
-                      const pct = r.score != null ? Math.round(Number(r.score)) : null;
+                      const scoreNum = r.score != null && Number.isFinite(Number(r.score)) ? Number(r.score) : null;
+                      const pct = scoreNum != null ? Math.round(scoreNum) : null;
+                      const isPass = scoreNum != null && printStats.passMark != null ? scoreNum >= printStats.passMark : null;
+                      const rowBg = isPass === true ? '#f0fdf4' : isPass === false ? '#fef2f2' : '#fff';
                       return (
-                        <tr key={r.sessionId || r.studentId || i}>
-                          <td style={{ padding: '10px 16px', border: '1px solid #dee2e6', color: '#111' }}>{i + 1}</td>
-                          <td style={{ padding: '10px 16px', border: '1px solid #dee2e6', color: '#111', fontWeight: 600 }}>{r.studentName || '—'}</td>
-                          <td style={{ padding: '10px 16px', border: '1px solid #dee2e6', color: '#111' }}>{r.studentId || '—'}</td>
-                          <td style={{ padding: '10px 16px', border: '1px solid #dee2e6', color: '#111', textAlign: 'center', fontWeight: 700 }}>
-                            {pct != null ? `${pct}%` : '—'}
+                        <tr key={r.sessionId || r.studentId || i} style={{ background: rowBg }}>
+                          <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', color: '#111', background: rowBg }}>{i + 1}</td>
+                          <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', color: '#111', fontWeight: 600, background: rowBg }}>{r.studentName || '—'}</td>
+                          <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', color: '#111', background: rowBg }}>{r.studentId || '—'}</td>
+                          <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', textAlign: 'center', background: rowBg }}>
+                            <span
+                              className="print-score-badge"
+                              style={{
+                                background: isPass === true ? '#dcfce7' : isPass === false ? '#fee2e2' : '#f1f5f9',
+                                color: isPass === true ? '#166534' : isPass === false ? '#991b1b' : '#334155'
+                              }}
+                            >
+                              {pct != null ? `${pct}%` : '—'}
+                            </span>
                           </td>
-                          <td style={{ padding: '10px 16px', border: '1px solid #dee2e6', color: '#111', textAlign: 'center' }}>
+                          <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', textAlign: 'center', background: rowBg }}>
+                            {isPass === null ? (
+                              <span className="print-result-badge" style={{ background: '#f1f5f9', color: '#475569' }}>—</span>
+                            ) : (
+                              <span
+                                className="print-result-badge"
+                                style={{
+                                  background: isPass ? '#16a34a' : '#dc2626',
+                                  color: '#fff'
+                                }}
+                              >
+                                {isPass ? 'PASS' : 'FAIL'}
+                              </span>
+                            )}
+                          </td>
+                          <td style={{ padding: '10px 14px', border: '1px solid #dee2e6', color: '#111', textAlign: 'center', background: rowBg }}>
                             {r.status === 'submitted' ? 'Submitted' : (r.status || 'Submitted')}
                           </td>
                         </tr>
@@ -1202,6 +1306,57 @@ export default function ExamOversight() {
           )}
 
           <style>{`
+            .print-area { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            .print-summary {
+              display: grid;
+              grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+              gap: 12px;
+              margin: 0 40px 24px;
+            }
+            .print-stat {
+              border: 1px solid #dbe3ee;
+              border-top: 4px solid var(--stat-accent, #64748b);
+              border-radius: 10px;
+              padding: 12px 14px;
+              background: var(--stat-bg, #f8fafc);
+              break-inside: avoid;
+            }
+            .print-stat__label {
+              font-size: 11px;
+              text-transform: uppercase;
+              letter-spacing: .05em;
+              color: #475569;
+              font-weight: 700;
+            }
+            .print-stat__value {
+              font-size: 22px;
+              font-weight: 800;
+              margin-top: 4px;
+              color: var(--stat-accent, #111);
+              line-height: 1.1;
+            }
+            .print-stat__hint {
+              font-size: 11px;
+              color: #64748b;
+              margin-top: 3px;
+            }
+            .print-score-badge {
+              display: inline-block;
+              min-width: 52px;
+              padding: 3px 10px;
+              border-radius: 999px;
+              font-size: 13px;
+              font-weight: 800;
+            }
+            .print-result-badge {
+              display: inline-block;
+              min-width: 52px;
+              padding: 3px 10px;
+              border-radius: 999px;
+              font-size: 11px;
+              font-weight: 800;
+              letter-spacing: .04em;
+            }
             @media print {
               body { background: #fff !important; }
               body * { visibility: hidden !important; }
@@ -1215,11 +1370,15 @@ export default function ExamOversight() {
                 box-shadow: none !important;
                 background: #fff !important;
                 color: #111 !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
               }
-              .print-area * { background: transparent !important; color: #111 !important; }
-              .print-area thead tr, .print-area thead th { background: #f2f2f2 !important; }
+              .print-area * {
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+              }
               .no-print { display: none !important; }
-              @page { margin: 16mm; }
+              @page { margin: 12mm; }
             }
           `}</style>
         </div>

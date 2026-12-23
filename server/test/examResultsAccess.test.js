@@ -4,6 +4,7 @@ const { startServer, closeServer, request, login } = require('./helpers');
 const {
   Exam, ExamQuestion, ExamSession, ExamAnswer, Subject, TeacherAssignment
 } = require('../src/models');
+const { passMarkFor } = require('../src/services/passMark');
 
 let ctx;
 let teacher;
@@ -83,9 +84,11 @@ after(async () => {
 });
 
 test('results rows expose the flat fields the staff tables render for every role', async () => {
+  const expectedPassMark = await passMarkFor(ctx.seeded.schoolId, 11);
   for (const account of [teacher, academics, director]) {
     const res = await request('GET', `/api/admin/exams/${exam._id}/results`, { cookie: account.cookie });
     assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.equal(res.data.passMark, expectedPassMark, 'print sheet receives the school pass mark for this grade');
     assert.equal(res.data.results.length, 1);
     const row = res.data.results[0];
     assert.equal(String(row.sessionId), String(session._id));

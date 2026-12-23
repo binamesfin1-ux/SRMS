@@ -27,7 +27,7 @@ const { DOC_MB, PHOTO_MB, describeUploadError } = require('../utils/uploadLimits
 const { logAudit } = require('../services/audit');
 const { staffWorkspaceBase } = require('../utils/staffWorkspace');
 const { loadTeacherOverview } = require('../services/teacherOverview');
-const { DEFAULT_PASS_RULES } = require('../services/passMark');
+const { DEFAULT_PASS_RULES, passMarkFor } = require('../services/passMark');
 const { settingsFromInput: lockdownSettingsFromInput } = require('../services/examLockdown');
 const {
   PROVIDER_IDS, DEFAULT_OLLAMA_MODEL, providerMeta, publicProviderCatalog,
@@ -4511,6 +4511,7 @@ router.get('/exams/:id/results', requireAdmin, academicDataOnly, async (req, res
     if (!exam) return res.status(404).json({ error: 'Not found' });
     const sessions = await ExamSession.find({ examId: exam._id, status: 'submitted' });
     const students = await Student.find({ schoolId: req.session.school_id, studentId: { $in: sessions.map(s => s.studentId) } }).select(SENSITIVE_EXCLUDE);
+    const passMark = await passMarkFor(req.session.school_id, exam.gradeLevel);
     const studentMap = {};
     students.forEach(s => studentMap[s.studentId] = s);
     const results = sessions.map(s => {
@@ -4535,7 +4536,7 @@ router.get('/exams/:id/results', requireAdmin, academicDataOnly, async (req, res
         cheatFlags: Number(s.cheatFlags) || 0
       };
     });
-    res.json({ exam, results });
+    res.json({ exam, results, passMark });
   } catch (err) {
     console.error('[admin.js]', req.method, req.originalUrl, err);
     res.status(500).json({ error: 'Server error' });
