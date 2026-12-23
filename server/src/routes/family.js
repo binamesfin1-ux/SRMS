@@ -102,6 +102,32 @@ router.get('/children', requireParent, async (req, res) => {
     // A guardian whose application was rejected has no linked child yet, but
     // still needs to read the decision before choosing to remove both accounts.
     let rejection = null;
+    // Likewise, until the registrar approves the application there is no
+    // Student row yet. Tell the family the application is safely in the queue
+    // instead of showing an unexplained empty portal.
+    let pending = null;
+    if (req.parent.registrationId) {
+      const reg = await Registration.findOne({
+        _id: req.parent.registrationId,
+        schoolId: req.session.school_id,
+        status: { $in: ['pending', 'under_review', 'additional_info_required'] },
+        accountsDeletedAt: null
+      }).select('status applicationNumber submittedAt studentInfo.fullName grade section academicYear admissionsMessageToApplicant outstandingRequirements');
+
+      if (reg) {
+        pending = {
+          status: reg.status,
+          applicationNumber: reg.applicationNumber || '',
+          submittedAt: reg.submittedAt || null,
+          studentName: (reg.studentInfo && reg.studentInfo.fullName) || '',
+          grade: reg.grade || null,
+          section: reg.section || '',
+          academicYear: reg.academicYear || '',
+          message: reg.admissionsMessageToApplicant || '',
+          outstandingRequirements: reg.outstandingRequirements || []
+        };
+      }
+    }
     if (req.parent.registrationId) {
       const reg = await Registration.findOne({
         _id: req.parent.registrationId,
@@ -119,7 +145,7 @@ router.get('/children', requireParent, async (req, res) => {
       }
     }
 
-    res.json({ children: out, reports, rejection });
+    res.json({ children: out, reports, rejection, pending });
   } catch  {
     res.status(500).json({ error: 'Server error' });
   }

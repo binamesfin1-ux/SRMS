@@ -218,7 +218,14 @@ export default function ApplicantPortal() {
                 Your student ID is <strong>{app.studentId}</strong>. Sign in with the same username and
                 password to enter the student workspace.
               </p>
-              <Link to="/login" className="btn btn-primary btn-sm" style={{ marginTop: 10 }}>Go to sign in</Link>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                style={{ marginTop: 10 }}
+                onClick={logout}
+              >
+                Go to sign in
+              </button>
             </div>
           )}
         </section>

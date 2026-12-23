@@ -139,6 +139,33 @@ export default function ParentDashboard() {
         </div>
       </div>
 
+      {data.pending && (
+        <section className="fp-card" style={{ marginBottom: 18 }} role="status">
+          <div className="fp-section-head" style={{ marginBottom: 8 }}>
+            <div>
+              <h2 className="fp-section-title">Application pending review</h2>
+              <p className="fp-section-sub">
+                {data.pending.studentName ? `Application for ${data.pending.studentName}` : 'Your family application'}
+                {data.pending.applicationNumber ? ` · ${data.pending.applicationNumber}` : ''}
+              </p>
+            </div>
+          </div>
+          <p style={{ margin: '0 0 8px' }}>
+            The school has received this application and will review it soon. Your child will appear in the
+            family portal as soon as the application is approved.
+            {data.pending.grade ? ` Requested placement: Grade ${data.pending.grade}${data.pending.section ? ` ${data.pending.section}` : ''}.` : ''}
+          </p>
+          {data.pending.status === 'additional_info_required' && (
+            <p style={{ margin: '0 0 8px' }}>
+              <strong>Information needed:</strong> {data.pending.message || 'Open the applicant portal to see what the school asked for.'}
+            </p>
+          )}
+          <p className="text-muted" style={{ fontSize: 13, margin: 0 }}>
+            The applicant can follow progress and upload documents in the Applicant Portal.
+          </p>
+        </section>
+      )}
+
       {data.rejection && (
         <section
           className="fp-card"

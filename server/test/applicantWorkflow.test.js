@@ -153,6 +153,10 @@ test('registration requires a report card, creates an applicant account, and pre
   const familyBeforeApproval = await request('GET', '/api/family/children', { cookie: guardianLogin.cookie });
   assert.equal(familyBeforeApproval.status, 200, JSON.stringify(familyBeforeApproval.data));
   assert.equal(familyBeforeApproval.data.children.length, 0, 'family portal opens before the student is linked');
+  assert.ok(familyBeforeApproval.data.pending, 'family sees that the application is pending review');
+  assert.equal(familyBeforeApproval.data.pending.status, 'pending');
+  assert.equal(familyBeforeApproval.data.pending.studentName, 'Meron Test');
+  assert.equal(familyBeforeApproval.data.pending.applicationNumber, submitted.data.credentials.applicationNumber);
 
   // A retry must not hand out a second password.
   const retried = await request('POST', `/api/registrar/registration/${regId}/submit`, {
@@ -256,6 +260,7 @@ test('registration requires a report card, creates an applicant account, and pre
   assert.equal(familyAfterApproval.status, 200, JSON.stringify(familyAfterApproval.data));
   assert.equal(familyAfterApproval.data.children.length, 1);
   assert.equal(familyAfterApproval.data.children[0].student.studentId, student.studentId);
+  assert.equal(familyAfterApproval.data.pending, null, 'pending notice clears after approval');
 
   const promotedLogin = await request('POST', '/api/auth/login', {
     body: {

@@ -104,7 +104,11 @@ async function sendEmail({ to, subject, text, html }) {
 
 async function sendWelcomeWithCredentials({ to, fullName, username, password, portal, appUrlBase }) {
   if (!to) return { sent: false, error: 'No recipient' };
-  const url = appUrlBase || appUrl();
+  const baseUrl = String(appUrlBase || appUrl()).replace(/\/+$/, '');
+  // Send people straight to the sign-in form. The app root redirects a
+  // signed-out visitor to the marketing/welcome page, which is one extra
+  // confusing step between "open the link we emailed you" and actually signing in.
+  const url = `${baseUrl}/login`;
   const subject = 'Your EduOS account credentials';
   const text = `Hello ${fullName || ''},
 

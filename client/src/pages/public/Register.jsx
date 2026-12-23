@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import api from '../../api';
 import Icon from '../../components/Icon';
+import { useAuth } from '../../context/AuthContext';
 import { EnrollSection, EnrollFile, EnrollNav, EnrollProgress } from '../../components/enroll';
 import { progressOf } from '../../components/enrollProgress';
 import '../pages.css';
@@ -17,6 +18,8 @@ const MAX_DOC_MB = 10;
 const PAY_METHODS = ['Receipt', 'Telebirr', 'CBE Birr', 'Bank Transfer', 'Mobile Banking'];
 
 export default function Register() {
+  const navigate = useNavigate();
+  const { setSession } = useAuth();
   const [schools, setSchools] = useState([]);
   const [schoolId, setSchoolId] = useState('');
   const [settings, setSettings] = useState(null);
@@ -34,6 +37,7 @@ export default function Register() {
   const [token, setToken] = useState(() => sessionStorage.getItem('eduos_applicant_token') || '');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [openingPortal, setOpeningPortal] = useState('');
   const [success, setSuccess] = useState(null);
   const [credentials, setCredentials] = useState(null);
   const [parentCredentials, setParentCredentials] = useState(null);
@@ -331,6 +335,70 @@ export default function Register() {
     setSubmitting(false);
   };
 
+  // A brand-new applicant has no session yet. Linking straight to /applicant
+  // would bounce off the route guard to the welcome page, so sign in with the
+  // one-time credentials that were just issued and land on the pending page.
+  const openPortal = async (kind) => {
+    const creds = kind === 'parent' ? parentCredentials : credentials;
+    if (!creds) { navigate('/login'); return; }
+    setError('');
+    setOpeningPortal(kind);
+    try {
+      const res = await api.post('/auth/login', {
+        schoolId,
+        username: creds.username,
+        password: creds.password
+      });
+      if (res.data.token) localStorage.setItem('token', res.data.token);
+      const portal = res.data.portal;
+      if (portal === 'applicant') {
+        setSession({
+          portal: 'applicant',
+          school_id: res.data.applicant.school_id,
+          registration_id: res.data.applicant.registration_id,
+          username: res.data.applicant.username,
+          application_number: res.data.applicant.application_number,
+          full_name: res.data.applicant.full_name,
+          status: res.data.applicant.status,
+          school_logo: res.data.applicant.school_logo || ''
+        });
+        navigate('/applicant');
+      } else if (portal === 'parent') {
+        setSession({
+          portal: 'parent',
+          school_id: res.data.parent.school_id,
+          username: res.data.parent.username,
+          first_name: (res.data.parent.full_name || '').split(' ')[0],
+          last_name: (res.data.parent.full_name || '').split(' ').slice(1).join(' '),
+          full_name: res.data.parent.full_name,
+          student_ids: res.data.parent.student_ids || [],
+          must_change_password: res.data.must_change_password,
+          school_logo: res.data.parent.school_logo || ''
+        });
+        navigate(res.data.redirect || (res.data.must_change_password ? '/parent/change-password' : '/parent/dashboard'));
+      } else if (portal === 'student') {
+        setSession({
+          portal: 'student',
+          school_id: res.data.student.school_id,
+          student_id: res.data.student.student_id,
+          first_name: res.data.student.first_name,
+          last_name: res.data.student.last_name,
+          must_change_password: res.data.must_change_password,
+          is_suspended: false,
+          school_logo: res.data.student.school_logo || '',
+          resumeExamId: res.data.resumeExamId
+        });
+        navigate(res.data.redirect || '/student/dashboard');
+      } else {
+        navigate('/login');
+      }
+    } catch (err) {
+      setError(err.response?.data?.error || 'Could not open the portal. Sign in with the credentials shown above.');
+    } finally {
+      setOpeningPortal('');
+    }
+  };
+
   if (success) {
     const emailSent = submitEmail && submitEmail.sent === true;
     const parentEmailSent = parentSubmitEmail && parentSubmitEmail.sent === true;
@@ -407,9 +475,29 @@ export default function Register() {
             </div>
           )}
 
+          {error && <div className="alert alert-error" style={{ textAlign: 'left', marginBottom: 14 }}>{error}</div>}
+
           <div style={{ display: 'flex', justifyContent: 'center', gap: 12, flexWrap: 'wrap' }}>
-            <Link to="/applicant" className="btn btn-primary">Open Applicant Portal</Link>
-            {parentCredentials && <Link to="/parent/dashboard" className="btn btn-outline">Open Family Portal</Link>}
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => openPortal('applicant')}
+              disabled={!!openingPortal}
+            >
+              {openingPortal === 'applicant'
+                ? 'Opening...'
+                : credentials ? 'Open Applicant Portal' : 'Sign in to Applicant Portal'}
+            </button>
+            {parentCredentials && (
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => openPortal('parent')}
+                disabled={!!openingPortal}
+              >
+                {openingPortal === 'parent' ? 'Opening...' : 'Open Family Portal'}
+              </button>
+            )}
             <Link to="/login" className="btn btn-ghost">Go to sign in</Link>
           </div>
         </div>

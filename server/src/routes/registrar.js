@@ -1200,7 +1200,7 @@ router.post('/registrations/:id/approve', requireAdmin, registrarOnly, requireRe
         to: reg.studentInfo.email,
         fullName: `${firstName} ${lastName}`.trim(),
         username: student.studentId,
-        password: reg.passwordHash ? 'the password you set during registration' : studentPassword,
+        password: reg.passwordHash ? 'the password included in your application confirmation email' : studentPassword,
         portal: `Student Portal — ${schoolLabel}`,
         appUrlBase: portalAppUrl
       }));
@@ -1221,7 +1221,7 @@ router.post('/registrations/:id/approve', requireAdmin, registrarOnly, requireRe
         to: reg.parentInfo.email,
         fullName: reg.parentInfo.fullName || `${pFn} ${pLn}`.trim(),
         username: parent.username,
-        password: reg.parentPasswordHash ? 'the password you set during registration' : parentGenerated,
+        password: reg.parentPasswordHash ? 'the password included in your application confirmation email' : parentGenerated,
         portal: `Family (Parent) Portal — ${schoolLabel}`,
         appUrlBase: portalAppUrl
       }));
