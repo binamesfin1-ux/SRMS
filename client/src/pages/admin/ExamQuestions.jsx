@@ -43,8 +43,7 @@ export default function ExamQuestions() {
   // must also be a teacher with a subject assigned (or a flagged higher exam
   // creator). Directors, academics and other teachers read the paper only.
   const isCreator = !!exam?.createdBy && !!userId
-    ? String(exam.createdBy) === String(userId)
-    : !exam?.createdBy;
+    && String(exam.createdBy) === String(userId);
   const canManage = canAuthorExams(mySubjects.length) && isCreator;
 
   const fetchData = () => {

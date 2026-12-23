@@ -33,6 +33,7 @@ test('the exam prompt keeps subject, topics, passage and constants separate', ()
     difficulty: 'hard',
     count: 6,
     topics: 'photosynthesis, respiration',
+    focusArea: 'diagram interpretation and numerical problems',
     passage: 'Plants make glucose using light energy.',
     constants: 'g = 9.8 m/s²',
     referenceTitle: 'How plants feed'
@@ -43,6 +44,7 @@ test('the exam prompt keeps subject, topics, passage and constants separate', ()
   assert.match(prompt, /Difficulty: hard/);
   assert.match(prompt, /Write 6 multiple-choice questions/);
   assert.match(prompt, /Topics: photosynthesis, respiration/);
+  assert.match(prompt, /Focus area: diagram interpretation and numerical problems/);
   assert.match(prompt, /READING PASSAGE/);
   assert.match(prompt, /Plants make glucose using light energy\./);
   assert.match(prompt, /How plants feed/);
@@ -60,6 +62,7 @@ test('the exam prompt clamps the question count and copes with no reference mate
   assert.doesNotMatch(tooMany, /READING PASSAGE/);
   assert.doesNotMatch(tooMany, /CONSTANTS AND FORMULAS/);
   assert.doesNotMatch(tooMany, /Topics:/);
+  assert.doesNotMatch(tooMany, /Focus area:/);
 
   const tooFew = buildExamQuestionPrompt({ subject: 'Maths', count: 0 });
   assert.match(tooFew, /Write 5 multiple-choice questions/);

@@ -167,19 +167,16 @@ describe('exam calculator configuration', () => {
     assert.ok(!(await bcrypt.compare(CALC_PASSWORD, stored.calculatorPasswordHash)), 'old password is dead');
   });
 
-  test('another teacher cannot change the calculator', async () => {
+  test('the director cannot change another creator\'s calculator', async () => {
     const exam = await createExam({ calculatorEnabled: true, calculatorPassword: CALC_PASSWORD });
     const res = await request('PUT', `/api/admin/exams/${exam._id}`, {
       cookie: (await login('director', { schoolId: ctx.seeded.schoolId })).cookie,
       body: { calculatorEnabled: false }
     });
-    // Directors may edit exams, so use a teacher from a different school instead
-    // of assuming the creator check fires. Confirm the outcome either way.
-    assert.ok([200, 403].includes(res.status));
-    if (res.status === 200) {
-      const stored = await Exam.findById(exam._id);
-      assert.equal(stored.calculatorEnabled, false, 'a permitted editor can still switch it off');
-    }
+    // Directors oversee exams read-only; only the creator may edit a paper.
+    assert.equal(res.status, 403);
+    const stored = await Exam.findById(exam._id);
+    assert.equal(stored.calculatorEnabled, true, 'the calculator setting is untouched');
   });
 
   test('the registrar cannot configure a calculator', async () => {

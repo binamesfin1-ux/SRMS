@@ -12,8 +12,13 @@ vi.mock('react-router-dom', () => ({
   useParams: () => ({ examId: 'exam-1' })
 }));
 
+const roleState = vi.hoisted(() => ({
+  canAuthorExams: () => true,
+  userId: 'teacher-1'
+}));
+
 vi.mock('../../utils/portal', () => ({
-  useRoleFlags: () => ({ canAuthorExams: () => true })
+  useRoleFlags: () => roleState
 }));
 
 vi.mock('../../components/ModelSelector', () => ({ default: () => null }));
@@ -22,7 +27,8 @@ const exam = {
   _id: 'exam-1',
   title: 'Biology Paper',
   subjectId: 'subject-1',
-  gradeLevel: 11
+  gradeLevel: 11,
+  createdBy: 'teacher-1'
 };
 
 const subjects = {
@@ -54,6 +60,8 @@ function mockApi({ post } = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  roleState.canAuthorExams = () => true;
+  roleState.userId = 'teacher-1';
   generationStatus = { aiGenerating: { generating: false }, totalQuestions: 0 };
   aiServiceStatus = {
     online: true,
@@ -169,5 +177,67 @@ describe('ExamQuestions generation controls', () => {
 
     const submit = await screen.findByRole('button', { name: /BnexusAI unavailable/i });
     expect(submit.disabled).toBe(true);
+  });
+
+  it('restores and sends the exam generation detail inputs', async () => {
+    let posted = null;
+    mockApi({
+      post: async (url, body) => {
+        posted = { url, body };
+        return { data: { ok: true } };
+      }
+    });
+    render(<ExamQuestions />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'AI Generate' }));
+    await screen.findByText(/BnexusAI · Connected/i);
+
+    await waitFor(() => {
+      const subjectSelect = screen.getAllByRole('combobox')[0];
+      expect(subjectSelect.value).toBe('subject-1');
+    });
+
+    fireEvent.change(screen.getByLabelText(/Topic \/ focus topics/i), {
+      target: { value: 'photosynthesis, respiration' }
+    });
+    fireEvent.change(screen.getByLabelText(/Focus area/i), {
+      target: { value: 'diagram interpretation and numerical problems' }
+    });
+    fireEvent.change(screen.getByLabelText(/Reference title/i), {
+      target: { value: 'Unit 3 reading passage' }
+    });
+    fireEvent.change(screen.getByLabelText(/Reading passage/i), {
+      target: { value: 'Plants make glucose using light energy.' }
+    });
+    fireEvent.change(screen.getByLabelText(/Constants \/ formula sheet/i), {
+      target: { value: 'g = 9.8 m/s²' }
+    });
+
+    const submit = screen.getAllByRole('button', { name: /^AI Generate$/ })
+      .find((button) => button.getAttribute('type') === 'submit');
+    fireEvent.click(submit);
+
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith('/exams/exam-1/generate-questions', expect.objectContaining({
+        subject: 'Biology',
+        grade: 11,
+        topics: 'photosynthesis, respiration',
+        focusArea: 'diagram interpretation and numerical problems',
+        referenceTitle: 'Unit 3 reading passage',
+        passage: 'Plants make glucose using light energy.',
+        constants: 'g = 9.8 m/s²'
+      }));
+    });
+    expect(posted.url).toBe('/exams/exam-1/generate-questions');
+  });
+
+  it('is read-only for staff who did not create the exam', async () => {
+    roleState.userId = 'academic-1';
+    mockApi();
+    render(<ExamQuestions />);
+
+    await screen.findByText(/viewing these questions read-only/i);
+    expect(screen.queryByRole('button', { name: /Add Question/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /AI Generate/i })).toBeNull();
   });
 });

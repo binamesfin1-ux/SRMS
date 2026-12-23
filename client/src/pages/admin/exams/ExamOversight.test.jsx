@@ -1,0 +1,179 @@
+// @vitest-environment jsdom
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import ExamOversight from './ExamOversight';
+import api from '../../../api';
+
+vi.mock('../../../api', () => ({
+  default: { get: vi.fn(), put: vi.fn(), post: vi.fn() },
+  WS_URL: 'ws://localhost/ws',
+  assetUrl: (value) => value
+}));
+
+vi.mock('../../../context/AuthContext', () => ({
+  useAuth: () => ({
+    session: {
+      role: 'academics',
+      admin_id: 'academic-1',
+      school_id: 'school-1',
+      academicYear: '2026/2027'
+    }
+  })
+}));
+
+vi.mock('../../../utils/portal', () => ({
+  useRoleFlags: () => ({
+    base: '/academics',
+    isDirector: false,
+    isAcademic: true
+  })
+}));
+
+const examRow = {
+  _id: 'exam-1',
+  title: 'Physics Midterm',
+  gradeLevel: 11,
+  status: 'active',
+  academicYear: '2026/2027',
+  createdBy: 'teacher-1',
+  createdByUser: { _id: 'teacher-1', name: 'Aisha Bekele' },
+  subject: { _id: 'sub-1', name: 'Physics', stream: 'Natural Science', gradeLevel: 11 },
+  questionCount: 5,
+  sessionCount: 3,
+  submittedCount: 2,
+  resultsReleasedAt: null,
+  scheduledStart: '2026-12-24T09:00:00.000Z'
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.get.mockImplementation((url) => {
+    if (url === '/exam-oversight/overview') {
+      return Promise.resolve({
+        data: {
+          stats: { totalExams: 1, activeNow: 1, upcoming: 0, awaitingResults: 0, resultsReleased: 0 },
+          issues: []
+        }
+      });
+    }
+    if (url === '/exam-oversight/options') {
+      return Promise.resolve({
+        data: {
+          subjects: [{ _id: 'sub-1', name: 'Physics', gradeLevel: 11, stream: 'Natural Science' }],
+          creators: [{ _id: 'teacher-1', firstName: 'Aisha', lastName: 'Bekele', role: 'homeroom_teacher' }],
+          academicYears: [{ name: '2026/2027', isCurrent: true }]
+        }
+      });
+    }
+    if (url === '/exam-oversight/exams') {
+      return Promise.resolve({ data: { exams: [examRow], total: 1, page: 1, limit: 50 } });
+    }
+    if (url === '/exam-oversight/results') {
+      return Promise.resolve({
+        data: {
+          results: [{
+            exam: {
+              _id: 'exam-1',
+              title: 'Physics Midterm',
+              gradeLevel: 11,
+              status: 'closed',
+              academicYear: '2026/2027',
+              createdBy: 'teacher-1',
+              resultsReleasedAt: null
+            },
+            publicationStatus: 'awaiting',
+            resultsReleasedAt: null
+          }]
+        }
+      });
+    }
+    if (url === '/exam-oversight/calendar') {
+      return Promise.resolve({
+        data: {
+          events: [{
+            exam: { ...examRow, status: 'pending', scheduledStart: '2026-12-24T09:00:00.000Z' },
+            subject: { _id: 'sub-1', name: 'Physics' },
+            conflict: false
+          }],
+          conflicts: []
+        }
+      });
+    }
+    if (url === '/exam-oversight/insights') {
+      return Promise.resolve({
+        data: {
+          examSummaries: [{
+            examId: 'exam-1',
+            title: 'Physics Midterm',
+            gradeLevel: 11,
+            questionCount: 5,
+            submittedCount: 2,
+            averageScore: 73.5,
+            passMark: 50,
+            passRate: 100
+          }],
+          lowestPassRate: [{
+            examId: 'exam-1', title: 'Physics Midterm', gradeLevel: 11, submittedCount: 2, passRate: 100
+          }],
+          highestPassRate: [{
+            examId: 'exam-1', title: 'Physics Midterm', gradeLevel: 11, submittedCount: 2, passRate: 100
+          }]
+        }
+      });
+    }
+    return Promise.reject(new Error(`Unexpected GET ${url}`));
+  });
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+function renderPage() {
+  return render(
+    <MemoryRouter>
+      <ExamOversight />
+    </MemoryRouter>
+  );
+}
+
+describe('ExamOversight panels', () => {
+  it('shows all exams read-only for the academic coordinator', async () => {
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /All Exams/i }));
+    await screen.findByText('Physics Midterm');
+    expect(screen.getByRole('cell', { name: 'Aisha Bekele' })).toBeTruthy();
+    expect(screen.getByText(/Physics · Grade 11/)).toBeTruthy();
+    expect(screen.getAllByRole('link', { name: /Questions/i }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('link', { name: /Results/i }).length).toBeGreaterThan(0);
+    // Oversight roles never get edit or delete controls.
+    expect(screen.queryByRole('button', { name: /Delete/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Edit exam/i })).toBeNull();
+  });
+
+  it('renders the results publication panel', async () => {
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Results & Publication/i }));
+    await screen.findByText('Awaiting release');
+    expect(screen.getByRole('link', { name: /View Results/i }).getAttribute('href')).toBe('/academics/exam-results/exam-1');
+    // Academics are not the creator and not the director, so publication
+    // actions stay hidden until the server permits them.
+    expect(screen.queryByRole('button', { name: /Release Now/i })).toBeNull();
+  });
+
+  it('renders the calendar and assessment insights panels', async () => {
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Calendar/i }));
+    await screen.findByText('Exam Calendar');
+    expect(screen.getByText('Physics Midterm')).toBeTruthy();
+    expect(screen.getByText(/Physics · Grade 11/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Assessment Insights/i }));
+    await screen.findByText('73.5%');
+    expect(screen.getAllByText('100.0%').length).toBeGreaterThan(0);
+  });
+});

@@ -13,10 +13,13 @@ import './examOversight.css';
 function normalizeRow(r) {
   const sess = r?.session || {};
   const st = r?.student || {};
+  const studentRef = typeof r?.student === 'string' || typeof r?.student === 'number'
+    ? r.student
+    : null;
   return {
     ...r,
     sessionId: r?.sessionId || sess._id,
-    studentId: r?.studentId || r?.student || st.studentId || sess.studentId,
+    studentId: r?.studentId || studentRef || st.studentId || sess.studentId,
     studentName: r?.studentName || r?.name
       || (st.firstName || st.lastName ? `${st.firstName || ''} ${st.lastName || ''}`.trim() : '')
       || r?.studentId || sess.studentId,
@@ -69,7 +72,7 @@ export default function ExamResultsPremium() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
 
-  const loadDetail = async (sessionId, studentLabel) => {
+  const loadDetail = async (sessionId) => {
     if (!sessionId) return;
     if (openSession === sessionId && detail) { setOpenSession(null); setDetail(null); return; }
     setOpenSession(sessionId);
@@ -220,7 +223,7 @@ export default function ExamResultsPremium() {
                   </td>
                   <td className="exam-ov-table__sub">{r.submittedAt ? new Date(r.submittedAt).toLocaleString() : '—'}</td>
                   <td><span className={`exam-ov-chip ${r.cheatFlags > 0 ? 'exam-ov-chip--amber' : 'exam-ov-chip--green'}`}>{r.cheatFlags || 0}</span></td>
-                  <td><button className="exam-ov-btn" onClick={() => loadDetail(r.sessionId, r.studentName || r.studentId)}><Icon name="eye" size={14} /> {openSession === r.sessionId && detail ? 'Hide' : 'View Answers'}</button></td>
+                  <td><button className="exam-ov-btn" onClick={() => loadDetail(r.sessionId)}><Icon name="eye" size={14} /> {openSession === r.sessionId && detail ? 'Hide' : 'View Answers'}</button></td>
                 </tr>
               ))}
             </tbody>

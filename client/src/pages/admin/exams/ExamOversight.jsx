@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../../../context/AuthContext';
 import { useRoleFlags } from '../../../utils/portal';
 import Icon from '../../../components/Icon';
@@ -28,6 +29,21 @@ function resultsChip(exam) {
   if (at === null) return <span className="exam-ov-chip exam-ov-chip--red">Hidden</span>;
   if (at <= Date.now()) return <span className="exam-ov-chip exam-ov-chip--green">Released</span>;
   return <span className="exam-ov-chip exam-ov-chip--amber">Scheduled</span>;
+}
+
+function publicationChip(status) {
+  if (status === 'released') return <span className="exam-ov-chip exam-ov-chip--green">Released</span>;
+  if (status === 'scheduled') return <span className="exam-ov-chip exam-ov-chip--amber">Scheduled</span>;
+  if (status === 'awaiting') return <span className="exam-ov-chip exam-ov-chip--blue">Awaiting release</span>;
+  if (status === 'hidden') return <span className="exam-ov-chip exam-ov-chip--red">Hidden</span>;
+  return <span className="exam-ov-chip exam-ov-chip--gray">Not ready</span>;
+}
+
+function percentText(value) {
+  if (value === null || value === undefined) return '—';
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '—';
+  return `${n.toFixed(1)}%`;
 }
 
 function EType({ type }) {
@@ -90,6 +106,7 @@ export default function ExamOversight() {
   const [page, setPage] = useState(1);
   const [selectedExamId, setSelectedExamId] = useState(null);
   const [exporting, setExporting] = useState(false);
+  const [releasingId, setReleasingId] = useState('');
 
   // Proctoring state
   const [proctorExamId, setProctorExamId] = useState('');
@@ -212,6 +229,22 @@ export default function ExamOversight() {
     }
   };
 
+  const releaseExamResults = async (exam, releaseDate) => {
+    if (!exam?._id) return;
+    setReleasingId(exam._id);
+    try {
+      await api.put(`/admin/exams/${exam._id}/results-release`, { releaseDate });
+      setToast({ msg: releaseDate ? `Results released for ${exam.title}.` : `Results hidden for ${exam.title}.`, kind: 'ok' });
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+      toastTimer.current = setTimeout(() => setToast(null), 5000);
+      await Promise.all([loadResults(), loadExams(), loadOverview()]);
+    } catch (e) {
+      alert(e.response?.data?.error || 'Failed to update results publication.');
+    } finally {
+      setReleasingId('');
+    }
+  };
+
   // Proctoring functions
   const fetchLive = useCallback(async () => {
     if (!proctorExamId) return;
@@ -311,7 +344,7 @@ export default function ExamOversight() {
       const allResults = res.data.results || [];
       const gradeNum = Number(printGrade);
       const filtered = allResults.filter(r => {
-        const st = studentsList.find(s => s.studentId === r.student || s.studentId === r.studentId);
+        const st = studentsList.find(s => s.studentId === r.student?.studentId || s.studentId === r.student || s.studentId === r.studentId);
         return st && st.grade === gradeNum && st.section === printSection;
       });
       setPrintResults(filtered);
@@ -323,6 +356,80 @@ export default function ExamOversight() {
   const severity = row => row.cheatFlags === 0 ? 'ok' : row.cheatFlags <= 3 ? 'warn' : 'danger';
   const stats = overview?.stats || { totalExams: 0, activeNow: 0, upcoming: 0, awaitingResults: 0, resultsReleased: 0 };
   const pagesTotal = Math.max(1, Math.ceil((exams.total || 0) / (exams.limit || 50)));
+  const gradeOptions = [...new Set([
+    ...(options.subjects || []).map(s => s.gradeLevel).filter(v => v !== null && v !== undefined),
+    9, 10, 11, 12
+  ])].sort((a, b) => Number(a) - Number(b));
+  const setFilter = (key, value) => setFilters(f => ({ ...f, [key]: value }));
+  const filterControls = (
+    <div className="exam-ov-filters">
+      <div className="exam-ov-filter exam-ov-filter__search">
+        <span className="exam-ov-filter__label">Search</span>
+        <input
+          className="exam-ov-filter__input"
+          type="search"
+          placeholder="Exam title…"
+          aria-label="Search exams"
+          value={filters.q}
+          onChange={e => setFilter('q', e.target.value)}
+        />
+      </div>
+      <div className="exam-ov-filter">
+        <span className="exam-ov-filter__label">Grade</span>
+        <select className="exam-ov-filter__select" aria-label="Filter by grade" value={filters.grade} onChange={e => setFilter('grade', e.target.value)}>
+          <option value="">All grades</option>
+          {gradeOptions.map(g => <option key={g} value={g}>Grade {g}</option>)}
+        </select>
+      </div>
+      <div className="exam-ov-filter">
+        <span className="exam-ov-filter__label">Subject</span>
+        <select className="exam-ov-filter__select" aria-label="Filter by subject" value={filters.subjectId} onChange={e => setFilter('subjectId', e.target.value)}>
+          <option value="">All subjects</option>
+          {(options.subjects || []).map(s => <option key={s._id} value={s._id}>{s.name}</option>)}
+        </select>
+      </div>
+      <div className="exam-ov-filter">
+        <span className="exam-ov-filter__label">Status</span>
+        <select className="exam-ov-filter__select" aria-label="Filter by status" value={filters.status} onChange={e => setFilter('status', e.target.value)}>
+          <option value="">All statuses</option>
+          <option value="pending">Draft / Pending</option>
+          <option value="active">Open now</option>
+          <option value="closed">Closed</option>
+        </select>
+      </div>
+      <div className="exam-ov-filter">
+        <span className="exam-ov-filter__label">Creator</span>
+        <select className="exam-ov-filter__select" aria-label="Filter by creator" value={filters.createdBy} onChange={e => setFilter('createdBy', e.target.value)}>
+          <option value="">All creators</option>
+          {(options.creators || []).map(c => (
+            <option key={c._id} value={c._id}>{[c.firstName, c.lastName].filter(Boolean).join(' ') || c.role || c._id}</option>
+          ))}
+        </select>
+      </div>
+      <div className="exam-ov-filter">
+        <span className="exam-ov-filter__label">Academic Year</span>
+        <select className="exam-ov-filter__select" aria-label="Filter by academic year" value={filters.academicYear} onChange={e => setFilter('academicYear', e.target.value)}>
+          <option value="">All years</option>
+          {(options.academicYears || []).map(y => <option key={y.name || y} value={y.name || y}>{y.name || y}</option>)}
+        </select>
+      </div>
+      <div className="exam-ov-filter">
+        <span className="exam-ov-filter__label">Semester</span>
+        <select className="exam-ov-filter__select" aria-label="Filter by semester" value={filters.semester} onChange={e => setFilter('semester', e.target.value)}>
+          <option value="">Both</option>
+          <option value="1">Semester 1</option>
+          <option value="2">Semester 2</option>
+        </select>
+      </div>
+      <button
+        type="button"
+        className="exam-ov-btn"
+        onClick={() => setFilters({ q: '', grade: '', subjectId: '', status: '', academicYear: '', semester: '', createdBy: '' })}
+      >
+        Clear filters
+      </button>
+    </div>
+  );
 
   return (
     <div className="exam-ov-page">
@@ -410,6 +517,309 @@ export default function ExamOversight() {
           </article>
         </section>
       )}
+
+      {activeTab === 'exams' && (
+        <section className="exam-ov-panel">
+          <header className="exam-ov-panel__header">
+            <div>
+              <h2 className="exam-ov-panel__title">All Exams</h2>
+              <p className="exam-ov-panel__subtitle">Every paper in the school — view details, questions and results. Editing stays with each exam's creator.</p>
+            </div>
+            <span className="exam-ov-chip exam-ov-chip--gray">{exams.total || 0} total</span>
+          </header>
+          {filterControls}
+          {loading && (exams.exams || []).length === 0 ? (
+            <div className="spinner" />
+          ) : (exams.exams || []).length === 0 ? (
+            <div className="exam-ov-empty">No exams match these filters.</div>
+          ) : (
+            <div className="exam-ov-table-wrap">
+              <table className="exam-ov-table">
+                <thead>
+                  <tr>
+                    <th>Exam</th>
+                    <th>Creator</th>
+                    <th>Status</th>
+                    <th>Questions</th>
+                    <th>Submissions</th>
+                    <th>Results</th>
+                    <th>Scheduled start</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(exams.exams || []).map(ex => (
+                    <tr key={ex._id}>
+                      <td>
+                        <div className="exam-ov-table__title">{ex.title}</div>
+                        <div className="exam-ov-table__sub">
+                          {ex.subject?.name || 'No subject'} · Grade {ex.gradeLevel}
+                          {ex.academicYear ? ` · ${ex.academicYear}` : ''}
+                        </div>
+                      </td>
+                      <td className="exam-ov-table__sub">{ex.createdByUser?.name || '—'}</td>
+                      <td>{statusChip(ex)}</td>
+                      <td>{ex.questionCount ?? 0}</td>
+                      <td>{ex.submittedCount ?? 0} / {ex.sessionCount ?? 0}</td>
+                      <td>{resultsChip(ex)}</td>
+                      <td className="exam-ov-table__sub">{fmtDateTime(ex.scheduledStart)}</td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          <button type="button" className="exam-ov-btn" onClick={() => setSelectedExamId(ex._id)}>
+                            <Icon name="eye" size={14} /> Details
+                          </button>
+                          <Link className="exam-ov-btn" to={`${base}/exam-questions/${ex._id}`}>
+                            <Icon name="fileText" size={14} /> Questions
+                          </Link>
+                          <Link className="exam-ov-btn" to={`${base}/exam-results/${ex._id}`}>
+                            <Icon name="poll" size={14} /> Results
+                          </Link>
+                          {ex.status === 'active' && (
+                            <Link className="exam-ov-btn" to={`${base}/exam-live/${ex._id}`}>
+                              <Icon name="monitor" size={14} /> Live
+                            </Link>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <div className="exam-ov-pagination">
+            <span className="exam-ov-table__sub">
+              Page {exams.page || page} of {pagesTotal} · {exams.total || 0} exam(s)
+            </span>
+            <div className="exam-ov-pagination__group">
+              <button type="button" className="exam-ov-btn" disabled={page <= 1} onClick={() => setPage(p => Math.max(1, p - 1))}>
+                Previous
+              </button>
+              <button type="button" className="exam-ov-btn" disabled={page >= pagesTotal} onClick={() => setPage(p => p + 1)}>
+                Next
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'results' && (
+        <section className="exam-ov-panel">
+          <header className="exam-ov-panel__header">
+            <div>
+              <h2 className="exam-ov-panel__title">Results &amp; Publication</h2>
+              <p className="exam-ov-panel__subtitle">Review every exam's publication state and open the full student results table.</p>
+            </div>
+          </header>
+          {filterControls}
+          {results.length === 0 ? (
+            <div className="exam-ov-empty">No exams match these filters.</div>
+          ) : (
+            <div className="exam-ov-table-wrap">
+              <table className="exam-ov-table">
+                <thead>
+                  <tr>
+                    <th>Exam</th>
+                    <th>Publication</th>
+                    <th>Release date</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {results.map((item, idx) => {
+                    const ex = item.exam || {};
+                    const canRelease = isDirector || (!!ex.createdBy && String(ex.createdBy) === String(session?.admin_id));
+                    const hasReleaseDate = !!ex.resultsReleasedAt;
+                    return (
+                      <tr key={ex._id || idx}>
+                        <td>
+                          <div className="exam-ov-table__title">{ex.title || 'Untitled exam'}</div>
+                          <div className="exam-ov-table__sub">
+                            Grade {ex.gradeLevel}{ex.academicYear ? ` · ${ex.academicYear}` : ''}
+                            {ex.status ? ` · ${ex.status}` : ''}
+                          </div>
+                        </td>
+                        <td>{publicationChip(item.publicationStatus)}</td>
+                        <td className="exam-ov-table__sub">{fmtDateTime(item.resultsReleasedAt || ex.resultsReleasedAt)}</td>
+                        <td>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            <Link className="exam-ov-btn" to={`${base}/exam-results/${ex._id}`}>
+                              <Icon name="poll" size={14} /> View Results
+                            </Link>
+                            {canRelease && item.publicationStatus !== 'released' && (
+                              <button
+                                type="button"
+                                className="exam-ov-btn"
+                                disabled={releasingId === ex._id}
+                                onClick={() => releaseExamResults(ex, new Date().toISOString())}
+                              >
+                                <Icon name="check" size={14} /> Release Now
+                              </button>
+                            )}
+                            {canRelease && hasReleaseDate && (
+                              <button
+                                type="button"
+                                className="exam-ov-btn"
+                                disabled={releasingId === ex._id}
+                                onClick={() => releaseExamResults(ex, null)}
+                              >
+                                <Icon name="x" size={14} /> Hide Results
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {activeTab === 'calendar' && (
+        <section className="exam-ov-panel">
+          <header className="exam-ov-panel__header">
+            <div>
+              <h2 className="exam-ov-panel__title">Exam Calendar</h2>
+              <p className="exam-ov-panel__subtitle">Scheduled and recent papers, with timetable conflicts highlighted.</p>
+            </div>
+            {(calendar.conflicts || []).length > 0 && (
+              <span className="exam-ov-chip exam-ov-chip--red">
+                {(calendar.conflicts || []).length} conflict(s)
+              </span>
+            )}
+          </header>
+          {filterControls}
+          {(calendar.events || []).length === 0 ? (
+            <div className="exam-ov-empty">No exams scheduled in this window.</div>
+          ) : (
+            <div className="exam-ov-calendar">
+              {[...(calendar.events || [])]
+                .sort((a, b) => {
+                  const ta = new Date(a.exam?.scheduledStart || a.exam?.createdAt || 0).getTime();
+                  const tb = new Date(b.exam?.scheduledStart || b.exam?.createdAt || 0).getTime();
+                  return ta - tb;
+                })
+                .map((ev, idx) => {
+                  const ex = ev.exam || {};
+                  return (
+                    <div key={ex._id || idx} className={`exam-ov-calendar__event${ev.conflict ? ' is-conflict' : ''}`}>
+                      <div className="exam-ov-card__item-text">
+                        <span className="exam-ov-card__item-title">{ex.title || 'Untitled exam'}</span>
+                        <span className="exam-ov-card__item-sub">
+                          {ev.subject?.name || 'No subject'} · Grade {ex.gradeLevel}
+                          {' · '}
+                          {ex.scheduledStart ? fmtDateTime(ex.scheduledStart) : 'No start time'}
+                          {ex.scheduledEnd ? ` → ${fmtDateTime(ex.scheduledEnd)}` : ''}
+                        </span>
+                        {ev.conflict && (
+                          <span className="exam-ov-card__item-sub" style={{ color: '#f87171' }}>
+                            Overlaps with another paper for this grade.
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                        {statusChip(ex)}
+                        <button type="button" className="exam-ov-btn" onClick={() => setSelectedExamId(ex._id)}>
+                          <Icon name="eye" size={14} /> Details
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {activeTab === 'insights' && (
+        <section className="exam-ov-panel">
+          <header className="exam-ov-panel__header">
+            <div>
+              <h2 className="exam-ov-panel__title">Assessment Insights</h2>
+              <p className="exam-ov-panel__subtitle">Question coverage, participation, averages and pass rates across papers.</p>
+            </div>
+          </header>
+          {filterControls}
+          {(insights.examSummaries || []).length === 0 ? (
+            <div className="exam-ov-empty">No assessment data available yet.</div>
+          ) : (
+            <>
+              <div className="exam-ov-table-wrap">
+                <table className="exam-ov-table">
+                  <thead>
+                    <tr>
+                      <th>Exam</th>
+                      <th>Grade</th>
+                      <th>Questions</th>
+                      <th>Submitted</th>
+                      <th>Average</th>
+                      <th>Pass mark</th>
+                      <th>Pass rate</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(insights.examSummaries || []).map((row, idx) => (
+                      <tr key={row.examId || idx}>
+                        <td><div className="exam-ov-table__title">{row.title || 'Untitled exam'}</div></td>
+                        <td>{row.gradeLevel ?? '—'}</td>
+                        <td>{row.questionCount ?? 0}</td>
+                        <td>{row.submittedCount ?? 0}</td>
+                        <td>{percentText(row.averageScore)}</td>
+                        <td>{row.passMark == null ? '—' : row.passMark}</td>
+                        <td>
+                          <span className={`exam-ov-chip ${
+                            row.passRate == null ? 'exam-ov-chip--gray'
+                              : row.passRate >= 80 ? 'exam-ov-chip--green'
+                                : row.passRate >= 50 ? 'exam-ov-chip--amber' : 'exam-ov-chip--red'
+                          }`}>
+                            {percentText(row.passRate)}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="exam-ov-grid-2" style={{ padding: '20px 26px' }}>
+                <article className="exam-ov-card">
+                  <h3 className="exam-ov-card__title">Lowest pass rate</h3>
+                  <div className="exam-ov-card__list">
+                    {(insights.lowestPassRate || []).slice(0, 5).map((row, idx) => (
+                      <div className="exam-ov-card__item" key={row.examId || idx}>
+                        <div className="exam-ov-card__item-text">
+                          <span className="exam-ov-card__item-title">{row.title}</span>
+                          <span className="exam-ov-card__item-sub">Grade {row.gradeLevel} · {row.submittedCount} submitted</span>
+                        </div>
+                        <span className="exam-ov-chip exam-ov-chip--red">{percentText(row.passRate)}</span>
+                      </div>
+                    ))}
+                    {(insights.lowestPassRate || []).length === 0 && <div className="exam-ov-empty">No graded submissions yet.</div>}
+                  </div>
+                </article>
+                <article className="exam-ov-card">
+                  <h3 className="exam-ov-card__title">Highest pass rate</h3>
+                  <div className="exam-ov-card__list">
+                    {(insights.highestPassRate || []).slice(0, 5).map((row, idx) => (
+                      <div className="exam-ov-card__item" key={row.examId || idx}>
+                        <div className="exam-ov-card__item-text">
+                          <span className="exam-ov-card__item-title">{row.title}</span>
+                          <span className="exam-ov-card__item-sub">Grade {row.gradeLevel} · {row.submittedCount} submitted</span>
+                        </div>
+                        <span className="exam-ov-chip exam-ov-chip--green">{percentText(row.passRate)}</span>
+                      </div>
+                    ))}
+                    {(insights.highestPassRate || []).length === 0 && <div className="exam-ov-empty">No graded submissions yet.</div>}
+                  </div>
+                </article>
+              </div>
+            </>
+          )}
+        </section>
+      )}
+
       {activeTab === 'proctor' && (
         <div className="exam-ov-page" style={{ gap: 20 }}>
           {toast && (
