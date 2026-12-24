@@ -213,6 +213,135 @@ function actionIntent(message, ctx) {
   return null;
 }
 
+// Deterministic notification intents. Listing is a read; marking read is
+// confirmation-gated by the action tool. Both are scoped by the tool layer to
+// the signed-in user's own inbox/audience.
+const NOTIFICATION_ROLES = [
+  'student', 'homeroom_teacher', 'subject_teacher', 'academics',
+  'registrar', 'cafeteria_manager', 'admin', 'director'
+];
+
+function notificationIntent(message, ctx) {
+  const raw = String(message || '');
+  const wantsMark = /\b(?:mark|set|flag)\b[^.]*\b(?:notifications?|notices?|warnings?)\b[^.]*\bread\b/i.test(raw)
+    || /\b(?:clear|dismiss)\s+(?:all\s+)?(?:my\s+)?(?:notifications?|warnings?)\b/i.test(raw);
+  if (wantsMark) {
+    if (!NOTIFICATION_ROLES.includes(ctx.role)) return { kind: 'denied', reason: 'role-scope' };
+    const args = {};
+    if (/\b(?:all|everything|every)\b/i.test(raw)) {
+      args.all = true;
+    } else {
+      const warningId = raw.match(/\bwarning(?:\s+id)?\s*[:#]?\s*((?:platform_ann_)?[0-9a-f]{24})\b/i)?.[1];
+      const notificationId = raw.match(/\b(?:notification|notice)(?:\s+id)?\s*[:#]?\s*((?:platform_ann_)?[0-9a-f]{24})\b/i)?.[1];
+      const anyId = raw.match(/\b((?:platform_ann_)?[0-9a-f]{24})\b/i)?.[1];
+      if (warningId) args.warningId = warningId;
+      if (notificationId) args.notificationId = notificationId;
+      if (!warningId && !notificationId && anyId) args.notificationId = anyId;
+    }
+    return { kind: 'tool', tool: 'mark_notifications_read', args };
+  }
+
+  const mentionsNotifications = /\b(?:notifications?|notification center|notices?|warnings?|inbox)\b/i.test(raw);
+  const asksToView = /\b(?:show|list|get|check|view|read|see|what|any|new|unread|my|have|latest|recent)\b/i.test(raw);
+  if (!mentionsNotifications || !asksToView) return null;
+  // "How do I turn on notifications?" is a help question, not a data read.
+  if (/\bhow\s+(?:do|can|would)\s+i\b[^.]*\b(?:turn|enable|disable|configure|settings?)\b/i.test(raw)) return null;
+  if (!NOTIFICATION_ROLES.includes(ctx.role)) return { kind: 'denied', reason: 'role-scope' };
+  const args = {};
+  if (/\b(?:only\s+)?unread\s+(?:only\s+)?(?:notifications?|notices?)\b|\b(?:only|just)\s+(?:my\s+)?unread\b/i.test(raw)) args.unreadOnly = true;
+  const count = raw.match(/\b(?:last|latest|recent|top)\s+(\d{1,2})\b/i);
+  if (count && Number(count[1]) >= 1 && Number(count[1]) <= 20) args.limit = Number(count[1]);
+  return { kind: 'tool', tool: 'list_notifications', args };
+}
+
+function studentReference(raw) {
+  const id = raw.match(/\b(stu\d{3,})\b/i);
+  if (id) return { studentId: id[1].toUpperCase() };
+  const named = raw.match(/\b(?:[Ss]tudent|[Ff]or)\s+(?:named\s+)?([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b/);
+  if (named) return { q: named[1] };
+  const possessive = raw.match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)['’]s\b/);
+  if (possessive) return { q: possessive[1] };
+  return null;
+}
+
+const EDIT_VERB = /\b(?:update|edit|change|set|correct|fix|modify|move|place|transfer|assign)\b/i;
+const PLACEMENT_WORDS = /\b(?:placement|grade|section|stream)\b/i;
+const RECORD_WORDS = /\b(?:student record|profile|details|contact|email|phone|age|sex|gender|fayda|allerg(?:y|ies)|diet|address|emergency contact|medical|first name|last name)\b/i;
+const RECORD_ONLY_WORDS = /\b(?:contact|email|phone|age|sex|gender|fayda|allerg(?:y|ies)|diet|address|emergency contact|medical)\b/i;
+
+function placementIntent(message, ctx) {
+  const raw = String(message || '');
+  if (!EDIT_VERB.test(raw) || !PLACEMENT_WORDS.test(raw)) return null;
+  // A mixed record+placement request must not silently drop the record part.
+  if (RECORD_ONLY_WORDS.test(raw) && !/\bplacement\b/i.test(raw)) return null;
+  const ref = studentReference(raw);
+  if (!ref) return null;
+  if (ctx.role !== 'registrar' && ctx.role !== 'academics') {
+    return { kind: 'denied', reason: 'role-scope' };
+  }
+  const args = { ...ref };
+  const grade = raw.match(/\bgrade\b(?:\s*(?:to|as|is|=|:))?\s*(\d{1,2})\b/i);
+  if (grade) args.grade = Number(grade[1]);
+  const section = raw.match(/\bsection\b(?:\s*(?:to|as|is|=|:))?\s*([A-Za-z0-9]{1,4})\b/i);
+  if (section) args.section = section[1].toUpperCase();
+  const stream = raw.match(/\b(Natural Science|Social Science)\b/i);
+  if (stream) {
+    args.stream = stream[1].toLowerCase() === 'natural science' ? 'Natural Science' : 'Social Science';
+  }
+  return { kind: 'tool', tool: 'update_student_placement', args };
+}
+
+function studentRecordIntent(message, ctx) {
+  const raw = String(message || '');
+  if (!EDIT_VERB.test(raw)) return null;
+  if (!RECORD_WORDS.test(raw) && !/\bstudent\s+record\b/i.test(raw)) return null;
+  // Placement-only requests (grade/section/stream) belong to the other tool.
+  if (PLACEMENT_WORDS.test(raw) && !RECORD_ONLY_WORDS.test(raw)) return null;
+  const ref = studentReference(raw);
+  if (!ref) return null;
+  if (ctx.role !== 'registrar') {
+    return { kind: 'denied', reason: 'role-scope' };
+  }
+
+  const args = { ...ref };
+  const emailMatch = raw.match(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/);
+  if (emailMatch) args.email = emailMatch[0];
+  else if (/\b(?:clear|remove|blank|empty)\b[^.]*\bemail\b/i.test(raw)) args.email = '';
+
+  const phoneMatch = raw.match(/\bphone(?:\s+number)?\b[^.;]*?\b(?:to|as|is|=|:)\s*(\+?\d[\d ()-]{4,30})/i)
+    || raw.match(/\bphone(?:\s+number)?\s*(\+?\d[\d ()-]{4,30})/i);
+  if (phoneMatch) args.phone = phoneMatch[1].trim();
+  else if (/\b(?:clear|remove)\b[^.]*\bphone\b/i.test(raw)) args.phone = '';
+
+  const age = raw.match(/\bage\b(?:[^.;]*?\b(?:to|as|is|=|:)\s*)?(\d{1,3})\b/i);
+  if (age) args.age = Number(age[1]);
+
+  const sex = raw.match(/\b(?:sex|gender)\b(?:[^.;]*?\b(?:to|as|is|=|:)\s*)?(male|female|m|f)\b/i);
+  if (sex) {
+    const value = sex[1].toLowerCase();
+    args.sex = value === 'male' || value === 'm' ? 'M' : 'F';
+  }
+
+  const fayda = raw.match(/\bfayda(?:\s+id)?\b(?:[^.;]*?\b(?:to|as|is|=|:)\s*)?([A-Za-z0-9-]{4,60})\b/i);
+  if (fayda) args.faydaId = fayda[1];
+
+  const firstName = raw.match(/\bfirst\s+name\b[^.,;]*?\bto\s+["']?([A-Za-z][A-Za-z' -]{0,40}?)["']?(?=\s*(?:,|;|\.|$|\band\b|\blast\b))/i);
+  if (firstName) args.firstName = firstName[1].trim();
+  const lastName = raw.match(/\blast\s+name\b[^.,;]*?\bto\s+["']?([A-Za-z][A-Za-z' -]{0,40}?)["']?(?=\s*(?:,|;|\.|$|\band\b|\bfirst\b))/i);
+  if (lastName) args.lastName = lastName[1].trim();
+
+  const allergies = raw.match(/\ballerg(?:y|ies)\b[^.,;]*?\bto\s+([^.;\n]+)/i);
+  if (allergies) args.allergies = allergies[1].trim();
+
+  const diet = raw.match(/\bdiet\b(?!\s+note)[^.,;]*?\bto\s+(regular|vegetarian|vegan|halal|no[\s-]?beef|no[\s-]?pork|gluten[\s-]?free|diabetic|other)\b/i);
+  if (diet) args.diet = diet[1].toLowerCase().replace(/\s+/g, '-').replace(/no-?beef/, 'no-beef').replace(/no-?pork/, 'no-pork').replace(/gluten-?free/, 'gluten-free');
+
+  const dietNote = raw.match(/\bdiet\s+note\b[^.,;]*?\bto\s+([^.;\n]+)/i);
+  if (dietNote) args.dietNote = dietNote[1].trim().replace(/^["']|["']$/g, '');
+
+  return { kind: 'tool', tool: 'update_student_record', args };
+}
+
 /**
  * @returns {{kind:'tool', tool, ctxGuard:'allowed'|'denied'} |
  *           {kind:'help'} | {kind:'general'} | {kind:'denied', reason}}
@@ -250,6 +379,15 @@ function routeIntent(message, ctx) {
 
   const action = actionIntent(message, ctx);
   if (action) return action;
+
+  const notifications = notificationIntent(message, ctx);
+  if (notifications) return notifications;
+
+  const placement = placementIntent(message, ctx);
+  if (placement) return placement;
+
+  const recordEdit = studentRecordIntent(message, ctx);
+  if (recordEdit) return recordEdit;
 
   if (/\b(?:report preview|preview (?:a |the )?report|generate (?:a )?report(?: preview)?|report from (?:the )?live (?:school )?data|draft (?:a )?report)\b/i.test(t)) {
     return { kind: 'tool', tool: 'report_preview', args: {} };

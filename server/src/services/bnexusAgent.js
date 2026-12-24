@@ -81,10 +81,47 @@ const ALLOWED_ARG_KEYS = new Set([
   'dataset', 'page', 'score', 'semester', 'subjectName', 'subjectId',
   'date', 'fromDate', 'toDate', 'reason', 'reasonCategory', 'requestType',
   'assignmentId', 'submissionId', 'registrationId', 'decision',
-  'email', 'phone', 'firstName', 'lastName', 'title', 'description'
+  'email', 'phone', 'firstName', 'lastName', 'title', 'description',
+  // Notifications, student record/placement edits and other advertised action inputs.
+  'notificationId', 'warningId', 'limit', 'offset', 'unreadOnly', 'unread', 'all',
+  'stream', 'sex', 'age', 'faydaId', 'allergies', 'diet', 'dietNote',
+  'address', 'emergencyContacts', 'medicalInfo',
+  'academicYear', 'isEes', 'feedback', 'content', 'remarks', 'applicationNumber',
+  'fullName', 'name', 'studentName', 'subject',
+  'action', 'publish', 'time', 'location', 'category',
+  'day', 'period', 'teacherId', 'room', 'maxScore'
 ]);
-const STATUSES = new Set(['active', 'transferred', 'graduated', 'withdrawn', 'suspended', 'inactive']);
+const STATUSES = new Set(['active', 'transferred', 'graduated', 'withdrawn', 'suspended', 'inactive', 'draft', 'published']);
 const DATASETS = new Set(['students', 'marks']);
+const BOOLEAN_ARG_KEYS = new Set(['unreadOnly', 'unread', 'all', 'publish', 'isEes']);
+const INT_BOUNDS = {
+  grade: [0, 12],
+  gradeLevel: [0, 12],
+  score: [0, 100],
+  semester: [1, 2],
+  limit: [1, 20],
+  offset: [0, 10000],
+  age: [0, 120],
+  day: [1, 7],
+  period: [1, 20],
+  maxScore: [1, 1000]
+};
+const ADDRESS_KEYS = new Set(['country', 'region', 'city', 'subCity', 'woreda', 'kebele', 'houseNumber', 'street', 'postal']);
+const MEDICAL_KEYS = new Set(['allergies', 'medications', 'conditions', 'bloodType']);
+const CONTACT_KEYS = new Set(['name', 'relation', 'phone', 'altPhone', 'email', 'address', 'isPrimary']);
+
+function sanitizeNestedStrings(value, allowedKeys, maxLength) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const out = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (!allowedKeys.has(key)) continue;
+    if (key === 'isPrimary') { out.isPrimary = !!item; continue; }
+    if (typeof item !== 'string' && typeof item !== 'number') continue;
+    const s = String(item).trim().slice(0, maxLength);
+    if (s) out[key] = s;
+  }
+  return Object.keys(out).length ? out : null;
+}
 
 // Keep only the arguments a tool actually understands, coerced to safe shapes, so
 // model output can never smuggle unexpected fields into a query.
@@ -93,9 +130,15 @@ function sanitizeArgs(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return out;
   for (const [key, value] of Object.entries(input)) {
     if (!ALLOWED_ARG_KEYS.has(key) || value == null) continue;
-    if (key === 'grade' || key === 'gradeLevel') {
-      const n = parseInt(value, 10);
-      if (Number.isInteger(n) && n >= 0 && n <= 12) out[key] = n;
+    if (key in INT_BOUNDS) {
+      const s = String(value).trim();
+      if (!/^\d+$/.test(s)) continue;
+      const n = Number(s);
+      const [min, max] = INT_BOUNDS[key];
+      if (Number.isInteger(n) && n >= min && n <= max) out[key] = n;
+    } else if (BOOLEAN_ARG_KEYS.has(key)) {
+      const on = value === true || value === 1 || value === '1' || String(value).trim().toLowerCase() === 'true';
+      out[key] = on;
     } else if (key === 'section') {
       const s = String(value).trim().toUpperCase();
       if (/^[A-Z]$/.test(s)) out.section = s;
@@ -105,19 +148,47 @@ function sanitizeArgs(input) {
     } else if (key === 'dataset') {
       const s = String(value).trim().toLowerCase();
       if (DATASETS.has(s)) out.dataset = s;
-    } else if (key === 'score') {
-      const n = parseInt(value, 10);
-      if (Number.isInteger(n) && n >= 0 && n <= 100) out.score = n;
-    } else if (key === 'semester') {
-      const n = parseInt(value, 10);
-      if (n === 1 || n === 2) out.semester = n;
+    } else if (key === 'sex') {
+      const s = String(value).trim().toLowerCase();
+      if (s === 'm' || s === 'male') out.sex = 'M';
+      else if (s === 'f' || s === 'female') out.sex = 'F';
+    } else if (key === 'stream') {
+      const s = String(value).trim().toLowerCase();
+      if (s === 'natural science') out.stream = 'Natural Science';
+      else if (s === 'social science') out.stream = 'Social Science';
+    } else if (key === 'allergies') {
+      if (typeof value !== 'string' && typeof value !== 'number' && !Array.isArray(value)) continue;
+      const list = Array.isArray(value) ? value : String(value).split(',');
+      const cleaned = list
+        .filter((item) => typeof item === 'string' || typeof item === 'number')
+        .map((item) => String(item).trim().slice(0, 80))
+        .filter(Boolean)
+        .slice(0, 20);
+      // An explicit empty value/list is how a caller clears allergies; keep it.
+      out.allergies = cleaned;
+    } else if (key === 'address' || key === 'medicalInfo') {
+      const keys = key === 'address' ? ADDRESS_KEYS : MEDICAL_KEYS;
+      const parsed = typeof value === 'string' ? (() => { try { return JSON.parse(value); } catch { return null; } })() : value;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const nested = sanitizeNestedStrings(parsed, keys, key === 'address' ? 120 : 300);
+      out[key] = nested || {};
+    } else if (key === 'emergencyContacts') {
+      const parsed = typeof value === 'string' ? (() => { try { return JSON.parse(value); } catch { return null; } })() : value;
+      if (!Array.isArray(parsed)) continue;
+      const contacts = parsed
+        .slice(0, 10)
+        .map((entry) => sanitizeNestedStrings(entry, CONTACT_KEYS, 200))
+        .filter((entry) => entry && entry.name);
+      out.emergencyContacts = contacts;
     } else if (['date', 'fromDate', 'toDate'].includes(key)) {
       const s = String(value).trim();
       if (/^\d{4}-\d{2}-\d{2}$/.test(s)) out[key] = s;
     } else {
       // A search query and an id are identifiers, not prose: keep them short so
       // a model cannot smuggle a paragraph into a query/notification.
-      const limit = ['reason', 'description'].includes(key) ? 2000 : (key === 'q' || key === 'studentId' ? 80 : 200);
+      const longText = ['reason', 'description', 'content', 'feedback', 'remarks', 'dietNote'];
+      const limit = longText.includes(key) ? 2000 : (key === 'q' || key === 'studentId' ? 80 : 200);
+      if (typeof value === 'object') continue;
       const s = String(value).trim().slice(0, limit);
       if (s) out[key] = s;
     }
@@ -164,7 +235,7 @@ Respond with ONLY one JSON object, no prose, no markdown:
 
 Rules:
 - Call a tool ONLY when the request needs real school data. For greetings, definitions, encouragement or general study advice, use {"answer":...}.
-- Allowed arg keys: grade, gradeLevel, section, status, q (a name or student id), studentId, term, dataset (students|marks), page, score, semester, subjectName, date, fromDate, toDate, reason, reasonCategory, requestType, title, description, assignmentId, submissionId, registrationId, email, phone, firstName, lastName, decision.
+- Allowed arg keys: ${[...ALLOWED_ARG_KEYS].join(', ')}.
 - Never invent a tool name or an argument that is not listed.
 - If a tool already succeeded below, do not call it again.
 - Use the recent conversation to resolve follow-ups ("what about next week", "and the Grade 10s").

@@ -20,6 +20,7 @@ const { ctxCan, PERMISSIONS } = require('./bnexusContext');
 const { explainFeature } = require('./bnexusKnowledge');
 const { tools: academicTools } = require('./bnexusAcademicTools');
 const { actions: actionTools } = require('./bnexusActions');
+const { listNotifications, markNotificationsRead } = require('./bnexusNotificationTools');
 const { buildSchoolHealthReport, allowedRoles: healthRoles } = require('./bnexusDiagnostics');
 const { previewExport, createExport, MAX_ROWS: EXPORT_MAX_ROWS } = require('./bnexusExports');
 const { CAPABILITIES } = require('./bnexusCapabilities');
@@ -949,6 +950,8 @@ module.exports = {
     // domain services the UI uses. Their third argument is the engine's
     // { confirmed: true } commit pass.
     ...actionTools,
+    list_notifications: listNotifications,
+    mark_notifications_read: markNotificationsRead,
     school_health_check: schoolHealthCheck,
     report_preview: reportPreview,
     self_profile: selfProfile, self_marks: selfMarks, self_performance: selfPerformance,

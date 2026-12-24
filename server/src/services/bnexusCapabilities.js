@@ -573,7 +573,7 @@ const CAPABILITIES = [
     description: 'Opens a real page in the signed-in user\'s own workspace. Only whitelisted pages the role already has are available; the link is a safe client action, never an arbitrary URL.',
     scope: 'Role-appropriate pages only.',
     inputs: [
-      { name: 'page', type: 'string', required: true, description: 'dashboard, profile, marks, attendance, timetable, assignments, report_cards, exams, students, admissions, transfers, leave, events, subjects, staff, analytics, export or ai_tools' }
+      { name: 'page', type: 'string', required: true, description: 'dashboard, profile, notifications, marks, attendance, timetable, assignments, report_cards, exams, students, admissions, transfers, leave, events, subjects, staff, analytics, export or ai_tools' }
     ],
     result: 'A safe "open page" button resolved from the role\'s real route.',
     href: '/'
@@ -853,6 +853,46 @@ const CAPABILITIES = [
     consequences: 'Changes the signed-in user\'s own display/contact details.'
   },
   {
+    tool: 'list_notifications',
+    module: 'Notifications',
+    label: 'My notifications',
+    prompt: 'Show my notifications.',
+    roles: ['student', 'homeroom_teacher', 'subject_teacher', 'academics', 'registrar', 'cafeteria_manager', 'admin', 'director'],
+    risk: 'read',
+    level: 1,
+    confirmation: false,
+    description: 'Reads the signed-in user\'s own notification feed and unread warnings, using the same audience and recipient rules as the Notification Center.',
+    scope: 'Own notifications and warnings only; never another user\'s inbox or audience.',
+    inputs: [
+      { name: 'limit', type: 'number', required: false, description: 'Items to show (1-20)' },
+      { name: 'offset', type: 'number', required: false, description: 'Skip earlier items' },
+      { name: 'unreadOnly', type: 'boolean', required: false, description: 'Show only unread notifications' }
+    ],
+    result: 'Unread count, recent notifications and unread warnings.',
+    href: '/admin/notifications'
+  },
+  {
+    tool: 'mark_notifications_read',
+    module: 'Notifications',
+    label: 'Mark notifications read',
+    prompt: 'Mark all my notifications as read.',
+    roles: ['student', 'homeroom_teacher', 'subject_teacher', 'academics', 'registrar', 'cafeteria_manager', 'admin', 'director'],
+    risk: 'consequential',
+    level: 2,
+    confirmation: true,
+    description: 'Marks one notification, warning or platform notice as read, or all visible items in the signed-in user\'s own feed, after confirmation.',
+    scope: 'Only items already visible to the signed-in user; mark-read is recorded on that recipient only.',
+    inputs: [
+      { name: 'notificationId', type: 'string', required: false, description: 'Notification id (or platform_ann_ id)' },
+      { name: 'warningId', type: 'string', required: false, description: 'Student warning id (students only)' },
+      { name: 'all', type: 'boolean', required: false, description: 'Mark every visible item read' }
+    ],
+    result: 'Updated read state for the recipient; nothing changes until confirmed.',
+    href: '/admin/notifications',
+    reversible: true,
+    consequences: 'Changes read/unread state in the signed-in user\'s own notification feed and is audited.'
+  },
+  {
     tool: 'update_student_contact',
     module: 'Student records',
     label: 'Update student contact',
@@ -872,6 +912,62 @@ const CAPABILITIES = [
     href: '/registrar/students',
     reversible: true,
     consequences: 'Changes the student\'s contact details used by the school and family portal.'
+  },
+  {
+    tool: 'update_student_record',
+    module: 'Student records',
+    label: 'Edit student record',
+    prompt: 'Update the phone for Test Student to +251911234567.',
+    roles: ['registrar'],
+    risk: 'consequential',
+    level: 2,
+    confirmation: true,
+    description: 'Edits a student\'s biographical, contact, health and address fields with the same validation as the registrar\'s student record.',
+    scope: 'Registrar only, own school; placement changes use the separate placement tool.',
+    inputs: [
+      { name: 'q', type: 'string', required: false, description: 'Student name or student ID' },
+      { name: 'studentId', type: 'string', required: false, description: 'Student ID' },
+      { name: 'firstName', type: 'string', required: false, description: 'First name' },
+      { name: 'lastName', type: 'string', required: false, description: 'Last name' },
+      { name: 'email', type: 'string', required: false, description: 'Email address' },
+      { name: 'phone', type: 'string', required: false, description: 'Phone number' },
+      { name: 'sex', type: 'string', required: false, description: 'M or F' },
+      { name: 'age', type: 'number', required: false, description: 'Age 4-100' },
+      { name: 'faydaId', type: 'string', required: false, description: 'Fayda ID' },
+      { name: 'allergies', type: 'string', required: false, description: 'Comma-separated allergies or a list' },
+      { name: 'diet', type: 'string', required: false, description: 'regular, vegetarian, vegan, halal, no-beef, no-pork, gluten-free, diabetic or other' },
+      { name: 'dietNote', type: 'string', required: false, description: 'Dietary note' },
+      { name: 'address', type: 'object', required: false, description: 'Home address fields (country, region, city, subCity, woreda, kebele, houseNumber, street, postal)' },
+      { name: 'emergencyContacts', type: 'array', required: false, description: 'List of emergency contacts with name, relation, phone, altPhone, email, address' },
+      { name: 'medicalInfo', type: 'object', required: false, description: 'allergies, medications, conditions, bloodType' }
+    ],
+    result: 'Updated student fields and labels; nothing is written until confirmed.',
+    href: '/registrar/students',
+    reversible: true,
+    consequences: 'Changes the student\'s biographical, contact, health or address record. Placement is unchanged.'
+  },
+  {
+    tool: 'update_student_placement',
+    module: 'Student lifecycle',
+    label: 'Change student placement',
+    prompt: 'Move STU1001 to Grade 11 Section B, Natural Science.',
+    roles: ['registrar', 'academics'],
+    risk: 'consequential',
+    level: 2,
+    confirmation: true,
+    description: 'Changes a student\'s grade, section and stream using the same stream and placement rules as the registrar/academic student edit screen.',
+    scope: 'Registrar or academic coordinator, own school only.',
+    inputs: [
+      { name: 'q', type: 'string', required: false, description: 'Student name or student ID' },
+      { name: 'studentId', type: 'string', required: false, description: 'Student ID' },
+      { name: 'grade', type: 'number', required: false, description: 'Grade 0-12' },
+      { name: 'section', type: 'string', required: false, description: 'Section' },
+      { name: 'stream', type: 'string', required: false, description: 'Social Science or Natural Science (required above Grade 10)' }
+    ],
+    result: 'Updated grade/section/stream and before/after summary; nothing is written until confirmed.',
+    href: '/admin/students',
+    reversible: true,
+    consequences: 'Moves the student between classes, changing teachers and cohort; audited with before/after placement.'
   },
   {
     tool: 'reject_application',

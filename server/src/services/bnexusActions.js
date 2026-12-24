@@ -47,6 +47,14 @@ const LEAVE_PERMISSION = 'leave_permission';
 const STAFF_LEAVE = 'staff_leave';
 const REASON_VALUES = REASON_CATEGORIES.map((category) => category.value);
 const TEACHER_STATUSES = new Set(['present', 'absent', 'late', 'excused']);
+const SEX_VALUES = new Set(['M', 'F']);
+const DIET_VALUES = new Set(['regular', 'vegetarian', 'vegan', 'halal', 'no-beef', 'no-pork', 'gluten-free', 'diabetic', 'other']);
+const VALID_STREAMS = ['Social Science', 'Natural Science'];
+const PLACEMENT_FIELDS = ['grade', 'section', 'stream'];
+const RECORD_FIELDS = [
+  'firstName', 'lastName', 'email', 'phone', 'sex', 'age', 'faydaId',
+  'allergies', 'diet', 'dietNote', 'address', 'emergencyContacts', 'medicalInfo'
+];
 
 // ---- result helpers ---------------------------------------------------------
 
@@ -271,6 +279,20 @@ const NAV_PAGES = {
       director: '/admin/profile'
     }
   },
+  notifications: {
+    label: 'Notifications',
+    roles: ['student', 'cafeteria_manager', ...ALL_STAFF],
+    href: {
+      student: '/student/notifications',
+      cafeteria_manager: '/cafeteria/notifications',
+      homeroom_teacher: '/teacher/notifications',
+      subject_teacher: '/teacher/notifications',
+      academics: '/academics/notifications',
+      registrar: '/registrar/notifications',
+      admin: '/admin/notifications',
+      director: '/admin/notifications'
+    }
+  },
   marks: {
     label: 'Marks & results',
     roles: ['student', 'homeroom_teacher', 'subject_teacher', 'academics', 'admin', 'director'],
@@ -439,6 +461,7 @@ const NAV_PAGES = {
 const NAV_ALIASES = {
   home: 'dashboard', overview: 'dashboard',
   me: 'profile', account: 'profile',
+  notifications_page: 'notifications', alerts: 'notifications', inbox: 'notifications', bell: 'notifications',
   grades: 'marks', results: 'marks', scores: 'marks', marks_entry: 'marks',
   register: 'attendance', register_page: 'attendance',
   schedule: 'timetable', lessons: 'timetable', class_schedule: 'timetable',
@@ -1731,6 +1754,356 @@ async function updateStudentContact(ctx, args = {}, options = {}) {
   });
 }
 
+function normalizeAllergies(value) {
+  const list = Array.isArray(value)
+    ? value
+    : (typeof value === 'string' || typeof value === 'number' ? String(value).split(',') : []);
+  return list
+    .filter((item) => typeof item === 'string' || typeof item === 'number')
+    .map((item) => text(item, 80))
+    .filter(Boolean)
+    .slice(0, 20);
+}
+
+function stringLengthCheck(value, field, max, required = false) {
+  if (typeof value !== 'string' && typeof value !== 'number') {
+    return { error: `${field} must be text.` };
+  }
+  const raw = String(value).trim();
+  if (!raw) return required ? { error: `${field} cannot be empty.` } : { value: '' };
+  if (raw.length > max) return { error: `${field} must be ${max} characters or fewer.` };
+  return { value: raw };
+}
+
+function parseNestedValue(value) {
+  if (typeof value === 'string') {
+    try { return JSON.parse(value); } catch { return undefined; }
+  }
+  return value;
+}
+
+const ADDRESS_KEYS = ['country', 'region', 'city', 'subCity', 'woreda', 'kebele', 'houseNumber', 'street', 'postal'];
+const MEDICAL_KEYS = ['allergies', 'medications', 'conditions', 'bloodType'];
+
+function normalizeAddress(value) {
+  const a = parseNestedValue(value);
+  if (!a || typeof a !== 'object' || Array.isArray(a)) return null;
+  const out = {};
+  for (const key of ADDRESS_KEYS) {
+    const v = a[key];
+    if (typeof v !== 'string' && typeof v !== 'number') continue;
+    const cleaned = text(v, 120);
+    if (cleaned) out[key] = cleaned;
+  }
+  return out;
+}
+
+function normalizeEmergencyContacts(value) {
+  const list = parseNestedValue(value);
+  if (!Array.isArray(list)) return { error: 'Emergency contacts must be a list of contact objects.' };
+  if (!list.length) return { value: [] };
+  if (list.length > 10) return { error: 'Add at most 10 emergency contacts.' };
+  const out = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const nameCheck = stringLengthCheck(entry.name, 'Emergency contact name', 80, true);
+    if (nameCheck.error) return { error: nameCheck.error };
+    for (const [label, value] of [
+      ['Emergency contact phone', entry.phone],
+      ['Emergency contact alternate phone', entry.altPhone],
+      ['Emergency contact email', entry.email]
+    ]) {
+      if (value !== undefined && value !== null && value !== '' && typeof value !== 'string' && typeof value !== 'number') {
+        return { error: `${label} must be text.` };
+      }
+    }
+    const phoneCheck = validatePhone(entry.phone || '', { field: 'Emergency contact phone' });
+    if (phoneCheck.error) return { error: phoneCheck.error };
+    const altPhoneCheck = validatePhone(entry.altPhone || '', { field: 'Emergency contact alternate phone' });
+    if (altPhoneCheck.error) return { error: altPhoneCheck.error };
+    const emailCheck = validateEmail(entry.email || '');
+    if (emailCheck.error) return { error: `Emergency contact: ${emailCheck.error}` };
+    out.push({
+      name: nameCheck.value,
+      relation: (typeof entry.relation === 'string' || typeof entry.relation === 'number') ? text(entry.relation, 60) : '',
+      phone: phoneCheck.value,
+      altPhone: altPhoneCheck.value,
+      email: emailCheck.value,
+      address: (typeof entry.address === 'string' || typeof entry.address === 'number') ? text(entry.address, 200) : '',
+      isPrimary: !!entry.isPrimary
+    });
+  }
+  if (!out.length) return { error: 'Each emergency contact needs a name.' };
+  return { value: out };
+}
+
+function normalizeMedicalInfo(value) {
+  const m = parseNestedValue(value);
+  if (!m || typeof m !== 'object' || Array.isArray(m)) {
+    return { error: 'Medical info must be an object with allergies, medications, conditions and blood type.' };
+  }
+  const out = {};
+  for (const key of MEDICAL_KEYS) {
+    const v = m[key];
+    if (v !== undefined && typeof v !== 'string' && typeof v !== 'number') {
+      return { error: `Medical ${key} must be text.` };
+    }
+    out[key] = text(v == null ? '' : v, key === 'bloodType' ? 10 : 300);
+  }
+  return { value: out };
+}
+
+function parseAgeField(value) {
+  if (value === '' || value === null || value === undefined) return { value: null };
+  if (typeof value === 'boolean' || typeof value === 'object') return { error: 'Age must be a whole number.' };
+  const raw = String(value).trim();
+  if (!/^\d{1,3}$/.test(raw)) return { error: 'Age must be a whole number.' };
+  const n = Number(raw);
+  if (n < 4 || n > 100) return { error: 'Age must be between 4 and 100.' };
+  return { value: n };
+}
+
+function validateRecordFields(args) {
+  const updates = {};
+  const labels = [];
+  if (args.firstName !== undefined) {
+    const check = stringLengthCheck(args.firstName, 'First name', 50, true);
+    if (check.error) return { error: check.error };
+    updates.firstName = check.value;
+    labels.push(`first name "${check.value}"`);
+  }
+  if (args.lastName !== undefined) {
+    const check = stringLengthCheck(args.lastName, 'Last name', 50, true);
+    if (check.error) return { error: check.error };
+    updates.lastName = check.value;
+    labels.push(`last name "${check.value}"`);
+  }
+  if (args.email !== undefined) {
+    if (typeof args.email !== 'string' && typeof args.email !== 'number') {
+      return { error: 'Email must be text.' };
+    }
+    const check = validateEmail(args.email);
+    if (check.error) return { error: check.error };
+    updates.email = check.value;
+    labels.push(`email "${check.value || '(cleared)'}"`);
+  }
+  if (args.phone !== undefined) {
+    if (typeof args.phone !== 'string' && typeof args.phone !== 'number') {
+      return { error: 'Phone must be text.' };
+    }
+    const check = validatePhone(args.phone);
+    if (check.error) return { error: check.error };
+    updates.phone = check.value;
+    labels.push(`phone "${check.value || '(cleared)'}"`);
+  }
+  if (args.sex !== undefined) {
+    if (typeof args.sex !== 'string') return { error: 'Sex must be M or F.' };
+    const sex = args.sex.trim().toUpperCase();
+    if (!SEX_VALUES.has(sex)) return { error: 'Sex must be M or F.' };
+    updates.sex = sex;
+    labels.push(`sex ${sex}`);
+  }
+  if (args.age !== undefined) {
+    const check = parseAgeField(args.age);
+    if (check.error) return { error: check.error };
+    updates.age = check.value;
+    labels.push(`age ${check.value == null ? '(cleared)' : check.value}`);
+  }
+  if (args.faydaId !== undefined) {
+    const check = stringLengthCheck(args.faydaId, 'Fayda ID', 60);
+    if (check.error) return { error: check.error };
+    updates.faydaId = check.value;
+    labels.push(`Fayda ID "${check.value || '(cleared)'}"`);
+  }
+  if (args.allergies !== undefined) {
+    if (typeof args.allergies !== 'string' && typeof args.allergies !== 'number' && !Array.isArray(args.allergies)) {
+      return { error: 'Allergies must be text or a list of allergy names.' };
+    }
+    const allergies = normalizeAllergies(args.allergies);
+    updates.allergies = allergies;
+    labels.push(`allergies ${allergies.length ? allergies.join(', ') : '(cleared)'}`);
+  }
+  if (args.diet !== undefined) {
+    if (typeof args.diet !== 'string') return { error: 'Diet must be text.' };
+    const diet = text(args.diet, 30).toLowerCase() || 'regular';
+    if (!DIET_VALUES.has(diet)) return { error: `Diet must be one of: ${[...DIET_VALUES].join(', ')}.` };
+    updates.diet = diet;
+    labels.push(`diet ${diet}`);
+  }
+  if (args.dietNote !== undefined) {
+    const check = stringLengthCheck(args.dietNote, 'Diet note', 500);
+    if (check.error) return { error: check.error };
+    updates.dietNote = check.value;
+    labels.push(`diet note "${check.value || '(cleared)'}"`);
+  }
+  if (args.address !== undefined) {
+    const address = normalizeAddress(args.address);
+    if (!address) return { error: 'Address must be an object with address fields.' };
+    updates.address = address;
+    labels.push('home address');
+  }
+  if (args.emergencyContacts !== undefined) {
+    const contacts = normalizeEmergencyContacts(args.emergencyContacts);
+    if (contacts.error) return { error: contacts.error };
+    updates.emergencyContacts = contacts.value;
+    labels.push(`emergency contacts (${contacts.value.length})`);
+  }
+  if (args.medicalInfo !== undefined) {
+    const medical = normalizeMedicalInfo(args.medicalInfo);
+    if (medical.error) return { error: medical.error };
+    updates.medicalInfo = medical.value;
+    labels.push('medical info');
+  }
+  if (!labels.length) {
+    return { error: `Choose at least one field to update: ${RECORD_FIELDS.join(', ')}.` };
+  }
+  return { updates, labels };
+}
+
+async function updateStudentRecord(ctx, args = {}, options = {}) {
+  const tool = 'update_student_record';
+  if (!ctxCan(ctx, PERMISSIONS.STUDENTS_EDIT)) {
+    return denied(ctx, tool, 'Student record edits belong to the registrar. The director and academic coordinator cannot change biographical student data.');
+  }
+  const student = await findStudent(ctx, args);
+  if (!student) return notFound(tool, 'No student matched that name or ID.');
+  const checked = validateRecordFields(args);
+  if (checked.error) return invalid(tool, checked.error);
+
+  const name = `${student.firstName} ${student.lastName}`;
+  const summary = `Update ${name} (${student.studentId}): ${checked.labels.join(', ')}.`;
+  if (!options.confirmed) {
+    return confirmation(tool, {
+      summary,
+      affected: 1,
+      blocks: [{
+        type: 'insight',
+        title: 'Student record update prepared',
+        tone: 'info',
+        lines: [summary, 'Uses the same field validation as the registrar student record.', 'Nothing is saved until you confirm.']
+      }],
+      audit: auditMeta('student_record_update', 'student', student.studentId, { fields: Object.keys(checked.updates) })
+    });
+  }
+
+  for (const [key, value] of Object.entries(checked.updates)) {
+    student[key] = value;
+    if (['allergies', 'address', 'emergencyContacts', 'medicalInfo'].includes(key)) {
+      student.markModified(key);
+    }
+  }
+  await student.save();
+
+  return completed(tool, {
+    summary: `Updated ${student.firstName} ${student.lastName} (${student.studentId}): ${checked.labels.join(', ')}.`,
+    affected: 1,
+    blocks: [{
+      type: 'stats',
+      items: [
+        { label: 'Student', value: `${student.firstName} ${student.lastName}` },
+        { label: 'ID', value: student.studentId },
+        { label: 'Fields updated', value: Object.keys(checked.updates).length }
+      ]
+    }],
+    audit: auditMeta('student_record_update', 'student', student.studentId, { fields: Object.keys(checked.updates) })
+  });
+}
+
+function parsePlacementArgs(args, student) {
+  const provided = PLACEMENT_FIELDS.filter((key) => args[key] !== undefined);
+  if (!provided.length) return { error: 'Choose at least one placement field to update: grade, section or stream.' };
+  const before = { grade: student.grade, section: student.section, stream: student.stream || null };
+  const next = { ...before };
+
+  if (args.grade !== undefined) {
+    const raw = String(args.grade).trim();
+    if (!/^\d{1,2}$/.test(raw)) return { error: 'Grade must be a whole number between 0 and 12.' };
+    const grade = Number(raw);
+    if (!Number.isInteger(grade) || grade < 0 || grade > 12) return { error: 'Grade must be a whole number between 0 and 12.' };
+    next.grade = grade;
+  }
+  if (args.section !== undefined) {
+    const section = text(args.section, 4).toUpperCase();
+    if (!/^[A-Z0-9]{1,4}$/.test(section)) return { error: 'Section must be 1-4 letters or digits.' };
+    next.section = section;
+  }
+  if (args.stream !== undefined) {
+    const stream = text(args.stream, 40);
+    if (stream) {
+      const match = VALID_STREAMS.find((item) => item.toLowerCase() === stream.toLowerCase());
+      if (!match) return { error: 'Stream must be Social Science or Natural Science.' };
+      next.stream = match;
+    } else {
+      next.stream = null;
+    }
+  }
+  if (next.grade > 10) {
+    if (!next.stream || !VALID_STREAMS.includes(next.stream)) {
+      return { error: 'A stream (Social Science or Natural Science) is required for grades above 10.' };
+    }
+  } else {
+    next.stream = null;
+  }
+  const placementChanged = PLACEMENT_FIELDS.filter((key) => String(before[key] ?? '') !== String(next[key] ?? ''));
+  if (!placementChanged.length) return { error: 'That placement is already the student\'s current placement.' };
+  return { before, after: next, placementChanged };
+}
+
+async function updateStudentPlacement(ctx, args = {}, options = {}) {
+  const tool = 'update_student_placement';
+  if (!ctx.isRegistrar && !ctx.isAcademic) {
+    return denied(ctx, tool, 'Student placement edits belong to the registrar or the academic coordinator.');
+  }
+  const student = await findStudent(ctx, args);
+  if (!student) return notFound(tool, 'No student matched that name or ID.');
+  const checked = parsePlacementArgs(args, student);
+  if (checked.error) return invalid(tool, checked.error);
+
+  const describe = (p) => `Grade ${p.grade}-${p.section || ''}${p.stream ? ` (${p.stream})` : ''}`;
+  const summary = `Update placement for ${student.firstName} ${student.lastName} (${student.studentId}): ${describe(checked.before)} → ${describe(checked.after)}.`;
+
+  if (!options.confirmed) {
+    return confirmation(tool, {
+      summary,
+      affected: 1,
+      blocks: [{
+        type: 'insight',
+        title: 'Placement change prepared',
+        tone: 'info',
+        lines: [summary, 'The student will move to the new class placement; grade and stream rules still apply.', 'Nothing is saved until you confirm.']
+      }],
+      audit: auditMeta('student_placement_update', 'student', student.studentId, {
+        before: checked.before,
+        after: checked.after,
+        placementChanged: checked.placementChanged
+      })
+    });
+  }
+
+  student.grade = checked.after.grade;
+  student.section = checked.after.section;
+  student.stream = checked.after.stream;
+  await student.save();
+
+  return completed(tool, {
+    summary: `Placement updated for ${student.firstName} ${student.lastName} (${student.studentId}): ${describe(checked.after)}.`,
+    affected: 1,
+    blocks: [{
+      type: 'stats',
+      items: [
+        { label: 'Student', value: `${student.firstName} ${student.lastName}` },
+        { label: 'Before', value: describe(checked.before) },
+        { label: 'After', value: describe(checked.after) }
+      ]
+    }],
+    audit: auditMeta('student_placement_update', 'student', student.studentId, {
+      before: checked.before,
+      after: checked.after,
+      placementChanged: checked.placementChanged
+    })
+  });
+}
+
 async function rejectApplication(ctx, args = {}, options = {}) {
   const tool = 'reject_application';
   if (!ctx.isRegistrar) return denied(ctx, tool, 'Admission decisions belong to the registrar workspace.');
@@ -1847,6 +2220,8 @@ const actions = {
   create_event: createEvent,
   update_my_profile: updateMyProfile,
   update_student_contact: updateStudentContact,
+  update_student_record: updateStudentRecord,
+  update_student_placement: updateStudentPlacement,
   reject_application: rejectApplication,
   set_student_status: setStudentStatus
 };

@@ -46,7 +46,7 @@ const MAX_HISTORY_TURNS = 10;
 // why chat felt sluggish versus the CLI. Only messages that mention school
 // entities (or carry a student id) pay that cost now; everything else streams a
 // single, direct reply.
-const DATA_SIGNAL = /\b(students?|learners?|pupils?|teachers?|staff|classes?|homeroom|sections?|grades?|subjects?|marks?|scores?|results?|exams?|attendance|absences?|absent|lateness?|fees?|payments?|transfers?|admissions?|applications?|documents?|enrol\w*|report cards?|transcripts?|promotions?|promote|streams?|graduat\w+|behavior|behaviour|performance|enrol?ment|analytics|timetables?|schedules?|leave|quizzes?|assignments?|homework|submissions?|events?|calendar|announcements?|roster|directory|readiness|year[- ]end|data quality|duplicates?|fail\w*|pass(?:es|ed|ing)?|averages?|rank\w*|weakest|strongest|trends?|compar\w+|dashboards?|charts?|how many)\b|\bstu\d{3,}\b/i;
+const DATA_SIGNAL = /\b(students?|learners?|pupils?|teachers?|staff|classes?|homeroom|sections?|grades?|subjects?|marks?|scores?|results?|exams?|attendance|absences?|absent|lateness?|fees?|payments?|transfers?|admissions?|applications?|documents?|enrol\w*|report cards?|transcripts?|promotions?|promote|streams?|graduat\w+|behavior|behaviour|performance|enrol?ment|analytics|timetables?|schedules?|leave|quizzes?|assignments?|homework|submissions?|events?|calendar|announcements?|notifications?|unread|inbox|warnings?|profile|roster|directory|readiness|year[- ]end|data quality|duplicates?|fail\w*|pass(?:es|ed|ing)?|averages?|rank\w*|weakest|strongest|trends?|compar\w+|dashboards?|charts?|how many)\b|\bstu\d{3,}\b/i;
 function mightNeedSchoolData(text) {
   return DATA_SIGNAL.test(String(text || ''));
 }
