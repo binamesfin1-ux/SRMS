@@ -19,6 +19,7 @@ const { answerSelfIdentity } = require('./bnexusIdentity');
 const { queryOllamaChatDetailed, queryOllamaChatDetailedStream, ollamaHealthCheck, publicHealthMessage, checkIdentityOverride, DEFAULT_MODEL } = require('./ai');
 const { memoryForPrompt, answerMemoryQuery } = require('./bnexusMemory');
 const { logAudit } = require('./audit');
+const { sanitizeBlocks, displayText } = require('./bnexusBlocks');
 
 const tools = require('./bnexusTools').tools;
 
@@ -149,21 +150,21 @@ function renderBlocks(blocks) {
     if (b.type === 'table') {
       const rows = (b.rows || []).filter(Array.isArray);
       if (!rows.length) continue;
-      const lines = [b.title || 'Table'];
-      if (Array.isArray(b.columns) && b.columns.length) lines.push(b.columns.join(' | '));
-      rows.forEach(r => lines.push(r.map(v => String(v == null ? '—' : v)).join(' | ')));
+      const lines = [displayText(b.title) || 'Table'];
+      if (Array.isArray(b.columns) && b.columns.length) lines.push(b.columns.map(displayText).join(' | '));
+      rows.forEach(r => lines.push(r.map(v => (v == null ? '—' : displayText(v))).join(' | ')));
       parts.push(lines.join('\n'));
     } else if (b.type === 'stats') {
       const items = (b.items || []).filter(Boolean);
-      if (items.length) parts.push(`Key figures: ${items.map(i => `${i.label}: ${i.value}`).join('; ')}.`);
+      if (items.length) parts.push(`Key figures: ${items.map(i => `${displayText(i.label)}: ${displayText(i.value) || '—'}`).join('; ')}.`);
     } else if (b.type === 'insight') {
-      const lines = (b.lines || []).filter(Boolean);
-      if (lines.length) parts.push(`${b.title || 'Insight'}: ${lines.join(' ')}`);
+      const lines = (b.lines || []).filter(Boolean).map(displayText).filter(Boolean);
+      if (lines.length) parts.push(`${displayText(b.title) || 'Insight'}: ${lines.join(' ')}`);
     } else if (b.type === 'guide') {
       const items = (b.items || []).filter(Boolean);
-      if (items.length) parts.push(items.map(i => `${i.title}: ${i.body}`).join('\n'));
+      if (items.length) parts.push(items.map(i => `${displayText(i.title)}: ${displayText(i.body)}`).join('\n'));
     } else if (b.type === 'action' && (b.title || b.body)) {
-      parts.push(`${b.title || 'Action'}: ${b.body || ''}`);
+      parts.push(`${displayText(b.title) || 'Action'}: ${displayText(b.body)}`);
     }
   }
   return parts.join('\n\n').trim();
@@ -239,7 +240,7 @@ async function narrate(messages, model, stream) {
 // The full chat flow. Returns the JSON payload for the client. When `stream` is
 // provided ({ prelude(obj), token(delta) }) the narration is streamed instead of
 // returned whole, and the function resolves with `{ _chunked: true }`.
-async function handleQuestion({ ctx, message, model, history, memory, confirmId, stream }) {
+async function answerQuestion({ ctx, message, model, history, memory, confirmId, stream }) {
   prunePending();
   ctx._startedAt = ctx._startedAt || Date.now();
   ctx._model = model || DEFAULT_MODEL;
@@ -583,8 +584,45 @@ async function handleQuestion({ ctx, message, model, history, memory, confirmId,
   return { reply: 'I could not form an answer right now.', online: false, blocks: [], offlineNote: out.error || 'The selected model could not answer.', process: ['Understanding request…', 'Answering…'] };
 }
 
+function sanitizeOutcome(out) {
+  if (!out || typeof out !== 'object') return out;
+  const next = { ...out };
+  if (Object.prototype.hasOwnProperty.call(next, 'blocks')) next.blocks = sanitizeBlocks(next.blocks);
+  if (next.reply !== undefined) next.reply = displayText(next.reply);
+  if (next.summary !== undefined) next.summary = displayText(next.summary);
+  if (next.offlineNote !== undefined) next.offlineNote = displayText(next.offlineNote);
+  if (next.tool !== undefined) next.tool = displayText(next.tool);
+  if (Array.isArray(next.process)) next.process = next.process.map(displayText);
+  if (next.pendingConfirmation && typeof next.pendingConfirmation === 'object') {
+    next.pendingConfirmation = {
+      ...next.pendingConfirmation,
+      summary: displayText(next.pendingConfirmation.summary)
+    };
+  }
+  return next;
+}
+
+// Public entry point: guarantees every response (including streaming preludes
+// and non-narrated payloads) has render-safe block fields before it reaches the
+// client. `answerQuestion` is free to keep assembling raw tool results.
+async function handleQuestion(args = {}) {
+  const originalStream = args.stream;
+  const stream = originalStream && typeof originalStream === 'object'
+    ? {
+      ...originalStream,
+      prelude: typeof originalStream.prelude === 'function'
+        ? (payload) => originalStream.prelude(sanitizeOutcome(payload))
+        : originalStream.prelude,
+      token: originalStream.token
+    }
+    : originalStream;
+  const out = await answerQuestion({ ...args, stream });
+  if (out && out._chunked) return out;
+  return sanitizeOutcome(out);
+}
+
 function cleanText(s) {
   return String(s || '').replace(/^\s*<\|assistant\|>\s*/, '').trim();
 }
 
-module.exports = { handleQuestion, renderBlocks, joinData };
+module.exports = { handleQuestion, renderBlocks, joinData, sanitizeOutcome };

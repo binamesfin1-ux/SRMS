@@ -15,6 +15,7 @@ const { availableTools, tools } = require('../services/bnexusTools');
 const { capabilityCatalog } = require('../services/bnexusCapabilities');
 const { consumeExport } = require('../services/bnexusExports');
 const { buildInsights } = require('../services/bnexusInsights');
+const { sanitizeBlocks } = require('../services/bnexusBlocks');
 const { premiumAccessRequired } = require('../services/premium');
 const rateLimit = require('../middleware/rateLimit');
 
@@ -165,7 +166,7 @@ router.post('/', aiChatLimiter, async (req, res) => {
         error: result.summary || 'School health diagnostics are not available to your role.'
       });
     }
-    return res.json(result);
+    return res.json({ ...result, blocks: sanitizeBlocks(result.blocks) });
   }
 
   if (action === 'chat') {

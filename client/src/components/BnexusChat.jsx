@@ -4,6 +4,7 @@ import AiSendButton from './AiSendButton';
 import useVoiceSession from './useVoiceSession';
 import BnexusVoiceOverlay from './BnexusVoice';
 import Markdown from './studio/Markdown';
+import toDisplayText from '../utils/displayText';
 import './bnexus.css';
 
 // The personal memory fields the user can edit. The server also learns a few of
@@ -173,9 +174,9 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
   // Voice assistant text comes from the live stream while tokens are flowing and
   // from the stored messages as soon as an answer has been finalised.
   const voiceAssistantText = streaming && streaming.text
-    ? streaming.text
+    ? toDisplayText(streaming.text)
     : (messages[messages.length - 1] && messages[messages.length - 1].role === 'assistant'
-      ? messages[messages.length - 1].content
+      ? toDisplayText(messages[messages.length - 1].content)
       : '');
 
   // When voice mode is open and a request that started in TEXT mode finishes,
@@ -390,20 +391,20 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
             streamed = true;
             evMeta = {
               online: obj.online,
-              tool: obj.tool,
+              tool: toDisplayText(obj.tool),
               denied: false,
-              blocks: obj.blocks || [],
-              process: obj.process || [],
+              blocks: Array.isArray(obj.blocks) ? obj.blocks : [],
+              process: Array.isArray(obj.process) ? obj.process.map(toDisplayText) : [],
               pendingConfirmation: null,
               requestedText: text,
-              fallback: obj.fallback || ''
+              fallback: toDisplayText(obj.fallback)
             };
             setTyping(false);
             setStreaming({ text: '', meta: evMeta });
             startSteps(evMeta.process || []);
           } else if (obj.type === 'token') {
             const isFirst = !replyText;
-            replyText += obj.delta || '';
+            replyText += toDisplayText(obj.delta);
             const current = replyText;
             setStreaming(prev => (prev ? { ...prev, text: current } : prev));
             if (isFirst) { stopSteps(); setSteps(null); }
@@ -534,16 +535,18 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
 
   const assistantMsg = (data, userText) => ({
     role: 'assistant',
-    content: data.reply || '',
+    content: toDisplayText(data.reply),
     meta: {
       online: data.online,
-      tool: data.tool,
+      tool: toDisplayText(data.tool),
       denied: data.denied,
-      blocks: data.blocks || [],
-      process: data.process || [],
-      pendingConfirmation: data.pendingConfirmation || null,
+      blocks: Array.isArray(data.blocks) ? data.blocks : [],
+      process: Array.isArray(data.process) ? data.process.map(toDisplayText) : [],
+      pendingConfirmation: data.pendingConfirmation && typeof data.pendingConfirmation === 'object'
+        ? { ...data.pendingConfirmation, summary: toDisplayText(data.pendingConfirmation.summary) }
+        : null,
       requestedText: userText,
-      offlineNote: data.offlineNote
+      offlineNote: data.offlineNote == null ? '' : toDisplayText(data.offlineNote)
     }
   });
 
@@ -626,37 +629,47 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
               </p>
               {insights.length > 0 && (
                 <div className="bnexus-insights">
-                  {insights.slice(0, 4).map((it) => (
-                    <button
-                      key={it.id}
-                      className={`bnexus-insight-card tone-${it.tone || 'info'}`}
-                      disabled={isBusy}
-                      onClick={() => runText(it.prompt || it.title)}
-                    >
-                      <span className="bnexus-insight-title">{it.title}</span>
-                      <span className="bnexus-insight-body">{it.body}</span>
-                      <span className="bnexus-insight-cta">Ask BnexusAI</span>
-                    </button>
-                  ))}
+                  {insights.slice(0, 4).map((it, index) => {
+                    const tone = toDisplayText(it && it.tone) || 'info';
+                    const title = toDisplayText(it && it.title);
+                    const body = toDisplayText(it && it.body);
+                    const prompt = toDisplayText(it && it.prompt) || title;
+                    return (
+                      <button
+                        key={toDisplayText(it && it.id) || index}
+                        className={`bnexus-insight-card tone-${tone}`}
+                        disabled={isBusy}
+                        onClick={() => runText(prompt)}
+                      >
+                        <span className="bnexus-insight-title">{title}</span>
+                        <span className="bnexus-insight-body">{body}</span>
+                        <span className="bnexus-insight-cta">Ask BnexusAI</span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
               <div className="bnexus-suggestions">
-                {(quickActions.length ? quickActions : fallbackActions(userType)).map((a, i) => (
-                  <button
-                    key={i}
-                    className="btn btn-ghost btn-sm"
-                    title={a.hint || a.label}
-                    onClick={() => setInput(a.hint || a.label)}
-                  >
-                    {a.label}
-                  </button>
-                ))}
+                {(quickActions.length ? quickActions : fallbackActions(userType)).map((a, i) => {
+                  const label = toDisplayText(a && a.label);
+                  const hint = toDisplayText(a && a.hint) || label;
+                  return (
+                    <button
+                      key={i}
+                      className="btn btn-ghost btn-sm"
+                      title={hint}
+                      onClick={() => setInput(hint)}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
           {messages.map((m, i) => (
             <div key={i} className={m.role === 'user' ? 'msg user' : 'msg ai'}>
-              {m.role === 'user' ? m.content : <Markdown>{m.content || ''}</Markdown>}
+              {m.role === 'user' ? toDisplayText(m.content) : <Markdown>{toDisplayText(m.content)}</Markdown>}
               {m.meta && <AssistantMeta meta={m.meta} confirm={confirmAction} busy={acting === m.meta.pendingConfirmation?.id} />}
             </div>
           ))}
@@ -668,7 +681,7 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
           )}
           {streaming && streaming.text && (
             <div className="msg ai">
-              <Markdown>{streaming.text}</Markdown>
+              <Markdown>{toDisplayText(streaming.text)}</Markdown>
               <span className="bnexus-caret" />
               {streaming.meta && <AssistantMeta meta={streaming.meta} confirm={confirmAction} />}
             </div>
@@ -715,7 +728,7 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
                 <div key={field.key}>
                   <label className="lb">{field.label}</label>
                   <input
-                    value={memory[field.key] || ''}
+                    value={toDisplayText(memory[field.key])}
                     placeholder={field.placeholder}
                     onChange={e => setMemory({ ...memory, [field.key]: e.target.value })}
                   />
@@ -725,12 +738,12 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
               <div>
                 <label className="lb">Reply language</label>
                 <select
-                  value={memory.language || ''}
+                  value={toDisplayText(memory.language)}
                   onChange={e => setMemory({ ...memory, language: e.target.value })}
                 >
                   <option value="">No preference</option>
                   {memory.language && !MEMORY_LANGUAGES.includes(memory.language) && (
-                    <option value={memory.language}>{memory.language}</option>
+                    <option value={toDisplayText(memory.language)}>{toDisplayText(memory.language)}</option>
                   )}
                   {MEMORY_LANGUAGES.map(language => (
                     <option key={language} value={language}>{language}</option>
@@ -741,12 +754,12 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
               <div>
                 <label className="lb">Answer style</label>
                 <select
-                  value={memory.responseStyle || ''}
+                  value={toDisplayText(memory.responseStyle)}
                   onChange={e => setMemory({ ...memory, responseStyle: e.target.value })}
                 >
                   <option value="">No preference</option>
                   {memory.responseStyle && !MEMORY_STYLES.some(([value]) => value === memory.responseStyle) && (
-                    <option value={memory.responseStyle}>{memory.responseStyle}</option>
+                    <option value={toDisplayText(memory.responseStyle)}>{toDisplayText(memory.responseStyle)}</option>
                   )}
                   {MEMORY_STYLES.map(([value, label]) => (
                     <option key={value} value={value}>{label}</option>
@@ -759,7 +772,7 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
               <label className="lb">Notes</label>
               <textarea
                 rows={3}
-                value={memory.notes || ''}
+                value={toDisplayText(memory.notes)}
                 placeholder="Anything else you want me to keep in mind."
                 onChange={e => setMemory({ ...memory, notes: e.target.value })}
               />
@@ -769,7 +782,7 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
               <div className="bnexus-memory-facts">
                 <span className="lb">Learned automatically</span>
                 <ul>
-                  {memory.facts.map((fact, index) => <li key={`${index}-${fact}`}>{fact}</li>)}
+                  {memory.facts.map((fact, index) => <li key={`${index}-${toDisplayText(fact)}`}>{toDisplayText(fact)}</li>)}
                 </ul>
               </div>
             )}
@@ -838,7 +851,7 @@ const GENERIC_STEPS = [
 ];
 
 function ThinkingSteps({ labels, done = 0, active }) {
-  const steps = labels && labels.length ? labels : GENERIC_STEPS;
+  const steps = Array.isArray(labels) && labels.length ? labels.map(toDisplayText).filter(Boolean) : GENERIC_STEPS;
   const current = active !== undefined ? active : Math.min(done, steps.length - 1);
   return (
     <div className="ai-thinking">
@@ -897,18 +910,28 @@ function fallbackActions(userType) {
       ];
 }
 
-function AssistantMeta({ meta, confirm, busy }) {
+function formatGeneratedAt(value) {
+  const text = toDisplayText(value);
+  if (!text) return '';
+  const date = new Date(text);
+  return Number.isNaN(date.getTime()) ? text : date.toLocaleString();
+}
+
+export function AssistantMeta({ meta, confirm, busy }) {
+  if (!meta || typeof meta !== 'object') return null;
+  const blocks = Array.isArray(meta.blocks) ? meta.blocks : [];
+  const pending = meta.pendingConfirmation;
   return (
     <div className="bnexus-meta">
-      {meta.offlineNote && <p className="bnexus-offline-note"><Markdown inline>{meta.offlineNote}</Markdown></p>}
-      {(meta.blocks || []).map((block, i) => <Block key={i} block={block} />)}
-      {meta.pendingConfirmation && (
+      {meta.offlineNote && <p className="bnexus-offline-note"><Markdown inline>{toDisplayText(meta.offlineNote)}</Markdown></p>}
+      {blocks.map((block, i) => <Block key={i} block={block} />)}
+      {pending && typeof pending === 'object' && (
         <div className="bnexus-confirm">
-          <p><Markdown inline>{meta.pendingConfirmation.summary}</Markdown></p>
+          <p><Markdown inline>{toDisplayText(pending.summary)}</Markdown></p>
           <button
             className="btn btn-primary btn-sm"
             disabled={busy}
-            onClick={() => confirm({ id: meta.pendingConfirmation.id, message: meta.requestedText })}
+            onClick={() => confirm({ id: pending.id, message: toDisplayText(meta.requestedText) })}
           >
             {busy ? 'Confirming…' : 'Confirm & proceed'}
           </button>
@@ -918,89 +941,107 @@ function AssistantMeta({ meta, confirm, busy }) {
   );
 }
 
-function Block({ block }) {
+export function Block({ block }) {
+  if (!block || typeof block !== 'object') return null;
   switch (block.type) {
-    case 'stats':
+    case 'stats': {
+      const items = Array.isArray(block.items) ? block.items : [];
       return (
         <div className="bnexus-blocks bnexus-stats">
-          {(block.items || []).map((it, i) => (
+          {items.filter((it) => it && typeof it === 'object').map((it, i) => (
             <div className="stat" key={i}>
-              <span className="stat-value">{it.value}</span>
-              <span className="stat-label">{it.label}</span>
+              <span className="stat-value">{toDisplayText(it.value) || '—'}</span>
+              <span className="stat-label">{toDisplayText(it.label)}</span>
             </div>
           ))}
         </div>
       );
-    case 'table':
+    }
+    case 'table': {
+      const columns = Array.isArray(block.columns) ? block.columns : [];
+      const rows = Array.isArray(block.rows) ? block.rows : [];
       return (
         <div className="bnexus-table-wrap">
-          {block.title && <h5><Markdown inline>{block.title}</Markdown></h5>}
+          {block.title && <h5><Markdown inline>{toDisplayText(block.title)}</Markdown></h5>}
           <table className="bnexus-table">
-            <thead><tr>{(block.columns || []).map((c, i) => <th key={i}><Markdown inline>{c}</Markdown></th>)}</tr></thead>
+            <thead><tr>{columns.map((c, i) => <th key={i}><Markdown inline>{toDisplayText(c)}</Markdown></th>)}</tr></thead>
             <tbody>
-              {(block.rows || []).map((row, i) => (
-                <tr key={i}>{(row || []).map((cell, j) => <td key={j}><Markdown inline>{cell}</Markdown></td>)}</tr>
+              {rows.map((row, i) => (
+                <tr key={i}>{(Array.isArray(row) ? row : []).map((cell, j) => <td key={j}><Markdown inline>{toDisplayText(cell)}</Markdown></td>)}</tr>
               ))}
             </tbody>
           </table>
         </div>
       );
-    case 'insight':
+    }
+    case 'insight': {
+      const lines = Array.isArray(block.lines) ? block.lines : [];
+      const tone = toDisplayText(block.tone) || 'info';
       return (
-        <div className={`bnexus-insight tone-${block.tone || 'info'}`}>
-          {block.title && <strong><Markdown inline>{block.title}</Markdown></strong>}
-          {(block.lines || []).map((line, i) => <p key={i}><Markdown inline>{line}</Markdown></p>)}
+        <div className={`bnexus-insight tone-${tone}`}>
+          {block.title && <strong><Markdown inline>{toDisplayText(block.title)}</Markdown></strong>}
+          {lines.map((line, i) => <p key={i}><Markdown inline>{toDisplayText(line)}</Markdown></p>)}
         </div>
       );
+    }
     case 'denied':
       return (
         <div className="bnexus-denied">
-          {block.title && <strong><Markdown inline>{block.title}</Markdown></strong>}
-          <p><Markdown inline>{block.body}</Markdown></p>
+          {block.title && <strong><Markdown inline>{toDisplayText(block.title)}</Markdown></strong>}
+          <p><Markdown inline>{toDisplayText(block.body)}</Markdown></p>
         </div>
       );
     case 'guide':
       return (
         <div className="bnexus-guide">
-          {block.title && <strong><Markdown inline>{block.title}</Markdown></strong>}
-          {String(block.body || '').split('\n').filter(Boolean).map((line, i) => <p key={i}><Markdown inline>{line}</Markdown></p>)}
+          {block.title && <strong><Markdown inline>{toDisplayText(block.title)}</Markdown></strong>}
+          {toDisplayText(block.body).split('\n').filter(Boolean).map((line, i) => <p key={i}><Markdown inline>{line}</Markdown></p>)}
         </div>
       );
-    case 'report':
+    case 'report': {
+      const sections = Array.isArray(block.sections) ? block.sections : [];
+      const metaLine = [
+        toDisplayText(block.role),
+        formatGeneratedAt(block.generatedAt)
+      ].filter(Boolean).join(' · ');
       return (
         <div className="bnexus-report">
-          {block.title && <strong><Markdown inline>{block.title}</Markdown></strong>}
-          <p className="bnexus-report-meta">
-            {[block.role, block.generatedAt ? new Date(block.generatedAt).toLocaleString() : ''].filter(Boolean).join(' · ')}
-          </p>
-          {(block.sections || []).map((section, i) => (
-            <section key={i} className="bnexus-report-section">
-              <h6><Markdown inline>{section.title}</Markdown></h6>
-              {section.summary && <p><Markdown inline>{section.summary}</Markdown></p>}
-              {(section.blocks || []).map((b, j) => <Block key={j} block={b} />)}
-            </section>
-          ))}
+          {block.title && <strong><Markdown inline>{toDisplayText(block.title)}</Markdown></strong>}
+          <p className="bnexus-report-meta">{metaLine}</p>
+          {sections.filter((section) => section && typeof section === 'object').map((section, i) => {
+            const childBlocks = Array.isArray(section.blocks) ? section.blocks : [];
+            return (
+              <section key={i} className="bnexus-report-section">
+                <h6><Markdown inline>{toDisplayText(section.title)}</Markdown></h6>
+                {section.summary && <p><Markdown inline>{toDisplayText(section.summary)}</Markdown></p>}
+                {childBlocks.map((b, j) => <Block key={j} block={b} />)}
+              </section>
+            );
+          })}
         </div>
       );
-    case 'action':
+    }
+    case 'action': {
+      const actions = Array.isArray(block.actions) ? block.actions.filter((a) => a && typeof a === 'object') : [];
       return (
         <div className="bnexus-action">
-          {block.title && <strong><Markdown inline>{block.title}</Markdown></strong>}
-          <p><Markdown inline>{block.body}</Markdown></p>
-          {(block.actions || []).map((a, i) => ['link', 'download'].includes(a.kind) ? (
+          {block.title && <strong><Markdown inline>{toDisplayText(block.title)}</Markdown></strong>}
+          <p><Markdown inline>{toDisplayText(block.body)}</Markdown></p>
+          {actions.map((a, i) => ['link', 'download'].includes(toDisplayText(a.kind)) ? (
             <a
               key={i}
               className="btn btn-primary btn-sm"
-              href={a.href}
-              download={a.kind === 'download' ? (a.filename || '') : undefined}
+              href={toDisplayText(a.href)}
+              download={toDisplayText(a.kind) === 'download' ? toDisplayText(a.filename) : undefined}
             >
-              {a.label} →
+              {toDisplayText(a.label)} →
             </a>
           ) : (
-            <button key={i} className="btn btn-primary btn-sm" onClick={a.onClick || (() => {})}>{a.label}</button>
+            <button key={i} className="btn btn-primary btn-sm" onClick={a.onClick || (() => {})}>{toDisplayText(a.label)}</button>
           ))}
         </div>
       );
+    }
     default:
       return null;
   }
@@ -1011,8 +1052,10 @@ function Block({ block }) {
 // them. When the engine gave us a real fallback summary, swap such narrations
 // for that summary so the user still sees their numbers.
 function narrateWithoutData(text, fallback) {
-  if (!fallback || !text) return text;
-  return /(no (?:direct )?access(?: to)?|without (?:direct )?access|(?:don'?t|do not|can'?t|cannot) (?:have|get) (?:direct )?access|please log (?:in| into)|log into your|check your (?:report card|marks|account|profile|portal)|i am (?:just|only|merely|simply) an? (?:ai|bot|chatbot|artificial intelligence)|as (?:an|a) artificial intelligence|(?:created|developed|made|built|trained) by (?:openai|microsoft|google|anthropic|meta|deepseek)|i(?:'m| am) (?:a|an) (?:language model|large language model|llm)|i(?:'m| am) an? (?:ai|assistant|chatbot) (?:created|developed|made|built|trained) by)/i.test(text)
-    ? fallback.trim()
-    : text;
+  const answer = toDisplayText(text);
+  const safeFallback = toDisplayText(fallback);
+  if (!safeFallback || !answer) return answer;
+  return /(no (?:direct )?access(?: to)?|without (?:direct )?access|(?:don'?t|do not|can'?t|cannot) (?:have|get) (?:direct )?access|please log (?:in| into)|log into your|check your (?:report card|marks|account|profile|portal)|i am (?:just|only|merely|simply) an? (?:ai|bot|chatbot|artificial intelligence)|as (?:an|a) artificial intelligence|(?:created|developed|made|built|trained) by (?:openai|microsoft|google|anthropic|meta|deepseek)|i(?:'m| am) (?:a|an) (?:language model|large language model|llm)|i(?:'m| am) an? (?:ai|assistant|chatbot) (?:created|developed|made|built|trained) by)/i.test(answer)
+    ? safeFallback.trim()
+    : answer;
 }

@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
+import toDisplayText from '../../utils/displayText';
 import './markdown.css';
 
 // Local models often emit LaTeX with \( \) / \[ \] delimiters instead of the
@@ -13,8 +14,8 @@ import './markdown.css';
 // when the model wrote the whole expression mid-sentence. Replacements use
 // callbacks so '$$' is literal dollars, not String.replace's special "$".
 function normaliseMath(text) {
-  if (!text) return '';
-  return String(text)
+  if (text === null || text === undefined) return '';
+  return toDisplayText(text)
     .replace(/\\\[/g, () => '\n$$\n')
     .replace(/\\\]/g, () => '\n$$\n')
     .replace(/\\\(/g, () => '$')
