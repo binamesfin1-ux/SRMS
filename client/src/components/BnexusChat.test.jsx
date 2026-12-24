@@ -116,6 +116,43 @@ describe('BnexusChat block rendering', () => {
     expect(scrollTo).toHaveBeenCalledWith({ top: 1200, behavior: 'auto' });
   });
 
+  it('keeps built-in command chips docked outside the message list after chat starts', async () => {
+    api.post.mockImplementation((url, body) => {
+      if (body && body.action === 'quick_actions') {
+        return Promise.resolve({
+          data: {
+            actions: [
+              { tool: 'leave_requests', label: 'Leave requests', prompt: 'Show my leave requests and what still needs approval.' }
+            ]
+          }
+        });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    localStorage.setItem('bnexus_history_test_chips_admin_1', JSON.stringify({
+      current: 'active-chat',
+      conversations: [{
+        id: 'active-chat',
+        title: 'Active chat',
+        messages: [{ role: 'user', content: 'Hello there' }]
+      }]
+    }));
+
+    const { container } = render(<BnexusChat keyPrefix="test_chips_admin_1" />);
+    const chip = await screen.findByText('Leave requests');
+    const main = container.querySelector('.bnexus-main');
+    const chat = container.querySelector('.bnexus-chat');
+    const rail = container.querySelector('.bnexus-suggestions');
+
+    expect(container.querySelector('.bnexus-empty')).toBeNull();
+    expect(chat.contains(chip)).toBe(false);
+    expect(rail.parentElement).toBe(main);
+    expect(chat.contains(rail)).toBe(false);
+
+    fireEvent.click(chip);
+    expect(container.querySelector('.bnexus-input input').value).toBe('Show my leave requests and what still needs approval.');
+  });
+
   it('safely renders arbitrary object values in every block slot', () => {
     const { container } = render(
       <Block

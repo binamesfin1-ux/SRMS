@@ -607,6 +607,9 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
     } catch {}
   };
 
+  const actionChips = (quickActions.length ? quickActions : fallbackActions(userType))
+    .filter(a => toDisplayText(a && a.label));
+
   return (
     <div className={embedded ? 'bnexus-container bnexus-embedded' : 'bnexus-container'}>
       <aside className={collapsed ? 'bnexus-sidebar bnexus-sidebar-collapsed' : 'bnexus-sidebar'}>
@@ -673,22 +676,6 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
                   })}
                 </div>
               )}
-              <div className="bnexus-suggestions">
-                {(quickActions.length ? quickActions : fallbackActions(userType)).map((a, i) => {
-                  const label = toDisplayText(a && a.label);
-                  const hint = toDisplayText(a && a.hint) || label;
-                  return (
-                    <button
-                      key={i}
-                      className="btn btn-ghost btn-sm"
-                      title={hint}
-                      onClick={() => setInput(hint)}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
             </div>
           )}
           {messages.map((m, i) => (
@@ -711,6 +698,25 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
             </div>
           )}
         </div>
+        {actionChips.length > 0 && (
+          <div className="bnexus-suggestions" role="group" aria-label="Suggested prompts">
+            {actionChips.map((a, i) => {
+              const label = toDisplayText(a && a.label);
+              const prompt = toDisplayText(a && (a.prompt || a.hint)) || label;
+              return (
+                <button
+                  key={toDisplayText(a && a.tool) || i}
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  title={prompt}
+                  onClick={() => setInput(prompt)}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        )}
         <div className="bnexus-input">
           {!voiceOpen && (
             <button

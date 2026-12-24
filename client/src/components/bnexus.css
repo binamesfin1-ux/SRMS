@@ -120,15 +120,34 @@
   -webkit-background-clip: text; -webkit-text-fill-color: transparent;
 }
 .bnexus-empty p { font-size: 13.5px; line-height: 1.6; }
-.bnexus-suggestions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 18px; }
+/* Built-in command chips stay docked above the composer, even after the chat
+   has started. They form one horizontal rail instead of a centered wrap. */
+.bnexus-suggestions {
+  flex: 0 0 auto;
+  display: flex; flex-wrap: nowrap; align-items: center;
+  gap: 8px;
+  padding: 10px 20px;
+  overflow-x: auto; overflow-y: hidden;
+  border-top: 1px solid var(--card-border);
+  background: rgba(0, 0, 0, .08);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 245, 255, .25) transparent;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+.bnexus-suggestions::-webkit-scrollbar { height: 6px; }
+.bnexus-suggestions::-webkit-scrollbar-thumb { background: rgba(0, 245, 255, .22); border-radius: 99px; }
+.bnexus-suggestions::-webkit-scrollbar-track { background: transparent; }
 .bnexus-suggestions .btn {
-  white-space: normal; max-width: 320px;
+  flex: 0 0 auto;
+  white-space: nowrap; max-width: none;
   border-radius: 999px;
   border: 1px solid var(--card-border);
   background: rgba(0, 245, 255, .04);
   transition: border-color .15s, background .15s, transform .15s, box-shadow .15s;
 }
 .bnexus-suggestions .btn:hover { border-color: rgba(0, 245, 255, .5); background: rgba(0, 245, 255, .10); transform: translateY(-1px); }
+.bnexus-suggestions + .bnexus-input { border-top: none; }
 
 .bnexus-insights { display: flex; flex-direction: column; gap: 8px; margin-top: 20px; text-align: left; }
 .bnexus-insight-card {
