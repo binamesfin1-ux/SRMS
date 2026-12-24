@@ -592,49 +592,55 @@ export default function Transfers() {
   return (
     <div className="page fade-in tf-page">
       <header className="tf-hero">
-        <div className="tf-hero-copy">
+        <div className="tf-hero-top">
           <nav className="tf-breadcrumb" aria-label="Breadcrumb">
             <span>Dashboard</span>
             <Icon name="chevronRight" size={12} />
             <span aria-current="page">Student Transfers</span>
           </nav>
           <span className="tf-eyebrow"><Icon name="sparkles" size={12} /> Enrollment operations</span>
-          <h1>Student Transfers</h1>
-          <p>Manage student transfers between schools, coordinate approvals, and maintain a complete record of student movement.</p>
-          <div className="tf-hero-meta">
-            <span><Icon name="users" size={13} /> Single or bulk requests</span>
-            <span><Icon name="shield" size={13} /> Director release + receiving acceptance</span>
-            <span><Icon name="history" size={13} /> Full audit trail</span>
-          </div>
-          {readOnly && (
-            <p className="tf-readonly-note">
-              <Icon name="eye" size={14} />
-              You are viewing the registrar workspace. Transfer actions are read-only here.
-            </p>
-          )}
         </div>
-        <div className="tf-hero-actions">
-          {canCreate && (
-            <button type="button" className="btn btn-primary" onClick={() => setRequestOpen(true)}>
-              <Icon name="plus" size={15} /> New Transfer
+
+        <div className="tf-hero-main">
+          <div className="tf-hero-copy">
+            <h1>Student Transfers</h1>
+            <p>Manage student transfers between schools, coordinate approvals, and maintain a complete record of student movement.</p>
+            <div className="tf-hero-meta">
+              <span><Icon name="users" size={13} /> Single or bulk requests</span>
+              <span><Icon name="shield" size={13} /> Director release + receiving acceptance</span>
+              <span><Icon name="history" size={13} /> Full audit trail</span>
+            </div>
+            {readOnly && (
+              <p className="tf-readonly-note">
+                <Icon name="eye" size={14} />
+                You are viewing the registrar workspace. Transfer actions are read-only here.
+              </p>
+            )}
+          </div>
+
+          <div className="tf-hero-actions">
+            {canCreate && (
+              <button type="button" className="btn btn-primary" onClick={() => setRequestOpen(true)}>
+                <Icon name="plus" size={15} /> New Transfer
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => {
+                resetFilters();
+                document.getElementById('tf-register')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+            >
+              <Icon name="history" size={15} /> View Transfer History
             </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-outline"
-            onClick={() => {
-              resetFilters();
-              document.getElementById('tf-register')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }}
-          >
-            <Icon name="history" size={15} /> View Transfer History
-          </button>
-          <button type="button" className="btn btn-outline" onClick={() => exportRegister()}>
-            <Icon name="download" size={15} /> Export Transfer Report
-          </button>
-          <button type="button" className="btn btn-ghost" onClick={() => setReportOpen(true)}>
-            <Icon name="trend" size={15} /> Reports
-          </button>
+            <button type="button" className="btn btn-outline" onClick={() => exportRegister()}>
+              <Icon name="download" size={15} /> Export Transfer Report
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => setReportOpen(true)}>
+              <Icon name="trend" size={15} /> Reports
+            </button>
+          </div>
         </div>
       </header>
 

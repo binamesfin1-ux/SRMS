@@ -57,15 +57,14 @@
   isolation: isolate;
   overflow: hidden;
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 24px;
-  padding: 28px 30px;
+  flex-direction: column;
+  gap: 18px;
+  padding: 24px 28px;
   border: 1px solid var(--card-border);
   border-radius: 22px;
   background:
-    radial-gradient(760px circle at 100% 0%, color-mix(in srgb, var(--primary) 18%, transparent), transparent 58%),
-    radial-gradient(620px circle at 0% 100%, color-mix(in srgb, var(--secondary) 13%, transparent), transparent 60%),
+    radial-gradient(700px circle at 100% 0%, color-mix(in srgb, var(--primary) 17%, transparent), transparent 58%),
+    radial-gradient(560px circle at 0% 100%, color-mix(in srgb, var(--secondary) 12%, transparent), transparent 62%),
     var(--card-bg);
   box-shadow: var(--glass-shadow);
   backdrop-filter: blur(14px);
@@ -81,12 +80,31 @@
     linear-gradient(color-mix(in srgb, var(--text-main) 4%, transparent) 1px, transparent 1px),
     linear-gradient(90deg, color-mix(in srgb, var(--text-main) 4%, transparent) 1px, transparent 1px);
   background-size: 38px 38px;
-  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, .55), transparent 78%);
-  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, .55), transparent 78%);
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, .5), transparent 78%);
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, .5), transparent 78%);
   pointer-events: none;
 }
 
-.tf-hero-copy { position: relative; z-index: 1; min-width: 0; max-width: 800px; }
+.tf-hero-top {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+}
+
+.tf-hero-main {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 28px;
+}
+
+.tf-hero-copy { min-width: 0; max-width: 720px; }
 
 .tf-breadcrumb {
   display: flex;
@@ -105,7 +123,6 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-top: 14px;
   padding: 5px 10px;
   border: 1px solid color-mix(in srgb, var(--primary) 24%, transparent);
   border-radius: 999px;
@@ -119,17 +136,17 @@
 }
 
 .tf-hero h1 {
-  margin: 12px 0 8px;
+  margin: 0 0 8px;
   font-family: var(--font-head);
-  font-size: clamp(28px, 3.2vw, 40px);
+  font-size: clamp(26px, 2.7vw, 36px);
   font-weight: 800;
-  line-height: 1.08;
+  line-height: 1.1;
   letter-spacing: -.03em;
 }
 
 .tf-hero p {
   margin: 0;
-  max-width: 690px;
+  max-width: 640px;
   color: var(--text-muted);
   font-size: 14px;
   line-height: 1.65;
@@ -139,7 +156,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 18px;
+  margin-top: 16px;
 }
 
 .tf-hero-meta > span {
@@ -158,33 +175,34 @@
 
 .tf-hero-meta svg { color: var(--primary); }
 
-.tf-readonly-note {
+.tf-hero .tf-readonly-note {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-top: 14px !important;
+  margin-top: 12px;
   padding: 5px 9px;
   border: 1px solid var(--card-border);
   border-radius: var(--radius-pill);
   background: var(--surface-hover);
-  font-size: 12px !important;
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .tf-hero-actions {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 9px;
-  flex-shrink: 0;
-  padding-top: 2px;
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: min(100%, 410px);
 }
 
 .tf-hero-actions .btn {
+  justify-content: center;
+  min-height: 38px;
+  padding: 8px 12px;
   white-space: nowrap;
   border-radius: 11px;
+  font-size: 12.5px;
 }
 
 .tf-hero-actions .btn-primary {
@@ -2391,6 +2409,15 @@ button.tf-extra:hover {
    Responsive
    -------------------------------------------------------------------------- */
 
+@media (max-width: 1180px) {
+  .tf-hero-main { flex-direction: column; gap: 18px; }
+  .tf-hero-actions {
+    width: 100%;
+    max-width: none;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 1240px) {
   .tf-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .tf-filter-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -2398,8 +2425,10 @@ button.tf-extra:hover {
 }
 
 @media (max-width: 980px) {
-  .tf-hero { flex-direction: column; }
-  .tf-hero-actions { justify-content: flex-start; }
+  .tf-hero-actions {
+    max-width: 520px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .tf-table-wrap { display: none; }
   .tf-mobile-cards { display: block; }
   .tf-register-loading { display: none; }
@@ -2411,9 +2440,9 @@ button.tf-extra:hover {
 
 @media (max-width: 760px) {
   .tf-page { gap: 14px; }
-  .tf-hero { padding: 18px; border-radius: var(--radius-lg); }
-  .tf-hero-actions { width: 100%; }
-  .tf-hero-actions .btn { flex: 1 1 auto; justify-content: center; }
+  .tf-hero { gap: 14px; padding: 18px; border-radius: 16px; }
+  .tf-hero-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tf-hero-actions .btn { white-space: normal; line-height: 1.25; }
   .tf-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
   .tf-stat { min-height: 126px; padding: 12px; }
   .tf-stat-value { font-size: 23px; }
@@ -2439,6 +2468,7 @@ button.tf-extra:hover {
 }
 
 @media (max-width: 520px) {
+  .tf-hero-actions { grid-template-columns: 1fr; }
   .tf-stats { grid-template-columns: 1fr; }
   .tf-stat { min-height: 112px; }
   .tf-stat-hint { -webkit-line-clamp: 1; }
