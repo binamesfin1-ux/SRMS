@@ -498,8 +498,40 @@ export default function Transfers() {
     }
   };
 
-  const onCreated = ({ transfer, uploadFailures, duplicate }) => {
+  const onCreated = (payload = {}) => {
+    if (payload.bulk) {
+      const created = payload.created || [];
+      const duplicates = payload.duplicates || [];
+      const skipped = payload.skipped || [];
+      const uploadFailures = payload.uploadFailures || 0;
+      if (created.length || duplicates.length) reloadAll();
+      const parts = [];
+      if (created.length) parts.push(`${created.length} transfer request${created.length === 1 ? '' : 's'} created`);
+      if (duplicates.length) parts.push(`${duplicates.length} already existed`);
+      if (skipped.length) parts.push(`${skipped.length} skipped`);
+      if (!created.length && !duplicates.length) {
+        const firstSkip = skipped[0];
+        const message = firstSkip
+          ? `No transfer requests were created. ${firstSkip.name || firstSkip.studentId}: ${firstSkip.reason}`
+          : 'No transfer requests were created.';
+        showNotice('error', message);
+        return;
+      }
+      let message = `${parts.join(' · ')}.`;
+      if (skipped.length || uploadFailures) {
+        if (uploadFailures) message += ` ${uploadFailures} document${uploadFailures === 1 ? '' : 's'} failed to upload.`;
+        if (skipped.length) message += ' Review the skipped list before trying them again.';
+        showNotice('warning', message);
+      } else {
+        message += isDirector
+          ? ' Released to the receiving school.'
+          : ' Submitted for director review.';
+        showNotice('success', message);
+      }
+      return;
+    }
     setRequestOpen(false);
+    const { transfer, uploadFailures, duplicate } = payload;
     const message = duplicate
       ? 'This request already existed; the existing transfer was opened instead of creating a duplicate.'
       : isDirector
@@ -566,8 +598,14 @@ export default function Transfers() {
             <Icon name="chevronRight" size={12} />
             <span aria-current="page">Student Transfers</span>
           </nav>
+          <span className="tf-eyebrow"><Icon name="sparkles" size={12} /> Enrollment operations</span>
           <h1>Student Transfers</h1>
           <p>Manage student transfers between schools, coordinate approvals, and maintain a complete record of student movement.</p>
+          <div className="tf-hero-meta">
+            <span><Icon name="users" size={13} /> Single or bulk requests</span>
+            <span><Icon name="shield" size={13} /> Director release + receiving acceptance</span>
+            <span><Icon name="history" size={13} /> Full audit trail</span>
+          </div>
           {readOnly && (
             <p className="tf-readonly-note">
               <Icon name="eye" size={14} />

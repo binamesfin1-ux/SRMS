@@ -760,6 +760,174 @@ test('a retry after an id clash re-keys only the moving student records', async 
   assert.equal(sourceAttendance, null);
 });
 
+test('bulk transfers validate shared terms, skip ineligible students and stay idempotent', async () => {
+  const { Student, TransferRequest } = require('../src/models');
+  const fresh = [
+    ['TC2001', 'Zewditu', 'Alemu', 9, 'A'],
+    ['TC2002', 'Nahom', 'Kassa', 10, 'B'],
+    ['TC2003', 'Saron', 'Tadesse', 11, 'A'],
+    ['TC2004', 'Henok', 'Desta', 12, 'C']
+  ];
+  for (const [studentId, firstName, lastName, grade, section] of fresh) {
+    await Student.create({
+      schoolId: ctx.seeded.schoolId, studentId, firstName, lastName, grade, section
+    });
+  }
+  await Student.create({
+    schoolId: ctx.seeded.schoolId, studentId: 'TC2005', firstName: 'Blocked',
+    lastName: 'Learner', grade: 9, section: 'B', isSuspended: true
+  });
+
+  // Full names match across tokens regardless of word order.
+  const fullName = await request('GET', '/api/transfer/students?search=Zewditu%20Alemu', {
+    cookie: sourceRegistrar.cookie
+  });
+  assert.equal(fullName.status, 200, JSON.stringify(fullName.data));
+  assert.equal(fullName.data.students.length, 1);
+  assert.equal(fullName.data.students[0].studentId, 'TC2001');
+  const reversed = await request('GET', '/api/transfer/students?search=Alemu%20Zewditu', {
+    cookie: sourceRegistrar.cookie
+  });
+  assert.equal(reversed.data.students.length, 1);
+
+  const missing = await request('POST', '/api/transfer/bulk', {
+    cookie: sourceRegistrar.cookie, body: { destinationSchoolId: secondDestId }
+  });
+  assert.equal(missing.status, 400);
+  assert.equal(missing.data.code, 'missing_fields');
+
+  const tooMany = await request('POST', '/api/transfer/bulk', {
+    cookie: sourceRegistrar.cookie,
+    body: {
+      studentIds: Array.from({ length: 51 }, (_, index) => `TC9${String(index).padStart(3, '0')}`),
+      destinationSchoolId: secondDestId, reasonCode: 'parent-request'
+    }
+  });
+  assert.equal(tooMany.status, 400);
+  assert.equal(tooMany.data.code, 'too_many_students');
+
+  const sameSchool = await request('POST', '/api/transfer/bulk', {
+    cookie: sourceRegistrar.cookie,
+    body: {
+      studentIds: ['TC2001'], destinationSchoolId: ctx.seeded.schoolId, reasonCode: 'parent-request'
+    }
+  });
+  assert.equal(sameSchool.status, 400);
+  assert.equal(sameSchool.data.code, 'same_school');
+
+  const past = new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10);
+  const pastDate = await request('POST', '/api/transfer/bulk', {
+    cookie: sourceRegistrar.cookie,
+    body: {
+      studentIds: ['TC2001'], destinationSchoolId: secondDestId,
+      reasonCode: 'parent-request', effectiveDate: past
+    }
+  });
+  assert.equal(pastDate.status, 400);
+  assert.equal(pastDate.data.code, 'effective_date_past');
+
+  const badReason = await request('POST', '/api/transfer/bulk', {
+    cookie: sourceRegistrar.cookie,
+    body: { studentIds: ['TC2001'], destinationSchoolId: secondDestId, reasonCode: 'made-up' }
+  });
+  assert.equal(badReason.status, 400);
+  assert.equal(badReason.data.code, 'invalid_reason');
+
+  const teacher = await login('teacher', { schoolId: ctx.seeded.schoolId });
+  const teacherDenied = await request('POST', '/api/transfer/bulk', {
+    cookie: teacher.cookie, body: { studentIds: ['TC2001'], destinationSchoolId: secondDestId }
+  });
+  assert.equal(teacherDenied.status, 403);
+
+  const body = {
+    studentIds: ['TC2001', 'TC2002', 'TC2005', 'TC-MISSING', 'TC2001'],
+    destinationSchoolId: secondDestId,
+    reasonCode: 'parent-request',
+    reason: 'Parent or guardian request',
+    effectiveDate: new Date(Date.now() + 4 * 86400000).toISOString().slice(0, 10),
+    notes: 'Siblings moving together.',
+    clientRequestId: 'bulk-family-001'
+  };
+  const created = await request('POST', '/api/transfer/bulk', {
+    cookie: sourceRegistrar.cookie, body
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  assert.equal(created.data.totalRequested, 4);
+  assert.equal(created.data.createdCount, 2);
+  assert.equal(created.data.duplicateCount, 0);
+  assert.equal(created.data.skippedCount, 2);
+  assert.deepEqual(created.data.created.map((t) => t.studentId).sort(), ['TC2001', 'TC2002']);
+  assert.equal(created.data.created.every((t) => t.status === 'pending'), true);
+  assert.equal(created.data.created.every((t) => t.requestedByRole === 'registrar'), true);
+  const skippedCodes = Object.fromEntries(created.data.skipped.map((item) => [item.studentId, item.code]));
+  assert.equal(skippedCodes.TC2005, 'suspended');
+  assert.equal(skippedCodes['TC-MISSING'], 'student_not_found');
+  assert.equal(skippedCodes.TC2005, 'suspended');
+  const blockedSkip = created.data.skipped.find((item) => item.studentId === 'TC2005');
+  assert.match(blockedSkip.reason, /suspended/i);
+  assert.equal(blockedSkip.name, 'Blocked Learner');
+
+  const before = await TransferRequest.countDocuments({ clientRequestId: /^bulk-family-001:/ });
+  assert.equal(before, 2);
+
+  const retried = await request('POST', '/api/transfer/bulk', {
+    cookie: sourceRegistrar.cookie, body
+  });
+  assert.equal(retried.status, 200, JSON.stringify(retried.data));
+  assert.equal(retried.data.createdCount, 0);
+  assert.equal(retried.data.duplicateCount, 2);
+  assert.equal(retried.data.skippedCount, 2);
+  assert.deepEqual(
+    retried.data.duplicates.map((t) => t._id).sort(),
+    created.data.created.map((t) => t._id).sort()
+  );
+  assert.equal(await TransferRequest.countDocuments({ clientRequestId: /^bulk-family-001:/ }), before);
+
+  const conflict = await request('POST', '/api/transfer/bulk', {
+    cookie: otherRegistrar.cookie, body
+  });
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.data.code, 'idempotency_conflict');
+
+  const otherSchoolStudent = await request('POST', '/api/transfer/bulk', {
+    cookie: otherRegistrar.cookie,
+    body: {
+      studentIds: ['TC2001'], destinationSchoolId: secondDestId,
+      reasonCode: 'parent-request', clientRequestId: 'other-school-batch'
+    }
+  });
+  assert.equal(otherSchoolStudent.status, 200);
+  assert.equal(otherSchoolStudent.data.createdCount, 0);
+  assert.equal(otherSchoolStudent.data.skipped[0].code, 'student_not_found');
+  assert.equal(otherSchoolStudent.data.skipped[0].name, '');
+
+  // A director submission releases each created transfer immediately.
+  const directorBatch = await request('POST', '/api/transfer/bulk', {
+    cookie: sourceDirector.cookie,
+    body: {
+      studentIds: ['TC2003', 'TC2004'], destinationSchoolId: destSchoolId,
+      reasonCode: 'family-relocation', reason: 'Family relocation',
+      clientRequestId: 'bulk-director-001'
+    }
+  });
+  assert.equal(directorBatch.status, 201, JSON.stringify(directorBatch.data));
+  assert.equal(directorBatch.data.createdCount, 2);
+  assert.equal(directorBatch.data.created.every((t) => t.status === 'released'), true);
+  assert.equal(directorBatch.data.created.every((t) => t.requestedByRole === 'director'), true);
+  assert.equal(directorBatch.data.created.every((t) => t.events.some((event) => event.type === 'released')), true);
+
+  const alreadyActive = await request('POST', '/api/transfer/bulk', {
+    cookie: sourceDirector.cookie,
+    body: {
+      studentIds: ['TC2003'], destinationSchoolId: secondDestId,
+      reasonCode: 'parent-request', clientRequestId: 'bulk-director-002'
+    }
+  });
+  assert.equal(alreadyActive.status, 200);
+  assert.equal(alreadyActive.data.skippedCount, 1);
+  assert.equal(alreadyActive.data.skipped[0].code, 'existing_transfer');
+});
+
 test('transfer notifications and audit rows are recorded without leaking school data', async () => {
   const { Notification, AuditLog } = require('../src/models');
   const notifications = await Notification.find({ title: /transfer/i }).lean();

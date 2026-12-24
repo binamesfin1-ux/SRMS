@@ -348,12 +348,8 @@ async function ensureUniqueParentUsername(parentDoc, schoolId) {
 
 // Shared validation for creating a request. Returns { error, status } or the
 // loaded documents. `code` lets the client show a precise reason.
-async function validateRequest(req, { studentId, destinationSchoolId }) {
-  const sourceSchoolId = req.session.school_id;
-  if (!studentId || !destinationSchoolId) {
-    return { error: 'A student and a destination school are required.', code: 'missing_fields', status: 400 };
-  }
-  if (!/^[a-f0-9]{24}$/i.test(String(destinationSchoolId))) {
+async function validateDestination(sourceSchoolId, destinationSchoolId) {
+  if (!destinationSchoolId || !/^[a-f0-9]{24}$/i.test(String(destinationSchoolId))) {
     return { error: 'Choose a valid destination school from the list.', code: 'invalid_destination', status: 400 };
   }
   if (String(destinationSchoolId) === String(sourceSchoolId)) {
@@ -367,6 +363,11 @@ async function validateRequest(req, { studentId, destinationSchoolId }) {
   if (destination.suspended) {
     return { error: 'The destination school is suspended and cannot receive students.', code: 'destination_suspended', status: 400 };
   }
+  return { destination };
+}
+
+async function validateStudent(sourceSchoolId, studentId) {
+  if (!studentId) return { error: 'A student is required.', code: 'missing_fields', status: 400 };
   const student = await Student.findOne({ schoolId: sourceSchoolId, studentId: String(studentId) });
   if (!student) return { error: 'Student not found in this school.', code: 'student_not_found', status: 400 };
   const active = await TransferRequest.findOne({
@@ -374,9 +375,179 @@ async function validateRequest(req, { studentId, destinationSchoolId }) {
   }).lean();
   const eligibility = eligibilityOf(student, active);
   if (!eligibility.eligible) {
-    return { error: eligibility.reason, code: eligibility.code, status: 409, transfer: active };
+    return {
+      error: eligibility.reason, code: eligibility.code, status: 409,
+      transfer: active, student
+    };
   }
-  return { destination, student };
+  return { student };
+}
+
+async function validateRequest(req, { studentId, destinationSchoolId }) {
+  const sourceSchoolId = req.session.school_id;
+  if (!studentId || !destinationSchoolId) {
+    return { error: 'A student and a destination school are required.', code: 'missing_fields', status: 400 };
+  }
+  const destCheck = await validateDestination(sourceSchoolId, destinationSchoolId);
+  if (destCheck.error) return destCheck;
+  const studentCheck = await validateStudent(sourceSchoolId, studentId);
+  if (studentCheck.error) return studentCheck;
+  return { destination: destCheck.destination, student: studentCheck.student };
+}
+
+// Shared term validation for one request or a bulk batch. All students in a
+// batch share the destination, reason, effective date and notes, so an invalid
+// shared term rejects the whole submission before anything is written.
+function validateTransferTerms({ reason, reasonCode, reasonDetail, notes, effectiveDate }) {
+  const code = String(reasonCode || '').trim();
+  if (code && !TRANSFER_REASONS.some((r) => r.value === code)) {
+    return { error: 'Choose a valid transfer reason.', code: 'invalid_reason', status: 400 };
+  }
+  const label = String(reason || '').trim() || reasonLabel(code);
+  if (!label) return { error: 'A transfer reason is required.', code: 'missing_reason', status: 400 };
+  const detail = String(reasonDetail || '').trim().slice(0, 300);
+  if (code === 'other' && !detail && !String(notes || '').trim()) {
+    return { error: 'Describe the reason when "Other" is selected.', code: 'reason_detail_required', status: 400 };
+  }
+  const parsedDate = parseDateOnly(effectiveDate);
+  if (parsedDate.error) return { error: parsedDate.error, code: 'invalid_effective_date', status: 400 };
+  const effective = parsedDate.date || new Date();
+  if (effective < todayStart()) {
+    return { error: 'The effective date cannot be in the past.', code: 'effective_date_past', status: 400 };
+  }
+  return {
+    code: code || inferReasonCode(label),
+    label: label.slice(0, 200),
+    detail,
+    notes: String(notes || '').trim().slice(0, 1000),
+    effective
+  };
+}
+
+// Creates one request from already-validated inputs. A retry with the same
+// idempotency key returns the existing record instead of creating a second.
+async function createTransferFromRequest(req, { destination, student, terms, idemKey = '' }) {
+  const sourceSchoolId = req.session.school_id;
+  const who = actor(req);
+  const directorSubmit = isDirector(req.session);
+  const sourceSchool = await School.findById(sourceSchoolId).select('name').lean();
+  const doc = {
+    reference: await nextReference(),
+    sourceSchoolId,
+    destinationSchoolId: destination._id,
+    sourceSchoolName: (sourceSchool && sourceSchool.name) || '',
+    destinationSchoolName: destination.name || '',
+    studentId: String(student.studentId),
+    studentName: displayName(student),
+    grade: student.grade,
+    section: student.section || '',
+    stream: student.stream || '',
+    academicYear: student.academicYear || '',
+    reason: terms.label,
+    reasonCode: terms.code,
+    reasonDetail: terms.detail,
+    notes: terms.notes,
+    effectiveDate: terms.effective,
+    requestedBy: who.id,
+    requestedByName: who.name,
+    requestedByRole: directorSubmit ? 'director' : 'registrar',
+    entryPath: directorSubmit ? 'director' : 'registrar',
+    status: directorSubmit ? 'released' : 'pending'
+  };
+  if (idemKey) doc.clientRequestId = idemKey;
+  if (directorSubmit) {
+    doc.decidedBy = who.id;
+    doc.decidedByName = who.name;
+    doc.decisionNotes = 'Released by the director on submission.';
+    doc.decidedAt = new Date();
+  }
+
+  let transfer;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      transfer = await TransferRequest.create(doc);
+      break;
+    } catch (err) {
+      if (err && err.code === 11000 && err.keyPattern && err.keyPattern.reference) {
+        doc.reference = await nextReference();
+        continue;
+      }
+      if (err && err.code === 11000 && idemKey) {
+        const existing = await TransferRequest.findOne({ clientRequestId: idemKey }).lean();
+        if (existing) return { transfer: existing, duplicate: true };
+      }
+      throw err;
+    }
+  }
+  if (!transfer) throw new Error('Could not allocate a transfer reference.');
+
+  pushEvent(transfer, {
+    type: 'created',
+    byId: who.id,
+    byName: who.name,
+    byRole: who.role,
+    schoolId: sourceSchoolId,
+    schoolName: doc.sourceSchoolName,
+    toStatus: 'pending',
+    note: directorSubmit
+      ? 'Transfer created by the director. It was released immediately; the receiving school must still accept.'
+      : 'Transfer request created by the registrar and submitted for director review.'
+  });
+  if (directorSubmit) {
+    pushEvent(transfer, {
+      type: 'released',
+      byId: who.id,
+      byName: who.name,
+      byRole: who.role,
+      schoolId: sourceSchoolId,
+      schoolName: doc.sourceSchoolName,
+      fromStatus: 'pending',
+      toStatus: 'released',
+      note: 'Released on submission. The receiving school must still accept.'
+    });
+  }
+  await transfer.save();
+
+  if (directorSubmit) {
+    await notifyRoles(destination._id, ['registrar', 'admin'], {
+      title: 'Incoming transfer',
+      content: `${transfer.studentName} (Grade ${transfer.grade ?? '—'}) has been released from ${doc.sourceSchoolName}. Awaiting the registrar's acceptance. ${transfer.reference}`,
+      id: transfer._id
+    });
+    await logAudit({
+      schoolId: sourceSchoolId,
+      actorType: 'admin',
+      actorId: who.id,
+      action: 'student_transfer_released',
+      targetType: 'student',
+      targetId: transfer.studentId,
+      details: {
+        transferId: String(transfer._id), reference: transfer.reference,
+        destinationSchoolId: String(destination._id), destinationSchoolName: destination.name,
+        reason: transfer.reason
+      }
+    });
+  } else {
+    await notifyRoles(sourceSchoolId, ['admin'], {
+      title: 'Transfer request',
+      content: `${transfer.studentName} is proposed for transfer to ${destination.name} — awaiting your release. ${transfer.reference}`,
+      id: transfer._id
+    });
+    await logAudit({
+      schoolId: sourceSchoolId,
+      actorType: 'admin',
+      actorId: who.id,
+      action: 'student_transfer_requested',
+      targetType: 'student',
+      targetId: transfer.studentId,
+      details: {
+        transferId: String(transfer._id), reference: transfer.reference,
+        destinationSchoolId: String(destination._id), destinationSchoolName: destination.name,
+        reason: transfer.reason, effectiveDate: terms.effective
+      }
+    });
+  }
+  return { transfer, duplicate: false };
 }
 
 // Shared acceptance/retry runner. The caller has already claimed the transfer
@@ -562,8 +733,13 @@ router.get('/students', requireAdmin, async (req, res) => {
     const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 20));
     const filter = { schoolId };
     if (search) {
-      const rx = new RegExp(escapeRegex(search), 'i');
-      filter.$or = [{ firstName: rx }, { lastName: rx }, { studentId: rx }];
+      // Each word must match a name part or the student id, so a full name
+      // such as "Hana Bekele" finds the same student as "Bekele Hana".
+      const tokens = search.split(/\s+/).filter(Boolean).slice(0, 4);
+      filter.$and = tokens.map((token) => {
+        const rx = new RegExp(escapeRegex(token), 'i');
+        return { $or: [{ firstName: rx }, { lastName: rx }, { studentId: rx }] };
+      });
     }
     const students = await Student.find(filter)
       .select('studentId firstName lastName grade section stream status isSuspended profileImage academicYear')
@@ -1051,152 +1227,133 @@ router.post('/', requireAdmin, async (req, res) => {
 
     const check = await validateRequest(req, { studentId, destinationSchoolId });
     if (check.error) return res.status(check.status || 400).json({ error: check.error, code: check.code });
+    const terms = validateTransferTerms({ reason, reasonCode, reasonDetail, notes, effectiveDate });
+    if (terms.error) return res.status(terms.status || 400).json({ error: terms.error, code: terms.code });
 
-    const { destination, student } = check;
-    const who = actor(req);
-    const directorSubmit = isDirector(req.session);
-
-    const code = String(reasonCode || '').trim();
-    if (code && !TRANSFER_REASONS.some((r) => r.value === code)) {
-      return res.status(400).json({ error: 'Choose a valid transfer reason.', code: 'invalid_reason' });
-    }
-    const label = String(reason || '').trim() || reasonLabel(code);
-    if (!label) return res.status(400).json({ error: 'A transfer reason is required.', code: 'missing_reason' });
-    const detail = String(reasonDetail || '').trim().slice(0, 300);
-    if (code === 'other' && !detail && !String(notes || '').trim()) {
-      return res.status(400).json({ error: 'Describe the reason when "Other" is selected.', code: 'reason_detail_required' });
-    }
-
-    const parsedDate = parseDateOnly(effectiveDate);
-    if (parsedDate.error) return res.status(400).json({ error: parsedDate.error, code: 'invalid_effective_date' });
-    const effective = parsedDate.date || new Date();
-    if (effective < todayStart()) {
-      return res.status(400).json({ error: 'The effective date cannot be in the past.', code: 'effective_date_past' });
-    }
-
-    const sourceSchool = await School.findById(sourceSchoolId).select('name').lean();
-    const doc = {
-      reference: await nextReference(),
-      sourceSchoolId,
-      destinationSchoolId: destination._id,
-      sourceSchoolName: (sourceSchool && sourceSchool.name) || '',
-      destinationSchoolName: destination.name || '',
-      studentId: String(studentId),
-      studentName: displayName(student),
-      grade: student.grade,
-      section: student.section || '',
-      stream: student.stream || '',
-      academicYear: student.academicYear || '',
-      reason: label.slice(0, 200),
-      reasonCode: code || inferReasonCode(label),
-      reasonDetail: detail,
-      notes: String(notes || '').trim().slice(0, 1000),
-      effectiveDate: effective,
-      requestedBy: who.id,
-      requestedByName: who.name,
-      requestedByRole: directorSubmit ? 'director' : 'registrar',
-      entryPath: directorSubmit ? 'director' : 'registrar',
-      status: directorSubmit ? 'released' : 'pending'
-    };
-    if (idem) doc.clientRequestId = idem;
-    if (directorSubmit) {
-      doc.decidedBy = who.id;
-      doc.decidedByName = who.name;
-      doc.decisionNotes = 'Released by the director on submission.';
-      doc.decidedAt = new Date();
-    }
-
-    let transfer;
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      try {
-        transfer = await TransferRequest.create(doc);
-        break;
-      } catch (err) {
-        if (err && err.code === 11000 && err.keyPattern && err.keyPattern.reference) {
-          doc.reference = await nextReference();
-          continue;
-        }
-        if (err && err.code === 11000 && idem) {
-          const existing = await TransferRequest.findOne({ clientRequestId: idem }).lean();
-          if (existing) return res.status(200).json({ transfer: transferForClient(existing), duplicate: true });
-        }
-        throw err;
-      }
-    }
-    if (!transfer) return res.status(500).json({ error: 'Could not allocate a transfer reference.' });
-
-    pushEvent(transfer, {
-      type: 'created',
-      byId: who.id,
-      byName: who.name,
-      byRole: who.role,
-      schoolId: sourceSchoolId,
-      schoolName: doc.sourceSchoolName,
-      toStatus: 'pending',
-      note: directorSubmit
-        ? 'Transfer created by the director. It was released immediately; the receiving school must still accept.'
-        : 'Transfer request created by the registrar and submitted for director review.'
+    const result = await createTransferFromRequest(req, {
+      destination: check.destination, student: check.student, terms, idemKey: idem
     });
-    if (directorSubmit) {
-      pushEvent(transfer, {
-        type: 'released',
-        byId: who.id,
-        byName: who.name,
-        byRole: who.role,
-        schoolId: sourceSchoolId,
-        schoolName: doc.sourceSchoolName,
-        fromStatus: 'pending',
-        toStatus: 'released',
-        note: 'Released on submission. The receiving school must still accept.'
-      });
+    if (result.duplicate) {
+      return res.status(200).json({ transfer: transferForClient(result.transfer), duplicate: true });
     }
-    await transfer.save();
-
-    if (directorSubmit) {
-      await notifyRoles(destination._id, ['registrar', 'admin'], {
-        title: 'Incoming transfer',
-        content: `${transfer.studentName} (Grade ${transfer.grade ?? '—'}) has been released from ${doc.sourceSchoolName}. Awaiting the registrar's acceptance. ${transfer.reference}`,
-        id: transfer._id
-      });
-      await logAudit({
-        schoolId: sourceSchoolId,
-        actorType: 'admin',
-        actorId: who.id,
-        action: 'student_transfer_released',
-        targetType: 'student',
-        targetId: transfer.studentId,
-        details: {
-          transferId: String(transfer._id), reference: transfer.reference,
-          destinationSchoolId: String(destination._id), destinationSchoolName: destination.name,
-          reason: transfer.reason
-        }
-      });
-      return res.status(201).json({ transfer: transferForClient(transfer) });
-    }
-
-    await notifyRoles(sourceSchoolId, ['admin'], {
-      title: 'Transfer request',
-      content: `${transfer.studentName} is proposed for transfer to ${destination.name} — awaiting your release. ${transfer.reference}`,
-      id: transfer._id
-    });
-    await logAudit({
-      schoolId: sourceSchoolId,
-      actorType: 'admin',
-      actorId: who.id,
-      action: 'student_transfer_requested',
-      targetType: 'student',
-      targetId: transfer.studentId,
-      details: {
-        transferId: String(transfer._id), reference: transfer.reference,
-        destinationSchoolId: String(destination._id), destinationSchoolName: destination.name,
-        reason: transfer.reason, effectiveDate: effective
-      }
-    });
-    res.status(201).json({ transfer: transferForClient(transfer) });
+    res.status(201).json({ transfer: transferForClient(result.transfer) });
   } catch (err) {
     if (err && err.code === 11000) {
       return res.status(409).json({ error: 'An active transfer already exists for this student.', code: 'existing_transfer' });
     }
+    console.error('[transfer.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /bulk — submit the same destination, reason and effective date for
+// several students at once. Each student still gets their own request record,
+// reference and eligibility check; ineligible students are reported in
+// `skipped` rather than failing the whole batch. A retry with the same batch
+// clientRequestId returns already-created items in `duplicates`.
+// ---------------------------------------------------------------------------
+const MAX_BULK_TRANSFERS = 50;
+
+router.post('/bulk', requireAdmin, async (req, res) => {
+  if (!canManageTransfers(req)) return manageDenied(res);
+  const {
+    studentIds, destinationSchoolId, reason, reasonCode, reasonDetail,
+    notes, effectiveDate, clientRequestId
+  } = req.body || {};
+  try {
+    const sourceSchoolId = req.session.school_id;
+    if (!Array.isArray(studentIds)) {
+      return res.status(400).json({ error: 'Choose at least one student to transfer.', code: 'missing_fields' });
+    }
+    const ids = [...new Set(studentIds.map((id) => String(id || '').trim()).filter(Boolean))];
+    if (!ids.length) {
+      return res.status(400).json({ error: 'Choose at least one student to transfer.', code: 'missing_fields' });
+    }
+    if (ids.length > MAX_BULK_TRANSFERS) {
+      return res.status(400).json({
+        error: `You can submit up to ${MAX_BULK_TRANSFERS} students at a time.`,
+        code: 'too_many_students'
+      });
+    }
+    if (!destinationSchoolId) {
+      return res.status(400).json({ error: 'A student and a destination school are required.', code: 'missing_fields' });
+    }
+    const destCheck = await validateDestination(sourceSchoolId, destinationSchoolId);
+    if (destCheck.error) return res.status(destCheck.status || 400).json({ error: destCheck.error, code: destCheck.code });
+    const terms = validateTransferTerms({ reason, reasonCode, reasonDetail, notes, effectiveDate });
+    if (terms.error) return res.status(terms.status || 400).json({ error: terms.error, code: terms.code });
+
+    const batchKey = String(clientRequestId || '').trim().slice(0, 80);
+    if (batchKey) {
+      const clash = await TransferRequest.findOne({
+        clientRequestId: new RegExp(`^${escapeRegex(batchKey)}:`)
+      }).select('sourceSchoolId').lean();
+      if (clash && String(clash.sourceSchoolId) !== String(sourceSchoolId)) {
+        return res.status(409).json({ error: 'This submission key is already in use.', code: 'idempotency_conflict' });
+      }
+    }
+
+    const created = [];
+    const duplicates = [];
+    const skipped = [];
+
+    for (const studentId of ids) {
+      const idemKey = batchKey ? `${batchKey}:${studentId}`.slice(0, 100) : '';
+      if (idemKey) {
+        const existing = await TransferRequest.findOne({ clientRequestId: idemKey }).lean();
+        if (existing) {
+          if (String(existing.sourceSchoolId) !== String(sourceSchoolId)) {
+            skipped.push({ studentId, name: '', code: 'idempotency_conflict', reason: 'This submission key is already in use.' });
+          } else {
+            duplicates.push(transferForClient(existing));
+          }
+          continue;
+        }
+      }
+      const studentCheck = await validateStudent(sourceSchoolId, studentId);
+      if (studentCheck.error) {
+        skipped.push({
+          studentId,
+          name: studentCheck.student ? displayName(studentCheck.student) : '',
+          code: studentCheck.code || 'ineligible',
+          reason: studentCheck.error
+        });
+        continue;
+      }
+      const name = displayName(studentCheck.student);
+      try {
+        const result = await createTransferFromRequest(req, {
+          destination: destCheck.destination, student: studentCheck.student, terms, idemKey
+        });
+        if (result.duplicate) duplicates.push(transferForClient(result.transfer));
+        else created.push(transferForClient(result.transfer));
+      } catch (err) {
+        if (err && err.code === 11000) {
+          skipped.push({
+            studentId, name, code: 'existing_transfer',
+            reason: 'An active transfer already exists for this student.'
+          });
+        } else {
+          console.error('[transfer.js] bulk item', req.method, req.originalUrl, err);
+          skipped.push({
+            studentId, name, code: 'error',
+            reason: 'The transfer request could not be created. Try again.'
+          });
+        }
+      }
+    }
+
+    res.status(created.length ? 201 : 200).json({
+      created,
+      duplicates,
+      skipped,
+      totalRequested: ids.length,
+      createdCount: created.length,
+      duplicateCount: duplicates.length,
+      skippedCount: skipped.length
+    });
+  } catch (err) {
     console.error('[transfer.js]', req.method, req.originalUrl, err);
     res.status(500).json({ error: 'Server error' });
   }

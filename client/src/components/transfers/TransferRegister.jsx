@@ -111,8 +111,13 @@ export default function TransferRegister({
     <section className="tf-register" aria-labelledby="tf-register-title">
       <div className="tf-register-head">
         <div>
-          <h2 id="tf-register-title">Transfer Register</h2>
-          <p>Track transfer requests, review pending decisions, and inspect completed transfers.</p>
+          <div className="tf-register-title-row">
+            <h2 id="tf-register-title">Transfer Register</h2>
+            {!loading && !error && (
+              <span className="tf-register-count">{total} record{total === 1 ? '' : 's'}</span>
+            )}
+          </div>
+          <p>Track requests, review pending decisions and inspect completed transfers. Open New Transfer to submit one or several students at once.</p>
         </div>
         {canCreate && (
           <button type="button" className="btn btn-primary btn-sm tf-register-new" onClick={onNew}>

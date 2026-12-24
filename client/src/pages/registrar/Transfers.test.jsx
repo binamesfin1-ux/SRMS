@@ -176,15 +176,16 @@ function installNetwork(overrides = {}) {
       });
     }
     if (url === '/transfer/students') {
-      return Promise.resolve({
-        data: {
-          students: [{
-            _id: 's1', studentId: 'TC1001', name: 'Hana Bekele', firstName: 'Hana',
-            lastName: 'Bekele', grade: 11, section: 'A', stream: 'Natural Science',
-            status: 'active', eligibility: { eligible: true, reason: '', code: '' }
-          }]
-        }
-      });
+      const all = overrides.students || [{
+        _id: 's1', studentId: 'TC1001', name: 'Hana Bekele', firstName: 'Hana',
+        lastName: 'Bekele', grade: 11, section: 'A', stream: 'Natural Science',
+        status: 'active', eligibility: { eligible: true, reason: '', code: '' }
+      }];
+      const query = String(params.search || '').toLowerCase();
+      const students = query
+        ? all.filter((student) => `${student.name} ${student.studentId}`.toLowerCase().includes(query))
+        : all;
+      return Promise.resolve({ data: { students } });
     }
     if (url === '/transfer/report') return Promise.resolve({ data: report });
     if (url.startsWith('/transfer/')) {
@@ -326,7 +327,7 @@ describe('Student transfer centre', () => {
     const newButtons = screen.getAllByRole('button', { name: /new transfer/i });
     fireEvent.click(newButtons[0]);
     const wizard = await screen.findByRole('dialog', { name: /create a student transfer/i });
-    expect(within(wizard).getByText('Select student')).toBeTruthy();
+    expect(within(wizard).getByText('Select students')).toBeTruthy();
 
     fireEvent.click(await within(wizard).findByRole('option', { name: /Hana Bekele/i }));
     fireEvent.click(within(wizard).getByRole('button', { name: /continue/i }));
@@ -358,6 +359,110 @@ describe('Student transfer centre', () => {
     });
     const body = api.post.mock.calls.find(([url]) => url === '/transfer')[1];
     expect(body.clientRequestId.length).toBeGreaterThan(8);
+  });
+
+  it('submits several selected students as one bulk batch and reports skips honestly', async () => {
+    mockAuth.role = 'registrar';
+    installNetwork({
+      students: [
+        {
+          _id: 's1', studentId: 'TC1001', name: 'Hana Bekele', firstName: 'Hana',
+          lastName: 'Bekele', grade: 11, section: 'A', stream: 'Natural Science',
+          status: 'active', eligibility: { eligible: true, reason: '', code: '' }
+        },
+        {
+          _id: 's2', studentId: 'TC1006', name: 'Dawit Mekonnen', firstName: 'Dawit',
+          lastName: 'Mekonnen', grade: 10, section: 'A', stream: null,
+          status: 'active', eligibility: { eligible: true, reason: '', code: '' }
+        },
+        {
+          _id: 's3', studentId: 'TC1007', name: 'Sami Suspended', firstName: 'Sami',
+          lastName: 'Suspended', grade: 9, section: 'B', stream: null,
+          status: 'active', eligibility: { eligible: false, reason: 'This student is suspended.', code: 'suspended' }
+        }
+      ]
+    });
+    api.post.mockImplementation((url) => {
+      if (url === '/transfer/bulk') {
+        return Promise.resolve({
+          data: {
+            created: [{
+              ...pendingTransfer, _id: 'trf-b1', reference: 'TRF-2026-00011',
+              studentId: 'TC1001', studentName: 'Hana Bekele'
+            }],
+            duplicates: [],
+            skipped: [{
+              studentId: 'TC1006', name: 'Dawit Mekonnen', code: 'existing_transfer',
+              reason: 'An active transfer already exists for this student.'
+            }],
+            totalRequested: 2, createdCount: 1, duplicateCount: 0, skippedCount: 1
+          }
+        });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    renderPage();
+    await screen.findAllByText('Hana Bekele');
+
+    fireEvent.click(screen.getAllByRole('button', { name: /new transfer/i })[0]);
+    const wizard = await screen.findByRole('dialog', { name: /create a student transfer/i });
+    await within(wizard).findByRole('option', { name: /Hana Bekele/i });
+
+    // Blocked students stay visible with a reason and cannot be selected.
+    fireEvent.click(within(wizard).getByRole('option', { name: /Sami Suspended/i }));
+    expect(within(wizard).queryByText(/Selected students/)).toBeNull();
+    expect(within(wizard).getByText('This student is suspended.')).toBeTruthy();
+
+    fireEvent.click(within(wizard).getByRole('option', { name: /Hana Bekele/i }));
+    expect(within(wizard).getByText('1 selected')).toBeTruthy();
+
+    // Search swaps the visible list while preserving the earlier selection.
+    fireEvent.change(within(wizard).getByRole('searchbox', { name: /search students/i }), {
+      target: { value: 'Dawit' }
+    });
+    await within(wizard).findByRole('option', { name: /Dawit Mekonnen/i }, { timeout: 2000 });
+    await waitFor(() => {
+      expect(within(wizard).queryByRole('option', { name: /Hana Bekele/i })).toBeNull();
+    });
+    expect(within(wizard).getByText('Selected students (1)')).toBeTruthy();
+    fireEvent.click(within(wizard).getByRole('option', { name: /Dawit Mekonnen/i }));
+
+    fireEvent.click(within(wizard).getByRole('button', { name: /clear student search/i }));
+    await within(wizard).findByRole('option', { name: /Hana Bekele/i });
+    expect(within(wizard).getByText('Selected students (2)')).toBeTruthy();
+
+    fireEvent.click(within(wizard).getByRole('button', { name: /continue/i }));
+    expect(within(wizard).getByText('Destination school')).toBeTruthy();
+    expect(within(wizard).getByText(/all 2 selected students/i)).toBeTruthy();
+    fireEvent.click(within(wizard).getByRole('option', { name: /Northgate Secondary/i }));
+    fireEvent.click(within(wizard).getByRole('button', { name: /continue/i }));
+    expect(within(wizard).getByText('Transfer details')).toBeTruthy();
+    fireEvent.change(within(wizard).getByLabelText(/transfer reason/i), {
+      target: { value: 'family-relocation' }
+    });
+    fireEvent.click(within(wizard).getByRole('button', { name: /continue/i }));
+    expect(within(wizard).getByText('2 students selected')).toBeTruthy();
+    expect(within(wizard).getByRole('button', { name: /submit 2 students for director review/i })).toBeTruthy();
+    fireEvent.click(within(wizard).getByRole('button', { name: /submit 2 students for director review/i }));
+
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith('/transfer/bulk', expect.objectContaining({
+        studentIds: ['TC1001', 'TC1006'],
+        destinationSchoolId: 'school-2',
+        reasonCode: 'family-relocation',
+        clientRequestId: expect.any(String)
+      }));
+    });
+    expect(api.post.mock.calls.some(([url]) => url === '/transfer')).toBe(false);
+
+    expect(await within(wizard).findByText('Transfer requests submitted')).toBeTruthy();
+    expect(within(wizard).getByText('Created (1)')).toBeTruthy();
+    expect(within(wizard).getByText('Skipped (1)')).toBeTruthy();
+    expect(within(wizard).getByText(/An active transfer already exists for this student\./i)).toBeTruthy();
+    expect(within(wizard).getByRole('button', { name: 'Done' })).toBeTruthy();
+    await waitFor(() => {
+      expect(api.get.mock.calls.some(([url]) => url === '/transfer/all')).toBe(true);
+    });
   });
 
   it('shows a filter-aware empty state instead of claiming no transfers exist', async () => {

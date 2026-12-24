@@ -3,13 +3,15 @@
    an app token, so light/dark themes and future theme changes flow through. */
 
 .tf-page {
+  --tf-radius: 18px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 20px;
   width: 100%;
-  max-width: 1500px;
+  max-width: 1520px;
   margin: 0 auto;
-  padding-bottom: 28px;
+  padding-bottom: 36px;
+  color: var(--text-main);
 }
 
 .tf-sr-only {
@@ -58,29 +60,33 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 24px;
-  padding: 24px 26px;
+  padding: 28px 30px;
   border: 1px solid var(--card-border);
-  border-radius: var(--radius-xl);
-  background: var(--card-bg);
+  border-radius: 22px;
+  background:
+    radial-gradient(760px circle at 100% 0%, color-mix(in srgb, var(--primary) 18%, transparent), transparent 58%),
+    radial-gradient(620px circle at 0% 100%, color-mix(in srgb, var(--secondary) 13%, transparent), transparent 60%),
+    var(--card-bg);
   box-shadow: var(--glass-shadow);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 
 .tf-hero::after {
   content: "";
   position: absolute;
+  inset: 0;
   z-index: -1;
-  top: -170px;
-  right: -70px;
-  width: 470px;
-  height: 360px;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--primary) 17%, transparent), transparent);
+  background-image:
+    linear-gradient(color-mix(in srgb, var(--text-main) 4%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--text-main) 4%, transparent) 1px, transparent 1px);
+  background-size: 38px 38px;
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, .55), transparent 78%);
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, .55), transparent 78%);
   pointer-events: none;
 }
 
-.tf-hero-copy { min-width: 0; }
+.tf-hero-copy { position: relative; z-index: 1; min-width: 0; max-width: 800px; }
 
 .tf-breadcrumb {
   display: flex;
@@ -95,25 +101,68 @@
   font-weight: 600;
 }
 
+.tf-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 14px;
+  padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--primary) 24%, transparent);
+  border-radius: 999px;
+  background: var(--tint-blue);
+  color: var(--primary);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: .09em;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+
 .tf-hero h1 {
-  margin: 8px 0 0;
-  font-size: clamp(24px, 2.4vw, 31px);
-  line-height: 1.12;
-  letter-spacing: -.45px;
+  margin: 12px 0 8px;
+  font-family: var(--font-head);
+  font-size: clamp(28px, 3.2vw, 40px);
+  font-weight: 800;
+  line-height: 1.08;
+  letter-spacing: -.03em;
 }
 
 .tf-hero p {
-  margin: 8px 0 0;
-  max-width: 720px;
+  margin: 0;
+  max-width: 690px;
   color: var(--text-muted);
   font-size: 14px;
-  line-height: 1.55;
+  line-height: 1.65;
 }
+
+.tf-hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.tf-hero-meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--card-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--card-bg) 80%, transparent);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.tf-hero-meta svg { color: var(--primary); }
 
 .tf-readonly-note {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  margin-top: 14px !important;
   padding: 5px 9px;
   border: 1px solid var(--card-border);
   border-radius: var(--radius-pill);
@@ -122,6 +171,8 @@
 }
 
 .tf-hero-actions {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -131,7 +182,14 @@
   padding-top: 2px;
 }
 
-.tf-hero-actions .btn { white-space: nowrap; }
+.tf-hero-actions .btn {
+  white-space: nowrap;
+  border-radius: 11px;
+}
+
+.tf-hero-actions .btn-primary {
+  box-shadow: 0 10px 22px -12px color-mix(in srgb, var(--primary) 70%, transparent);
+}
 
 .tf-banner {
   display: flex;
@@ -158,83 +216,90 @@
 .tf-overview {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .tf-stats {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 12px;
+  gap: 14px;
 }
 
 .tf-stat {
+  --tf-tone: var(--text-muted);
+  --tf-tone-soft: var(--surface-hover);
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   min-width: 0;
-  min-height: 138px;
-  padding: 14px 15px;
+  min-height: 150px;
+  padding: 16px 17px;
   border: 1px solid var(--card-border);
-  border-radius: var(--radius-lg);
-  background: var(--card-bg);
+  border-radius: var(--tf-radius);
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--tf-tone) 5%, var(--card-bg)), var(--card-bg) 62%);
   box-shadow: var(--shadow-sm);
   color: var(--text-main);
   font: inherit;
   text-align: left;
-  transition: border-color .16s ease, transform .16s ease, box-shadow .16s ease;
+  transition: border-color .18s ease, transform .18s ease, box-shadow .18s ease;
 }
 
 button.tf-stat { cursor: pointer; }
 
 button.tf-stat:hover {
-  border-color: color-mix(in srgb, var(--primary) 42%, var(--card-border));
-  transform: translateY(-1px);
-  box-shadow: 0 9px 24px -16px color-mix(in srgb, var(--primary) 60%, transparent);
+  border-color: color-mix(in srgb, var(--tf-tone) 45%, var(--card-border));
+  transform: translateY(-2px);
+  box-shadow: 0 14px 28px -20px color-mix(in srgb, var(--tf-tone) 75%, transparent);
 }
 
 .tf-stat-active {
-  border-color: color-mix(in srgb, var(--primary) 60%, var(--card-border));
-  background: color-mix(in srgb, var(--primary) 5%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--tf-tone) 62%, var(--card-border));
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--tf-tone) 12%, var(--card-bg)), color-mix(in srgb, var(--tf-tone) 4%, var(--card-bg)));
+  box-shadow: 0 12px 26px -22px color-mix(in srgb, var(--tf-tone) 80%, transparent);
 }
 
 .tf-stat-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
-  color: var(--text-muted);
-  background: var(--surface-hover);
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  color: var(--tf-tone);
+  background: var(--tf-tone-soft);
 }
 
-.tf-stat-amber .tf-stat-icon { color: var(--warning); background: var(--tint-amber); }
-.tf-stat-blue .tf-stat-icon { color: var(--primary); background: var(--tint-blue); }
-.tf-stat-green .tf-stat-icon { color: var(--success); background: var(--tint-green); }
-.tf-stat-danger .tf-stat-icon { color: var(--danger); background: var(--tint-red); }
+.tf-stat-amber { --tf-tone: var(--warning); --tf-tone-soft: var(--tint-amber); }
+.tf-stat-blue { --tf-tone: var(--primary); --tf-tone-soft: var(--tint-blue); }
+.tf-stat-green { --tf-tone: var(--success); --tf-tone-soft: var(--tint-green); }
+.tf-stat-danger { --tf-tone: var(--danger); --tf-tone-soft: var(--tint-red); }
 
 .tf-stat-value {
-  margin-top: 9px;
-  font-size: 27px;
-  font-weight: 700;
+  margin-top: 12px;
+  font-family: var(--font-head);
+  font-size: 32px;
+  font-weight: 800;
   line-height: 1;
-  letter-spacing: -.45px;
+  letter-spacing: -.03em;
   font-variant-numeric: tabular-nums;
 }
 
 .tf-stat-label {
-  margin-top: 5px;
-  font-size: 12px;
-  font-weight: 650;
+  margin-top: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
   line-height: 1.3;
 }
 
 .tf-stat-hint {
-  margin-top: 3px;
+  margin-top: 4px;
+  padding-right: 16px;
   color: var(--text-faint);
   font-size: 11px;
-  line-height: 1.35;
+  line-height: 1.45;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -243,10 +308,10 @@ button.tf-stat:hover {
 
 .tf-stat-arrow {
   position: absolute;
-  right: 12px;
-  bottom: 11px;
-  color: var(--text-faint);
-  opacity: .65;
+  right: 14px;
+  bottom: 13px;
+  color: var(--tf-tone);
+  opacity: .55;
 }
 
 .tf-stat-unavailable .tf-stat-value { color: var(--text-faint); }
@@ -258,7 +323,7 @@ button.tf-stat:hover {
   align-items: stretch;
   gap: 8px;
   overflow-x: auto;
-  padding-bottom: 2px;
+  padding: 2px 2px 4px;
   scrollbar-width: thin;
 }
 
@@ -267,20 +332,25 @@ button.tf-stat:hover {
   align-items: center;
   gap: 8px;
   flex: 0 0 auto;
-  padding: 6px 11px;
+  padding: 7px 12px;
   border: 1px solid var(--card-border);
-  border-radius: var(--radius-pill);
-  background: var(--card-bg);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--card-bg) 88%, transparent);
   color: var(--text-muted);
   font: inherit;
   font-size: 11.5px;
   white-space: nowrap;
+  transition: border-color .15s ease, background .15s ease, color .15s ease;
 }
 
 button.tf-extra { cursor: pointer; }
-button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var(--card-border)); color: var(--text-main); }
-.tf-extra strong { color: var(--text-main); font-size: 12.5px; font-variant-numeric: tabular-nums; }
-.tf-extra[aria-pressed="true"] { border-color: var(--primary); color: var(--primary); }
+button.tf-extra:hover {
+  border-color: color-mix(in srgb, var(--primary) 40%, var(--card-border));
+  background: var(--tint-blue);
+  color: var(--primary);
+}
+.tf-extra strong { color: var(--text-main); font-family: var(--font-head); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.tf-extra[aria-pressed="true"] { border-color: color-mix(in srgb, var(--primary) 55%, var(--card-border)); background: var(--tint-blue); color: var(--primary); }
 .tf-extra[aria-pressed="true"] strong { color: var(--primary); }
 .tf-extra-static { cursor: default; }
 .tf-extra:disabled { opacity: 0.55; cursor: not-allowed; }
@@ -310,10 +380,11 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
    -------------------------------------------------------------------------- */
 
 .tf-lifecycle {
-  padding: 18px 20px;
+  padding: 20px 22px;
   border: 1px solid var(--card-border);
-  border-radius: var(--radius-lg);
-  background: var(--card-bg);
+  border-radius: var(--tf-radius);
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--primary) 5%, var(--card-bg)), var(--card-bg) 55%);
   box-shadow: var(--shadow-sm);
 }
 
@@ -322,12 +393,13 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
   align-items: flex-start;
   justify-content: space-between;
   gap: 14px;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 .tf-section-head h2 {
   margin: 0;
-  font-size: 15px;
+  font-family: var(--font-head);
+  font-size: 16px;
   letter-spacing: -.2px;
 }
 
@@ -335,7 +407,7 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
   margin: 4px 0 0;
   color: var(--text-muted);
   font-size: 12.5px;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
 .tf-workflow { width: 100%; }
@@ -361,8 +433,8 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
 .tf-workflow-step::after {
   content: "";
   position: absolute;
-  top: 12px;
-  left: 26px;
+  top: 14px;
+  left: 30px;
   right: 4px;
   height: 2px;
   background: var(--card-border);
@@ -381,13 +453,14 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 25px;
-  height: 25px;
+  width: 29px;
+  height: 29px;
   border-radius: 50%;
   border: 2px solid var(--card-border);
   background: var(--card-bg);
   color: var(--text-faint);
-  font-size: 11px;
+  font-family: var(--font-head);
+  font-size: 11.5px;
   font-weight: 700;
 }
 
@@ -421,8 +494,8 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
 }
 
 .tf-workflow-label {
-  font-size: 11.5px;
-  font-weight: 650;
+  font-size: 12px;
+  font-weight: 700;
   line-height: 1.35;
 }
 
@@ -430,7 +503,7 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
   margin-top: 3px;
   color: var(--text-faint);
   font-size: 10.5px;
-  line-height: 1.4;
+  line-height: 1.45;
 }
 
 .tf-workflow-note {
@@ -459,7 +532,7 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
 .tf-register-wrap {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   scroll-margin-top: 18px;
 }
 
@@ -469,17 +542,24 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+  padding: 11px 13px;
+  border: 1px solid var(--card-border);
+  border-radius: var(--tf-radius);
+  background: color-mix(in srgb, var(--card-bg) 88%, transparent);
+  box-shadow: var(--shadow-sm);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
 .tf-search {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 0 11px;
-  min-height: 38px;
+  gap: 8px;
+  padding: 0 12px;
+  min-height: 42px;
   border: 1px solid var(--card-border);
-  border-radius: var(--radius-md);
+  border-radius: 12px;
   background: var(--input-bg, var(--card-bg));
   color: var(--text-faint);
   transition: border-color .14s ease, box-shadow .14s ease;
@@ -498,8 +578,8 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
   background: transparent;
   color: var(--text-main);
   font: inherit;
-  font-size: 13px;
-  padding: 8px 0;
+  font-size: 13.5px;
+  padding: 9px 0;
 }
 
 .tf-toolbar-search { flex: 1 1 380px; max-width: 600px; }
@@ -537,14 +617,14 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
 }
 
 .tf-sort-select select {
-  min-height: 36px;
-  padding: 6px 28px 6px 9px;
+  min-height: 40px;
+  padding: 6px 30px 6px 11px;
   border: 1px solid var(--card-border);
-  border-radius: var(--radius-md);
+  border-radius: 11px;
   background: var(--card-bg);
   color: var(--text-main);
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .tf-icon-btn {
@@ -555,7 +635,7 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
   height: 32px;
   padding: 0;
   border: 1px solid var(--card-border);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--card-bg);
   color: var(--text-muted);
   cursor: pointer;
@@ -564,7 +644,7 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
 
 .tf-icon-btn:hover { border-color: var(--primary); color: var(--primary); }
 .tf-icon-btn-danger:hover { border-color: var(--danger); color: var(--danger); }
-.tf-refresh { width: 36px; height: 36px; }
+.tf-refresh { width: 40px; height: 40px; }
 
 .tf-updating {
   color: var(--text-faint);
@@ -608,10 +688,10 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
 .tf-filter-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
-  padding: 13px;
+  gap: 11px;
+  padding: 15px;
   border: 1px solid var(--card-border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--tf-radius);
   background: var(--card-bg);
   box-shadow: var(--shadow-sm);
 }
@@ -700,7 +780,7 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
 
 .tf-register {
   border: 1px solid var(--card-border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--tf-radius);
   background: var(--card-bg);
   box-shadow: var(--shadow-sm);
   overflow: hidden;
@@ -711,22 +791,47 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
   align-items: flex-start;
   justify-content: space-between;
   gap: 14px;
-  padding: 16px 18px 12px;
+  padding: 20px 22px 16px;
+}
+
+.tf-register-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .tf-register-head h2 {
   margin: 0;
-  font-size: 15px;
-  letter-spacing: -.2px;
+  font-family: var(--font-head);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -.25px;
+}
+
+.tf-register-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border: 1px solid var(--card-border);
+  border-radius: 999px;
+  background: var(--surface-hover);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
 }
 
 .tf-register-head p {
-  margin: 4px 0 0;
+  margin: 5px 0 0;
+  max-width: 660px;
   color: var(--text-muted);
   font-size: 12.5px;
+  line-height: 1.55;
 }
 
-.tf-register-new { flex-shrink: 0; }
+.tf-register-new { flex-shrink: 0; border-radius: 11px; }
 
 .tf-table-wrap {
   overflow-x: auto;
@@ -741,7 +846,7 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
 
 .tf-table th,
 .tf-table td {
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-top: 1px solid var(--card-border);
   text-align: left;
   vertical-align: middle;
@@ -751,17 +856,19 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--card-bg);
+  background: color-mix(in srgb, var(--card-bg) 92%, var(--surface-hover));
   color: var(--text-faint);
   font-size: 10.5px;
-  font-weight: 650;
-  letter-spacing: .2px;
+  font-weight: 700;
+  letter-spacing: .35px;
   text-transform: uppercase;
   white-space: nowrap;
 }
 
-.tf-table tbody tr { transition: background .12s ease; }
-.tf-table tbody tr:hover { background: var(--surface-hover); }
+.tf-table tbody tr { transition: background .14s ease; }
+.tf-table tbody tr:hover {
+  background: color-mix(in srgb, var(--primary) 5%, var(--surface-hover));
+}
 
 .tf-sort {
   display: inline-flex;
@@ -785,19 +892,20 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
 
 .tf-ref {
   display: inline-block;
-  padding: 0;
+  padding: 3px 8px;
   border: 0;
-  background: none;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--primary) 9%, transparent);
   color: var(--primary);
   font: inherit;
-  font-size: 12px;
-  font-weight: 650;
+  font-size: 11.5px;
+  font-weight: 700;
   white-space: nowrap;
   cursor: pointer;
-  border-radius: 4px;
+  transition: background .14s ease;
 }
 
-.tf-ref:hover { text-decoration: underline; }
+.tf-ref:hover { background: color-mix(in srgb, var(--primary) 16%, transparent); }
 
 .tf-doc-count {
   display: inline-flex;
@@ -823,9 +931,10 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
   justify-content: center;
   flex: 0 0 auto;
   border-radius: 50%;
-  background: linear-gradient(135deg, color-mix(in srgb, var(--primary) 22%, var(--card-bg)), color-mix(in srgb, var(--secondary) 18%, var(--card-bg)));
+  background: linear-gradient(135deg, color-mix(in srgb, var(--primary) 24%, var(--card-bg)), color-mix(in srgb, var(--secondary) 20%, var(--card-bg)));
   color: var(--text-main);
-  font-weight: 700;
+  font-weight: 750;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 14%, transparent);
 }
 
 .tf-avatar { width: 42px; height: 42px; font-size: 14px; }
@@ -1065,63 +1174,105 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
    Drawers and dialog content
    -------------------------------------------------------------------------- */
 
-.tf-wizard { display: flex; flex-direction: column; gap: 14px; }
+.tf-wizard { display: flex; flex-direction: column; gap: 16px; }
 
 .tf-wizard-steps {
-  display: flex;
-  align-items: center;
-  gap: 5px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
-  overflow-x: auto;
 }
 
 .tf-wizard-step {
   display: flex;
   align-items: center;
-  gap: 5px;
-  flex: 1 0 auto;
-  padding: 5px 8px;
-  border-radius: 7px;
+  gap: 8px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--card-bg) 72%, transparent);
   color: var(--text-faint);
-  font-size: 11px;
-  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 650;
+  transition: border-color .15s ease, background .15s ease, color .15s ease;
 }
 
 .tf-wizard-step-current {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--card-border));
+  background: var(--tint-blue);
   color: var(--primary);
-  background: color-mix(in srgb, var(--primary) 7%, transparent);
-  font-weight: 650;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 8%, transparent);
 }
 
-.tf-wizard-step-done { color: var(--success); }
+.tf-wizard-step-done {
+  border-color: color-mix(in srgb, var(--success) 32%, var(--card-border));
+  background: var(--tint-green);
+  color: var(--success);
+}
 
 .tf-wizard-step-number {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
-  border: 1px solid currentColor;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border: 0;
   border-radius: 50%;
-  font-size: 10px;
+  background: var(--surface-hover);
+  color: var(--text-muted);
+  font-family: var(--font-head);
+  font-size: 10.5px;
   font-weight: 700;
 }
 
-.tf-wizard-panel { display: flex; flex-direction: column; gap: 12px; }
-.tf-wizard-panel h3 { margin: 0; font-size: 15px; letter-spacing: -.2px; }
+.tf-wizard-step-current .tf-wizard-step-number { background: var(--primary); color: #fff; }
+.tf-wizard-step-done .tf-wizard-step-number { background: var(--success); color: #fff; }
+
+.tf-wizard-step-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tf-wizard-panel { display: flex; flex-direction: column; gap: 13px; }
+.tf-wizard-panel h3 { margin: 0; font-family: var(--font-head); font-size: 18px; letter-spacing: -.25px; }
 .tf-wizard-panel > .tf-muted { margin: -3px 0 0; }
+
+.tf-wizard-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tf-wizard-heading > div { min-width: 0; }
+.tf-wizard-heading p { margin: 4px 0 0; }
+
+.tf-pick-count {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--primary) 30%, var(--card-border));
+  border-radius: 999px;
+  background: var(--tint-blue);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
 
 .tf-inline-error,
 .tf-inline-warning {
-  padding: 8px 10px;
-  border-radius: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--card-border));
   background: color-mix(in srgb, var(--danger) 8%, transparent);
   color: var(--danger);
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
 .tf-inline-warning {
@@ -1134,13 +1285,13 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
 .tf-school-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  max-height: 300px;
+  gap: 6px;
+  max-height: 330px;
   overflow-y: auto;
-  padding: 4px;
+  padding: 6px;
   border: 1px solid var(--card-border);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--card-bg) 70%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-hover) 55%, var(--card-bg));
   scrollbar-width: thin;
 }
 
@@ -1148,49 +1299,92 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
 .tf-school-option {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   width: 100%;
-  padding: 8px;
+  padding: 10px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 11px;
   background: transparent;
   color: var(--text-main);
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background .14s ease, border-color .14s ease;
 }
 
 .tf-student-option:hover,
-.tf-school-option:hover { background: var(--surface-hover); }
-.tf-student-option-active,
-.tf-school-option-active {
-  border-color: color-mix(in srgb, var(--primary) 40%, var(--card-border));
-  background: color-mix(in srgb, var(--primary) 7%, transparent);
+.tf-school-option:hover {
+  border-color: var(--card-border);
+  background: var(--card-bg);
 }
 
-.tf-student-option-blocked { opacity: .78; }
-.tf-student-option-blocked:hover { background: var(--surface-hover); }
+.tf-school-option:hover { border-color: color-mix(in srgb, var(--primary) 30%, var(--card-border)); }
+
+.tf-student-option-active,
+.tf-school-option-active {
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--card-border));
+  background: color-mix(in srgb, var(--primary) 8%, var(--card-bg));
+}
+
+.tf-student-option-active:hover { background: color-mix(in srgb, var(--primary) 11%, var(--card-bg)); }
+.tf-student-option-blocked { opacity: .78; cursor: not-allowed; }
+.tf-student-option-blocked:hover { border-color: transparent; background: transparent; }
+
+.tf-pick-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 19px;
+  height: 19px;
+  border-radius: 6px;
+  border: 1.5px solid color-mix(in srgb, var(--text-faint) 55%, var(--card-border));
+  background: var(--card-bg);
+  color: #fff;
+  transition: background .14s ease, border-color .14s ease;
+}
+
+.tf-student-option-active .tf-pick-box,
+.tf-school-option-active .tf-pick-box,
+.tf-pick-box.is-checked {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: #fff;
+}
+
+.tf-student-option-blocked .tf-pick-box { opacity: .45; }
+
+.tf-pick-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-height: 20px;
+}
+
+.tf-pick-toolbar .tf-link-btn:disabled { opacity: .5; cursor: not-allowed; text-decoration: none; }
 
 .tf-student-option-copy,
 .tf-school-option-copy {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   flex: 1;
   min-width: 0;
 }
 
 .tf-student-option-name,
 .tf-school-option-name {
-  font-size: 12.5px;
-  font-weight: 650;
+  font-size: 13px;
+  font-weight: 700;
   line-height: 1.3;
 }
 
 .tf-student-option-meta {
   color: var(--text-muted);
-  font-size: 10.5px;
-  line-height: 1.35;
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 .tf-student-option-blocked-text {
@@ -1199,35 +1393,130 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
   gap: 4px;
   margin-top: 2px;
   color: var(--warning);
-  font-size: 10px;
-  line-height: 1.35;
+  font-size: 10.5px;
+  line-height: 1.4;
 }
 
 .tf-student-skeleton {
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 9px;
+  padding: 10px;
 }
 .tf-student-skeleton .tf-skel-line { margin: 0; flex: 1; }
+
+.tf-picked {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, var(--card-border));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--primary) 4%, var(--card-bg));
+}
+
+.tf-picked-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tf-picked-head strong { font-size: 12.5px; }
+
+.tf-picked-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 180px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.tf-picked-list li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  background: var(--card-bg);
+}
+
+.tf-picked-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+
+.tf-picked-copy strong {
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tf-picked-copy small {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tf-pick-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.tf-pick-remove:hover { background: var(--tint-red); color: var(--danger); }
+
+.tf-picked-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.tf-picked-note svg { margin-top: 1px; flex: 0 0 auto; color: var(--primary); }
 
 .tf-school-mark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 31px;
-  height: 31px;
+  width: 34px;
+  height: 34px;
   flex: 0 0 auto;
-  border-radius: 8px;
-  background: var(--surface-hover);
-  color: var(--text-muted);
+  border-radius: 10px;
+  background: var(--tint-blue);
+  color: var(--primary);
 }
 
 .tf-selected-card {
-  padding: 11px;
-  border: 1px solid var(--card-border);
-  border-radius: var(--radius-md);
-  background: var(--surface-hover);
+  padding: 13px;
+  border: 1px solid color-mix(in srgb, var(--primary) 18%, var(--card-border));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--primary) 4%, var(--surface-hover));
 }
 
 .tf-selected-head {
@@ -1241,14 +1530,14 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
   min-width: 0;
 }
 
-.tf-selected-head strong { font-size: 12.5px; }
+.tf-selected-head strong { font-size: 13px; }
 
 .tf-selected-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
-  margin-top: 10px;
-  padding-top: 9px;
+  margin-top: 11px;
+  padding-top: 10px;
   border-top: 1px solid var(--card-border);
 }
 
@@ -1274,10 +1563,10 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 2px 6px;
+  padding: 3px 8px;
   border-radius: var(--radius-pill);
-  font-size: 9.5px;
-  font-weight: 650;
+  font-size: 10px;
+  font-weight: 700;
   white-space: nowrap;
 }
 
@@ -1351,6 +1640,129 @@ button.tf-extra:hover { border-color: color-mix(in srgb, var(--primary) 40%, var
 .tf-consequence svg { margin-top: 2px; flex: 0 0 auto; }
 .tf-consequence-info { background: var(--tint-blue); border-color: color-mix(in srgb, var(--primary) 25%, transparent); color: var(--primary); }
 .tf-consequence-warn { background: var(--tint-amber); border-color: color-mix(in srgb, var(--warning) 28%, transparent); color: var(--warning); }
+
+.tf-review-students {
+  padding: 12px;
+  border: 1px solid var(--card-border);
+  border-radius: 13px;
+  background: var(--surface-hover);
+}
+
+.tf-review-students-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.tf-review-students-head strong { color: var(--text-main); font-size: 12.5px; }
+
+.tf-review-student-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 168px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.tf-review-student-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--card-border);
+  border-radius: 9px;
+  background: var(--card-bg);
+}
+
+.tf-review-student-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.tf-review-student-copy strong { font-size: 12px; line-height: 1.3; overflow-wrap: anywhere; }
+.tf-review-student-copy small { color: var(--text-muted); font-size: 10.5px; line-height: 1.35; overflow-wrap: anywhere; }
+
+.tf-result { gap: 14px; }
+.tf-result-hero {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 15px;
+  border: 1px solid color-mix(in srgb, var(--success) 32%, var(--card-border));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--success) 8%, var(--card-bg));
+}
+
+.tf-result-hero-warn {
+  border-color: color-mix(in srgb, var(--warning) 34%, var(--card-border));
+  background: color-mix(in srgb, var(--warning) 8%, var(--card-bg));
+}
+
+.tf-result-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--tint-green);
+  color: var(--success);
+}
+
+.tf-result-hero-warn .tf-result-icon { background: var(--tint-amber); color: var(--warning); }
+.tf-result-hero h3 { margin: 0; font-family: var(--font-head); font-size: 17px; letter-spacing: -.2px; }
+.tf-result-hero p { margin: 4px 0 0; font-size: 12px; line-height: 1.5; }
+
+.tf-result-group h4 {
+  margin: 0 0 7px;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+
+.tf-result-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tf-result-list li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px;
+  border: 1px solid var(--card-border);
+  border-radius: 11px;
+  background: var(--card-bg);
+}
+
+.tf-result-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 23px;
+  height: 23px;
+  border-radius: 50%;
+}
+
+.tf-result-mark.is-ok { background: var(--tint-green); color: var(--success); }
+.tf-result-mark.is-warn { background: var(--tint-amber); color: var(--warning); }
+.tf-result-mark.is-blocked { background: var(--tint-red); color: var(--danger); }
+
+.tf-result-copy { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+.tf-result-copy strong { font-size: 12.5px; line-height: 1.3; overflow-wrap: anywhere; }
+.tf-result-copy small { color: var(--text-muted); font-size: 10.5px; line-height: 1.4; overflow-wrap: anywhere; }
 
 .tf-wizard-footer,
 .tf-dialog-actions,
