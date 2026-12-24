@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import BnexusChat, { Block } from './BnexusChat';
 import api from '../api';
 
@@ -82,6 +82,38 @@ describe('BnexusChat block rendering', () => {
     expect(text).toContain('5 (male 2, female 3)');
     expect(text).toContain('6 (male 3, female 3)');
     expect(text).not.toContain('[object Object]');
+  });
+
+  it('jumps to the latest message when a history conversation is opened', () => {
+    localStorage.setItem('bnexus_history_test_scroll_admin_1', JSON.stringify({
+      current: 'new-thread',
+      conversations: [
+        {
+          id: 'new-thread',
+          title: 'Newer thread',
+          messages: [{ role: 'user', content: 'New question' }]
+        },
+        {
+          id: 'old-thread',
+          title: 'Older thread',
+          messages: [
+            { role: 'user', content: 'Old question' },
+            { role: 'assistant', content: 'Old answer' }
+          ]
+        }
+      ]
+    }));
+
+    const { container } = render(<BnexusChat keyPrefix="test_scroll_admin_1" />);
+    const chat = container.querySelector('.bnexus-chat');
+    const scrollTo = vi.fn();
+    chat.scrollTo = scrollTo;
+    Object.defineProperty(chat, 'scrollHeight', { configurable: true, value: 1200 });
+
+    fireEvent.click(screen.getByText('Older thread'));
+
+    expect(screen.getByText('Old answer')).toBeTruthy();
+    expect(scrollTo).toHaveBeenCalledWith({ top: 1200, behavior: 'auto' });
   });
 
   it('safely renders arbitrary object values in every block slot', () => {

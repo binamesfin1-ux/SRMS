@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import api from '../api';
 import AiSendButton from './AiSendButton';
 import useVoiceSession from './useVoiceSession';
@@ -122,6 +122,10 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
   const [insights, setInsights] = useState([]);
   const [acting, setActing] = useState(null);
   const [streaming, setStreaming] = useState(null);
+  // Incremented when a history item is clicked even if it is already active, so
+  // reopening a thread always jumps to its latest message.
+  const [scrollSignal, setScrollSignal] = useState(0);
+  const chatRef = useRef(null);
   // The server's process steps ("Understanding request…", "Answering…") played as
   // an animation while the model starts generating — shown only before the first
   // token streams, never again after a finished answer.
@@ -252,6 +256,25 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
       .catch(() => {});
   };
 
+  // Opening a saved conversation (or adding an exchange) must land on the
+  // latest message at the bottom of the thread, never on the oldest one.
+  useLayoutEffect(() => {
+    const el = chatRef.current;
+    if (!el) return;
+    // The chat surface uses CSS `scroll-behavior: smooth`; override it briefly
+    // so opening a long saved thread lands at the end immediately instead of
+    // animating (or stalling) through thousands of pixels.
+    const previousBehavior = el.style.scrollBehavior;
+    el.style.scrollBehavior = 'auto';
+    try {
+      if (typeof el.scrollTo === 'function') el.scrollTo({ top: el.scrollHeight, behavior: 'auto' });
+      else el.scrollTop = el.scrollHeight;
+    } finally {
+      if (previousBehavior) el.style.scrollBehavior = previousBehavior;
+      else el.style.removeProperty('scroll-behavior');
+    }
+  }, [convId, messages, scrollSignal]);
+
   // Switch to another stored conversation.
   const openConversation = (id) => {
     if (isBusy) return;
@@ -259,6 +282,7 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
     if (!conv) return;
     setConvId(id);
     setMessages(conv.messages);
+    setScrollSignal(n => n + 1);
     stopSteps();
     setSteps(null);
   };
@@ -617,7 +641,7 @@ export default function BnexusChat({ keyPrefix, userType = 'admin', model = '', 
       </aside>
 
       <main className="bnexus-main">
-        <div className="bnexus-chat">
+        <div className="bnexus-chat" ref={chatRef}>
           {messages.length === 0 && (
             <div className="bnexus-empty text-center">
               <div className="bnexus-n" style={{ width: 60, height: 60, fontSize: 28 }}>N</div>
