@@ -651,6 +651,15 @@ export default function AnalyticsReport() {
 
   // ---------- improvement trends ----------
   const gradeMoves = (trends.gradesMoving || []).filter(g => g.trend != null);
+  const movementRows = [...gradeMoves]
+    .sort((a, b) => Number(a.grade) - Number(b.grade))
+    .map(g => ({
+      key: `g${g.grade}`,
+      label: `Grade ${g.grade}`,
+      value: g.trend,
+      from: g.sem1Average,
+      to: g.sem2Average
+    }));
   const bestMove = gradeMoves.reduce((best, g) => (best == null || g.trend > best.trend ? g : best), null);
   const worstMove = gradeMoves.reduce((worst, g) => (worst == null || g.trend < worst.trend ? g : worst), null);
   const improvedGrades = gradeMoves.filter(g => g.trend > 0).length;
@@ -1131,16 +1140,8 @@ export default function AnalyticsReport() {
               </div>
             </article>
             <div className="ar-two-col ar-trend-grid">
-              <ChartCard title="Movement by grade" note="Change in grade average from semester 1 to 2">
-                {() => (
-                  <DivergingBars
-                    rows={gradeMoves.map(g => ({
-                      key: `g${g.grade}`,
-                      label: `Grade ${g.grade}`,
-                      value: g.trend
-                    }))}
-                  />
-                )}
+              <ChartCard title="Movement by grade" note="Average change between semester 1 and 2 · green improved, red declined">
+                {() => <DivergingBars rows={movementRows} />}
               </ChartCard>
               <article className="ar-card ar-movers-card">
                 <div className="ar-card-head">

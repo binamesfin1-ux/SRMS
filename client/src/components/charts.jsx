@@ -11,7 +11,6 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 
-const AXIS_TEXT = 'var(--text-muted)';
 const GRID_LINE = 'var(--divider)';
 
 function pctOf(value, total) {
@@ -218,43 +217,53 @@ export function DivergingBars({ rows, valueSuffix = ' pts' }) {
   const data = (rows || []).filter(r => r.value != null);
   if (!data.length) return <div className="empty">Not enough data for a trend yet — both semesters must have marks.</div>;
   const extent = Math.max(1, ...data.map(r => Math.abs(r.value)));
-  const W = 100;
-  const H = Math.max(60, data.length * 9 + 10);
-  const mid = W / 2;
-  const rowH = (H - 8) / data.length;
+  const unit = String(valueSuffix || '').trim();
+  const unitText = unit ? ` ${unit}` : '';
 
+  // HTML bars rather than a stretched SVG: labels stay a real font size and
+  // every grade gets its own readable line with the zero point in the middle.
   return (
-    <div className="viz-chart-scroll">
-      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="viz-diverge" style={{ height: H * 2.2 }} role="img">
-        <line x1={mid} x2={mid} y1={2} y2={H - 4} stroke={AXIS_TEXT} strokeWidth="0.5" strokeDasharray="1.5 1.5" />
-        <text x={mid} y={H - 1} textAnchor="middle" className="viz-axis">no change</text>
-        {data.map((r, i) => {
-          const w = (Math.abs(r.value) / extent) * (mid - 4);
-          const x = r.value >= 0 ? mid : mid - w;
-          const y = 3 + i * rowH;
-          const color = r.value >= 0 ? 'var(--accent)' : 'var(--danger)';
+    <div className="viz-diverge" role="group" aria-label="Movement between semesters">
+      <div className="viz-diverge-legend" aria-hidden="true">
+        <span className="is-down">← Declined</span>
+        <span className="viz-diverge-note">Average score change{unitText ? ` (${unit})` : ''}</span>
+        <span className="is-up">Improved →</span>
+      </div>
+      <div className="viz-diverge-rows">
+        {data.map(r => {
+          const tone = r.value > 0 ? 'is-up' : r.value < 0 ? 'is-down' : 'is-flat';
+          const magnitude = Math.abs(r.value);
+          const width = magnitude === 0 ? 0 : Math.max(1.5, (magnitude / extent) * 50);
+          const delta = `${r.value > 0 ? '+' : ''}${fmt(r.value)}${unitText}`;
+          const range = r.from != null && r.to != null ? `${fmt(r.from)} → ${fmt(r.to)}` : '';
+          const direction = r.value > 0 ? 'up' : r.value < 0 ? 'down' : 'unchanged';
+          const aria = `${r.label}: ${range ? `${range} average, ` : ''}${direction} ${fmt(magnitude)}${unitText}`;
           return (
-            <g key={r.key}>
-              <rect
-                x={x} y={y + rowH * 0.18} width={Math.max(0.5, w)} height={rowH * 0.5}
-                fill={color} rx="0.6"
-              >
-                <title>{`${r.label}: ${r.value > 0 ? '+' : ''}${fmt(r.value)}${valueSuffix}`}</title>
-              </rect>
-              <text
-                x={r.value >= 0 ? x + w + 1.5 : x - 1.5}
-                y={y + rowH * 0.43}
-                textAnchor={r.value >= 0 ? 'start' : 'end'}
-                dominantBaseline="central"
-                className="viz-bar-value"
-              >
-                {r.value > 0 ? '+' : ''}{fmt(r.value)}
-              </text>
-              <text x={mid} y={y + rowH * 0.93} textAnchor="middle" className="viz-axis-sub">{r.label}</text>
-            </g>
+            <div className="viz-diverge-row" key={r.key}>
+              <span className="viz-diverge-label">{r.label}</span>
+              <div className="viz-diverge-track" role="img" aria-label={aria}>
+                <span className="viz-diverge-half is-down" aria-hidden="true" />
+                <span className="viz-diverge-half is-up" aria-hidden="true" />
+                <span className="viz-diverge-axis" aria-hidden="true" />
+                {magnitude > 0 && (
+                  <span
+                    className={`viz-diverge-bar ${tone}`}
+                    style={{
+                      width: `${width}%`,
+                      ...(r.value > 0 ? { left: '50%' } : { right: '50%' })
+                    }}
+                    aria-hidden="true"
+                  />
+                )}
+              </div>
+              <span className={`viz-diverge-value ${tone}`}>
+                <strong>{delta}</strong>
+                {range && <small>{range}</small>}
+              </span>
+            </div>
           );
         })}
-      </svg>
+      </div>
     </div>
   );
 }

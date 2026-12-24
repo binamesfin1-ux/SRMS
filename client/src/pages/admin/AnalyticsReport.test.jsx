@@ -150,6 +150,17 @@ describe('Analytics report improvement trends', () => {
     // The foot reports both directions by grade, not just the net number.
     expect(screen.getByText(/grades? improved/)).toBeTruthy();
     expect(screen.getByText('declined').closest('.ar-down').textContent).toBe('1 declined');
+
+    // Movement by grade reads clearly as one row per grade, with the semester
+    // averages and signed point change spelled out rather than drawn as a
+    // compressed horizontal sketch.
+    const grade9 = screen.getByRole('img', { name: 'Grade 9: 60 → 64.5 average, up 4.5 pts' });
+    const grade10 = screen.getByRole('img', { name: 'Grade 10: 66 → 63.5 average, down 2.5 pts' });
+    expect(grade9.compareDocumentPosition(grade10) & 4).toBeTruthy();
+    expect(screen.getByText('+4.5 pts')).toBeTruthy();
+    expect(screen.getByText('-2.5 pts')).toBeTruthy();
+    expect(screen.getByText('60 → 64.5')).toBeTruthy();
+    expect(screen.getByText('66 → 63.5')).toBeTruthy();
   });
 });
 
