@@ -309,7 +309,7 @@ router.put('/recovery', passwordChangeLimiter, requireAnyAuthenticated, async (r
           updatedAt: new Date()
         }
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     );
     // A live challenge created against the old questions must not complete.
     const { RecoveryChallenge } = require('../models');

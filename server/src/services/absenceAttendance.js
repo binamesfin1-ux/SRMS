@@ -165,7 +165,7 @@ async function applyApprovedLeave({ schoolId, studentId, request, actorType, act
               )
             }
           },
-          { upsert: true, new: true, setDefaultsOnInsert: true }
+          { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
         );
         appliedDates.push(date);
       } catch (err) {
@@ -226,7 +226,7 @@ async function applyApprovedLeave({ schoolId, studentId, request, actorType, act
             )
           }
         },
-        { new: true }
+        { returnDocument: 'after' }
       );
       if (updated) appliedDates.push(date);
       else conflicts.push({ date, previousStatus: 'absent', action: 'concurrent_update' });
@@ -319,7 +319,7 @@ async function applyApprovedExplanation({ schoolId, studentId, request, actorTyp
           )
         }
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     if (updated) appliedDates.push(date);

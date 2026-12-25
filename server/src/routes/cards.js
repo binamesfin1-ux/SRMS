@@ -311,7 +311,7 @@ router.post('/cards/:cardId/replace', requireAdmin, requirePermission(PERMISSION
           $set: { status: 'revoked', reason, updatedAt: now },
           $push: { history: { event: 'replaced', at: now, by: actorName(req), reason } }
         },
-        { new: true }
+        { returnDocument: 'after' }
       );
       if (!revoked) return res.status(409).json({ error: 'This card was just replaced. Refresh and try again.' });
       sourceCard = revoked;

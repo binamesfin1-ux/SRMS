@@ -89,7 +89,7 @@ async function nextReference(year = new Date().getFullYear()) {
   const counter = await Sequence.findOneAndUpdate(
     { _id: `transfer-${year}` },
     { $inc: { seq: 1 } },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: 'after' }
   );
   return `TRF-${year}-${String(counter.seq).padStart(5, '0')}`;
 }

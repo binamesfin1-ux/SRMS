@@ -968,7 +968,7 @@ router.post('/:id/decision', requireAdmin, async (req, res) => {
     const updated = await AbsenceRequest.findOneAndUpdate(
       { _id: request._id, schoolId: req.session.school_id, status: 'pending_approval' },
       { $set: update },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!updated) {
       return res.status(400).json({ error: 'This request was already decided. Refresh to see the outcome.' });

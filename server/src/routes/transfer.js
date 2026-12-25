@@ -1516,7 +1516,7 @@ router.post('/:id/decision', requireAdmin, async (req, res) => {
           }
         }
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!transfer) {
       return res.status(409).json({ error: 'This request has already been decided.', code: 'invalid_state' });
@@ -1626,7 +1626,7 @@ router.post('/:id/accept', requireAdmin, async (req, res) => {
             }
           }
         },
-        { new: true }
+        { returnDocument: 'after' }
       );
       if (!transfer) {
         return res.status(409).json({ error: 'This request is no longer awaiting the receiving school.', code: 'invalid_state' });
@@ -1677,7 +1677,7 @@ router.post('/:id/accept', requireAdmin, async (req, res) => {
           processingError: ''
         }
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!claimed) {
       return res.status(409).json({ error: 'This transfer is already being processed.', code: 'processing' });
@@ -1737,7 +1737,7 @@ router.post('/:id/retry', requireAdmin, async (req, res) => {
           }
         }
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!claimed) {
       return res.status(409).json({ error: 'This transfer is already being processed.', code: 'processing' });
@@ -1803,7 +1803,7 @@ router.post('/:id/request-info', requireAdmin, async (req, res) => {
           }
         }
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!transfer) {
       return res.status(409).json({ error: 'This request is no longer awaiting the receiving school.', code: 'invalid_state' });
@@ -1871,7 +1871,7 @@ router.post('/:id/respond-info', requireAdmin, async (req, res) => {
           }
         }
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!transfer) {
       return res.status(409).json({ error: 'This information request is already resolved.', code: 'invalid_state' });
@@ -1960,7 +1960,7 @@ router.post('/:id/cancel', requireAdmin, async (req, res) => {
           }
         }
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!transfer) {
       return res.status(409).json({ error: 'This transfer changed while you were cancelling it.', code: 'invalid_state' });
