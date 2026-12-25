@@ -2,12 +2,12 @@ import Icon from '../Icon';
 import { DIFFICULTIES, STYLES } from './studioUtils';
 
 const TOOLS = [
-  { key: 'quiz', icon: 'clipboardList', label: 'Quiz Generator' },
-  { key: 'explain_mistake', icon: 'alertCircle', label: 'Explain My Mistake' },
-  { key: 'summarize', icon: 'fileText', label: 'Summarize' },
+  { key: 'quiz', icon: 'clipboardList', label: 'Quiz' },
+  { key: 'explain_mistake', icon: 'alertCircle', label: 'My mistake' },
+  { key: 'summarize', icon: 'fileText', label: 'Summarise' },
   { key: 'flashcards', icon: 'layers', label: 'Flashcards' },
-  { key: 'exam_plan', icon: 'calendar', label: 'Exam Coach' },
-  { key: 'study_session', icon: 'activity', label: 'Study Coach' }
+  { key: 'exam_plan', icon: 'calendar', label: 'Exam coach' },
+  { key: 'study_session', icon: 'activity', label: 'Study coach' }
 ];
 
 const KIND_ICON = {
@@ -27,63 +27,73 @@ function Section({ title, action, children }) {
   );
 }
 
-// Right-hand panel: the learning context that shapes requests, the tool
-// launcher, the saved library and insights drawn from real activity.
+// Right-hand "Study kit": a short set of preferences that shape tutor replies,
+// quick access to every learning tool, and the student's saved library and
+// activity summary. Hidden by default so the workspace stays focused.
 export default function ContextPanel({
-  open, context, subject, onSubject, grade, onGrade, topic, onTopic,
+  open, context, topic, onTopic, grade, onGrade,
   difficulty, onDifficulty, style, onStyle, onTool,
   saved, onOpenSaved, onDeleteSaved, insights, onClose
 }) {
-  const subjects = context?.subjects || [];
   const student = context?.student;
 
   return (
-    <aside className={`studio-panel${open ? ' is-open' : ''}`} aria-label="Learning context">
-      <div className="studio-panel-head">
-        <h3>Learning Context</h3>
-        <button type="button" className="studio-icon-btn" onClick={onClose} aria-label="Hide panel"><Icon name="x" size={16} /></button>
+    <aside className={`studio-panel${open ? ' is-open' : ''}`} aria-label="Study kit">
+      <div className="studio-panel-head studio-panel-title">
+        <div>
+          <h3>Study kit</h3>
+          <p>Shape your answers, open a tool, find saved work.</p>
+        </div>
+        <button type="button" className="studio-icon-btn" onClick={onClose} aria-label="Hide study kit"><Icon name="x" size={16} /></button>
       </div>
 
       {student && (
         <div className="studio-identity">
           <Icon name="user" size={16} />
-          <span>{student.firstName} {student.lastName}{student.grade ? ` · Grade ${student.grade}` : ''}{student.stream ? ` · ${student.stream}` : ''}</span>
+          <span>{student.name}{student.grade ? ` · Grade ${student.grade}` : ''}{student.stream ? ` · ${student.stream}` : ''}</span>
         </div>
       )}
 
-      <Section title="Study focus">
+      <Section title="How should I explain?">
         <label className="studio-field">
-          <span>Subject</span>
-          {subjects.length ? (
-            <select value={subject} onChange={e => onSubject(e.target.value)}>
-              <option value="">Choose a subject</option>
-              {subjects.map(s => <option key={s.name} value={s.name}>{s.name}</option>)}
-            </select>
-          ) : (
-            <input value={subject} onChange={e => onSubject(e.target.value)} placeholder="e.g. Mathematics" />
-          )}
-        </label>
-        <label className="studio-field">
-          <span>Topic</span>
+          <span>Topic (optional)</span>
           <input value={topic} onChange={e => onTopic(e.target.value)} placeholder="e.g. Fractions" />
         </label>
-        <div className="studio-field-row">
-          <label className="studio-field">
-            <span>Grade</span>
-            <input value={grade} onChange={e => onGrade(e.target.value)} inputMode="numeric" placeholder="—" />
-          </label>
-          <label className="studio-field">
-            <span>Difficulty</span>
-            <select value={difficulty} onChange={e => onDifficulty(e.target.value)}>
-              {DIFFICULTIES.map(d => <option key={d} value={d}>{d}</option>)}
-            </select>
-          </label>
-        </div>
-        <label className="studio-field">
+        <div className="studio-field">
           <span>Explanation style</span>
-          <select value={style} onChange={e => onStyle(e.target.value)}>
-            {STYLES.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
-          </select>
+          <div className="studio-pills" role="group" aria-label="Explanation style">
+            {STYLES.map(s => (
+              <button
+                key={s.value}
+                type="button"
+                className={`studio-pill${style === s.value ? ' is-active' : ''}`}
+                onClick={() => onStyle(s.value)}
+                aria-pressed={style === s.value}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="studio-field">
+          <span>Pace</span>
+          <div className="studio-pills" role="group" aria-label="Difficulty">
+            {DIFFICULTIES.map(d => (
+              <button
+                key={d}
+                type="button"
+                className={`studio-pill${difficulty === d ? ' is-active' : ''}`}
+                onClick={() => onDifficulty(d)}
+                aria-pressed={difficulty === d}
+              >
+                {d}
+              </button>
+            ))}
+          </div>
+        </div>
+        <label className="studio-field studio-field-narrow">
+          <span>Grade</span>
+          <input value={grade} onChange={e => onGrade(e.target.value)} inputMode="numeric" placeholder="e.g. 11" />
         </label>
       </Section>
 
@@ -98,7 +108,7 @@ export default function ContextPanel({
         </div>
       </Section>
 
-      <Section title={`Saved library${saved.length ? ` (${saved.length})` : ''}`}>
+      <Section title={`Saved library${saved.length ? ` · ${saved.length}` : ''}`}>
         {saved.length === 0
           ? <p className="text-muted studio-panel-empty">Answers, summaries, flashcards and plans you save will appear here.</p>
           : (
@@ -119,12 +129,12 @@ export default function ContextPanel({
           )}
       </Section>
 
-      <Section title="Study insights">
+      <Section title="Your activity">
         <div className="studio-insights">
           <div className="studio-insight"><strong>{insights.subjectsStudied}</strong><span>subjects touched</span></div>
-          <div className="studio-insight"><strong>{insights.savedCount}</strong><span>saved items</span></div>
-          <div className="studio-insight"><strong>{insights.quizzes}</strong><span>practice quizzes</span></div>
           <div className="studio-insight"><strong>{insights.messages}</strong><span>questions asked</span></div>
+          <div className="studio-insight"><strong>{insights.quizzes}</strong><span>practice quizzes</span></div>
+          <div className="studio-insight"><strong>{insights.savedCount}</strong><span>saved items</span></div>
         </div>
         {insights.topSubject && <p className="studio-insight-note">Most active: <strong>{insights.topSubject}</strong></p>}
       </Section>

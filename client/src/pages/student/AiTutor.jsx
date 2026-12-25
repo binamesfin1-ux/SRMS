@@ -13,7 +13,7 @@ import MessageBubble from '../../components/studio/MessageBubble';
 import Composer from '../../components/studio/Composer';
 import SuggestedPrompts from '../../components/studio/SuggestedPrompts';
 import ToolModal from '../../components/studio/ToolModal';
-import { loadStudio, persistStudio, statusMeta, styleToRequest } from '../../components/studio/studioUtils';
+import { loadStudio, persistStudio, statusMeta, styleToRequest, STYLES } from '../../components/studio/studioUtils';
 import '../pages.css';
 import '../../components/studio/studio.css';
 
@@ -64,10 +64,7 @@ export default function AiTutor() {
   const [statusChecking, setStatusChecking] = useState(true);
 
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [panelOpen, setPanelOpen] = useState(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return false;
-    return window.matchMedia('(min-width: 1181px)').matches;
-  });
+  const [panelOpen, setPanelOpen] = useState(false);
   const [tool, setTool] = useState(null);
   const [viewingSaved, setViewingSaved] = useState(null);
 
@@ -311,6 +308,7 @@ export default function AiTutor() {
     };
   }, [store.conversations, saved]);
 
+  const subjects = context?.subjects || [];
   const lastAIIndex = (() => { for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === 'ai') return i; return -1; })();
 
   return (
@@ -320,10 +318,7 @@ export default function AiTutor() {
         checking={statusChecking}
         onRetryStatus={loadStatus}
         mode={view}
-        onMode={(m) => { setView(m); setError(''); }}
-        subjects={context?.subjects || []}
-        subject={subject}
-        onSubject={setSubject}
+        onMode={(m) => { setView(m); setError(''); setHistoryOpen(false); }}
         onModel={setModel}
         onToggleHistory={() => setHistoryOpen(o => !o)}
         historyOpen={historyOpen}
@@ -331,12 +326,50 @@ export default function AiTutor() {
         onToggleLibrary={() => setPanelOpen(o => !o)}
         libraryOpen={panelOpen}
         onNewChat={newConversation}
+        studentName={(context?.student?.name || '').trim().split(/\s+/)[0] || ''}
       />
 
       {view === 'chat' ? (
         <BnexusChat userType="student" keyPrefix={keyPrefix} model={model} embedded />
       ) : (
-        <div className={`studio-shell${historyOpen ? ' with-history' : ''}${panelOpen ? ' with-panel' : ''}`}>
+        <>
+          <div className="studio-focus-bar" aria-label="Study focus">
+            <span className="studio-focus-icon"><Icon name="bookOpen" size={15} /></span>
+            <span className="studio-focus-label">Subject</span>
+            {subjects.length ? (
+              <select
+                className="studio-focus-select"
+                value={subject}
+                onChange={e => setSubject(e.target.value)}
+                aria-label="Subject"
+              >
+                <option value="">Pick a subject…</option>
+                {subjects.map(s => <option key={s.name} value={s.name}>{s.name}</option>)}
+              </select>
+            ) : (
+              <input
+                className="studio-focus-select"
+                value={subject}
+                onChange={e => setSubject(e.target.value)}
+                placeholder="e.g. Mathematics"
+                aria-label="Subject"
+              />
+            )}
+            {topic.trim() && <span className="studio-chip studio-chip-soft">Topic: {topic.trim()}</span>}
+            {style !== 'step' && <span className="studio-chip studio-chip-soft">{STYLES.find(x => x.value === style)?.label || STYLES[0].label}</span>}
+            <span className="studio-focus-spacer" />
+            <button
+              type="button"
+              className={`studio-focus-settings${panelOpen ? ' is-active' : ''}`}
+              onClick={() => setPanelOpen(o => !o)}
+              aria-pressed={panelOpen}
+              title="Topic, explanation style, tools and saved work"
+            >
+              <Icon name="settings" size={14} /> Study settings
+            </button>
+          </div>
+
+          <div className={`studio-shell${historyOpen ? ' with-history' : ''}${panelOpen ? ' with-panel' : ''}`}>
           <HistorySidebar
             open={historyOpen}
             conversations={store.conversations}
@@ -353,9 +386,13 @@ export default function AiTutor() {
               {messages.length === 0 && !streamingText && (
                 <div className="studio-welcome">
                   <div className="studio-welcome-head">
-                    <span className="studio-logo studio-logo-lg" aria-hidden="true">N</span>
-                    <h2>How can I help you learn today?</h2>
-                    <p>Pick a starting point below, or type your own question. Set your subject on the right for sharper answers.</p>
+                    <span className="studio-welcome-badge" aria-hidden="true"><Icon name="sparkles" size={20} /></span>
+                    <h2>What would you like to understand today?</h2>
+                    <p>
+                      {subject.trim()
+                        ? `You're studying ${subject.trim()}. Pick a starting point, or type your own question below.`
+                        : 'Pick a starting point below, or type your own question. Choose a subject to get sharper answers.'}
+                    </p>
                   </div>
                   <SuggestedPrompts subject={subject} onPrompt={(p) => { setQuestion(p); composerFocusRef.current?.(); }} onTool={setTool} />
                 </div>
@@ -409,8 +446,6 @@ export default function AiTutor() {
           <ContextPanel
             open={panelOpen}
             context={context}
-            subject={subject}
-            onSubject={setSubject}
             grade={grade}
             onGrade={setGrade}
             topic={topic}
@@ -426,7 +461,8 @@ export default function AiTutor() {
             insights={insights}
             onClose={() => setPanelOpen(false)}
           />
-        </div>
+          </div>
+        </>
       )}
 
       <ToolModal
