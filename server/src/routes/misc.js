@@ -1,9 +1,18 @@
 const express = require('express');
 const router = express.Router();
-const { translateText, ollamaHealthCheck, publicHealthMessage, generateStudyPlan, getUserPreferredModel } = require('../services/ai');
+const { translateText, ollamaHealthCheck, publicHealthMessage, getUserPreferredModel } = require('../services/ai');
 const { StudyPlan } = require('../models');
 const { requireStudent } = require('../middleware/auth');
 const { isStaleGeneration, STALE_MESSAGE } = require('../services/staleJobs');
+const {
+  normalizeStudyPlanDetails,
+  buildPlanNotes,
+  generateStructuredStudyPlan
+} = require('../services/studyPlanner');
+
+function cleanModel(value) {
+  return typeof value === 'string' ? value.trim().slice(0, 120) : '';
+}
 
 // A plan still "generating" past the model timeout is a dead background job
 // (process restart / crash). Mark it failed so the client stops polling.
@@ -20,31 +29,60 @@ async function failStaleStudyPlans(plans) {
 // Study planner: kicks off background generation and saves to the DB so the plan
 // survives refresh/navigation. The client polls GET /study-planner/plans.
 router.post('/study-planner/generate', requireStudent, async (req, res) => {
-  const { subjects, days, difficulty, title } = req.body;
+  const body = req.body || {};
   const { school_id, student_id } = req.session;
   try {
-    if (!subjects || subjects.length === 0) return res.status(400).json({ error: 'No subjects.' });
-    const model = (await getUserPreferredModel(req.session)) || undefined;
+    const details = normalizeStudyPlanDetails({
+      ...body,
+      grade: req.student?.grade,
+      stream: req.student?.stream || ''
+    });
+    if (details.error) return res.status(400).json({ error: details.error });
+
+    const model = cleanModel(body.model) || (await getUserPreferredModel(req.session)) || undefined;
+    const health = await ollamaHealthCheck(model);
+    if (!health.online || !health.hasModel) {
+      return res.status(503).json({ error: publicHealthMessage(health), aiOffline: true });
+    }
+
     const plan = await StudyPlan.create({
       schoolId: school_id,
       studentId: student_id,
-      title: title || `Study Plan (${new Date().toLocaleDateString()})`,
-      subjects: subjects.map(s => ({ name: s.name, isEes: !!s.isEes })),
-      days: Number(days) || 14,
-      difficulty: difficulty || 'medium',
+      title: details.title || `Study plan (${details.days} days)`,
+      subjects: details.subjects,
+      days: details.days,
+      difficulty: details.difficulty,
+      notes: buildPlanNotes(details, '', []),
+      startDate: details.startDate,
+      endDate: details.endDate,
+      source: 'manual',
       status: 'generating'
     });
-    // fire-and-forget background generation; never blocks the request
+
+    // Fire-and-forget background generation; never blocks the request. The
+    // plan is persisted first so it survives refresh/navigation while the
+    // selected model works.
     (async () => {
       try {
-        const html = await generateStudyPlan({ subjects, days: Number(days) || 14, difficulty: difficulty || 'medium', model });
-        if (!html) throw new Error('Failed to generate study plan.');
-        await StudyPlan.updateOne({ _id: plan._id }, { status: 'ready', html });
+        const generated = await generateStructuredStudyPlan(details, model);
+        if (!generated.ok) throw new Error(generated.error || 'Failed to generate study plan.');
+        const built = generated.plan;
+        await StudyPlan.updateOne({ _id: plan._id }, {
+          status: 'ready',
+          title: details.title || built.title || plan.title,
+          items: built.items,
+          html: built.html,
+          notes: built.notes
+        });
       } catch (e) {
-        await StudyPlan.updateOne({ _id: plan._id }, { status: 'failed', error: e.message || 'Generation failed' });
+        await StudyPlan.updateOne(
+          { _id: plan._id },
+          { status: 'failed', error: String(e.message || 'Generation failed').slice(0, 500) }
+        );
       }
     })();
-    res.json({ planId: String(plan._id), status: 'generating' });
+
+    res.json({ planId: String(plan._id), status: 'generating', model: model || null });
   } catch (err) {
     console.error('[misc.js] study planner start error:', err);
     res.status(500).json({ error: 'Server error' });
@@ -55,7 +93,7 @@ router.post('/study-planner/generate', requireStudent, async (req, res) => {
 router.get('/study-planner/plans', requireStudent, async (req, res) => {
   const { school_id, student_id } = req.session;
   try {
-    const plans = await StudyPlan.find({ schoolId: school_id, studentId: student_id })      .sort({ createdAt: -1 });
+    const plans = await StudyPlan.find({ schoolId: school_id, studentId: student_id }).sort({ createdAt: -1 });
     await failStaleStudyPlans(plans);
     res.json({ plans });
   } catch  {
@@ -113,15 +151,20 @@ router.get('/study-planner/:id/download', requireStudent, async (req, res) => {
 
 // Backwards-compatible immediate generate (used before async UI).
 router.post('/study-planner', requireStudent, async (req, res) => {
-  const { subjects, days, difficulty } = req.body;
+  const body = req.body || {};
   try {
-    if (!subjects || subjects.length === 0) return res.status(400).json({ error: 'No subjects.' });
-    const model = (await getUserPreferredModel(req.session)) || undefined;
-    const table = await generateStudyPlan({ subjects, days: days || 14, difficulty: difficulty || 'medium', model });
-    if (!table) {
-      return res.status(500).json({ error: 'Failed to generate study plan. BnexusAI may be unavailable.' });
+    const details = normalizeStudyPlanDetails({
+      ...body,
+      grade: req.student?.grade,
+      stream: req.student?.stream || ''
+    });
+    if (details.error) return res.status(400).json({ error: details.error });
+    const model = cleanModel(body.model) || (await getUserPreferredModel(req.session)) || undefined;
+    const generated = await generateStructuredStudyPlan(details, model);
+    if (!generated.ok) {
+      return res.status(503).json({ error: generated.error || 'Failed to generate study plan. BnexusAI may be unavailable.' });
     }
-    res.json({ table });
+    res.json({ table: generated.plan.html, plan: generated.plan });
   } catch  {
     res.status(500).json({ error: 'Server error' });
   }

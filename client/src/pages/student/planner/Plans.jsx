@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Icon from '../../../components/Icon';
+import ModelSelector from '../../../components/ModelSelector';
 import { Spinner } from '../../../components/ui/States';
 import { sanitizeHtml } from '../../../utils/sanitizeHtml';
 import { Bar, SectionEmpty, goalSubjectName, fmtDate, relativeDay } from './shared';
@@ -43,25 +44,86 @@ function planSubjects(plan) {
   return names.length ? names.join(', ') : 'No subjects set';
 }
 
+const WEEKDAYS = [
+  { value: 0, label: 'Sun' },
+  { value: 1, label: 'Mon' },
+  { value: 2, label: 'Tue' },
+  { value: 3, label: 'Wed' },
+  { value: 4, label: 'Thu' },
+  { value: 5, label: 'Fri' },
+  { value: 6, label: 'Sat' }
+];
+
+function todayInput() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 export default function Plans({
   plans, loading, activeId, active, onSelect, subjects,
   onNew, onEdit, onDuplicate, onArchive, onDelete, onToggleSession, onAddSession,
-  onGenerate, generating, genError
+  onGenerate, generating, genError, model, onModelChange
 }) {
   const [showAi, setShowAi] = useState(false);
   const [subjRows, setSubjRows] = useState([{ name: '', isEes: false }]);
+  const [aiTitle, setAiTitle] = useState('');
   const [days, setDays] = useState(30);
   const [difficulty, setDifficulty] = useState('medium');
+  const [goal, setGoal] = useState('');
+  const [focusAreas, setFocusAreas] = useState('');
+  const [examDate, setExamDate] = useState('');
+  const [startDate, setStartDate] = useState(todayInput);
+  const [dailyMinutes, setDailyMinutes] = useState(120);
+  const [sessionLength, setSessionLength] = useState(45);
+  const [preferredStartTime, setPreferredStartTime] = useState('16:00');
+  const [studyDays, setStudyDays] = useState([0, 1, 2, 3, 4, 5, 6]);
+  const [notes, setNotes] = useState('');
+  const [localError, setLocalError] = useState('');
+  const [prefilled, setPrefilled] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [newSession, setNewSession] = useState({ title: '', dueDate: '', startTime: '', endTime: '', durationMinutes: 30 });
 
+  // Offer the student's real subjects the first time they open the AI form, so
+  // they do not have to retype what EduOS already knows.
+  useEffect(() => {
+    if (!showAi || prefilled) return;
+    const names = (subjects || []).map(s => ({ name: s.name || '', isEes: !!(s.isEes || s.ees) })).filter(s => s.name);
+    if (!names.length) return;
+    if (subjRows.some(r => r.name.trim())) {
+      setPrefilled(true);
+      return;
+    }
+    setSubjRows(names);
+    setPrefilled(true);
+  }, [showAi, prefilled, subjects, subjRows]);
+
   const addRow = () => setSubjRows(prev => [...prev, { name: '', isEes: false }]);
   const setRow = (i, patch) => setSubjRows(prev => prev.map((r, idx) => idx === i ? { ...r, ...patch } : r));
+  const toggleDay = (day) => setStudyDays(prev => prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day].sort((a, b) => a - b));
 
   const generate = () => {
+    setLocalError('');
     const valid = subjRows.filter(r => r.name.trim());
-    if (!valid.length) return;
-    onGenerate({ subjects: valid.map(r => ({ name: r.name.trim(), isEes: r.isEes })), days: Number(days) || 30, difficulty });
+    if (!valid.length) { setLocalError('Add at least one subject so BnexusAI knows what to plan.'); return; }
+    if (!goal.trim()) { setLocalError('Tell BnexusAI your goal — for example, “prepare for my maths midterm”.'); return; }
+    if (!studyDays.length) { setLocalError('Choose at least one study day.'); return; }
+    const payload = {
+      title: aiTitle.trim() || undefined,
+      subjects: valid.map(r => ({ name: r.name.trim(), isEes: r.isEes })),
+      days: Number(days) || 30,
+      difficulty,
+      goal: goal.trim(),
+      focusAreas: focusAreas.trim(),
+      examDate: examDate || undefined,
+      startDate: startDate || undefined,
+      dailyMinutes: Number(dailyMinutes) || 120,
+      sessionLength: Number(sessionLength) || 45,
+      preferredStartTime: preferredStartTime || '16:00',
+      studyDays,
+      notes: notes.trim(),
+      model: model || undefined
+    };
+    onGenerate(payload);
   };
 
   const addSession = () => {
@@ -92,47 +154,131 @@ export default function Plans({
           <div className="ap-card-head">
             <div>
               <h3 className="ap-card-title"><Icon name="sparkles" size={17} /> Generate a plan with BnexusAI</h3>
-              <p className="ap-card-sub">Give it the subjects and a time frame; it drafts sessions you can edit afterwards.</p>
+              <p className="ap-card-sub">Tell it what you are aiming for, what feels hard, and when you can study. It builds real sessions from these details — you can edit or tick them off afterwards.</p>
             </div>
           </div>
-          <div className="flex flex-col gap-2">
-            {subjRows.map((r, i) => (
-              <div key={i} className="flex flex-wrap gap-2 items-center">
-                <input placeholder={`Subject ${i + 1}`} value={r.name} onChange={e => setRow(i, { name: e.target.value })} style={{ flex: 1, minWidth: 160 }} />
-                <label className="ap-check" style={{ whiteSpace: 'nowrap' }}>
-                  <input type="checkbox" checked={r.isEes} onChange={e => setRow(i, { isEes: e.target.checked })} />
-                  Decisive
-                </label>
-                {subjRows.length > 1 && (
-                  <button type="button" className="ap-icon-btn" onClick={() => setSubjRows(prev => prev.filter((_, idx) => idx !== i))} aria-label="Remove subject">
-                    <Icon name="trash" size={15} />
-                  </button>
-                )}
+
+          <div className="ap-form">
+            <div className="ap-field">
+              <label>Subjects</label>
+              <span className="ap-help">Pick the subjects to include. Mark Decisive subjects to give them extra revision time.</span>
+              <div className="flex flex-col gap-2" style={{ marginTop: 4 }}>
+                {subjRows.map((r, i) => (
+                  <div key={i} className="flex flex-wrap gap-2 items-center">
+                    <input value={r.name} onChange={e => setRow(i, { name: e.target.value })} placeholder={`Subject ${i + 1}`} aria-label={`Subject ${i + 1}`} style={{ flex: 1, minWidth: 160 }} />
+                    <label className="ap-check" style={{ whiteSpace: 'nowrap' }}>
+                      <input type="checkbox" checked={r.isEes} onChange={e => setRow(i, { isEes: e.target.checked })} />
+                      Decisive
+                    </label>
+                    {subjRows.length > 1 && (
+                      <button type="button" className="ap-icon-btn" onClick={() => setSubjRows(prev => prev.filter((_, idx) => idx !== i))} aria-label="Remove subject">
+                        <Icon name="trash" size={15} />
+                      </button>
+                    )}
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-          <button type="button" className="btn btn-ghost btn-sm" style={{ alignSelf: 'flex-start', marginTop: 8 }} onClick={addRow}>
-            <Icon name="plus" size={14} /> Add subject
-          </button>
-          <div className="ap-form-row" style={{ marginTop: 12, alignItems: 'end' }}>
-            <div className="ap-field">
-              <label htmlFor="ap-gen-days">Study days</label>
-              <input id="ap-gen-days" type="number" min={1} max={90} value={days} onChange={e => setDays(e.target.value)} />
+              <button type="button" className="btn btn-ghost btn-sm" style={{ alignSelf: 'flex-start', marginTop: 4 }} onClick={addRow}>
+                <Icon name="plus" size={14} /> Add subject
+              </button>
             </div>
-            <div className="ap-field">
-              <label htmlFor="ap-gen-diff">Difficulty</label>
-              <select id="ap-gen-diff" value={difficulty} onChange={e => setDifficulty(e.target.value)}>
-                <option value="easy">Easy</option>
-                <option value="medium">Medium</option>
-                <option value="hard">Hard</option>
-              </select>
+
+            <div className="ap-form-row">
+              <div className="ap-field" style={{ gridColumn: '1 / -1' }}>
+                <label htmlFor="ap-gen-goal">What do you want to achieve? <span aria-hidden="true">*</span></label>
+                <input id="ap-gen-goal" value={goal} onChange={e => setGoal(e.target.value)} placeholder="e.g. Raise my maths mark and prepare for the biology midterm" maxLength={300} />
+              </div>
+              <div className="ap-field">
+                <label htmlFor="ap-gen-title">Plan name (optional)</label>
+                <input id="ap-gen-title" value={aiTitle} onChange={e => setAiTitle(e.target.value)} placeholder="e.g. Midterm revision" maxLength={120} />
+              </div>
+              <div className="ap-field">
+                <label htmlFor="ap-gen-exam">Exam or deadline date (optional)</label>
+                <input id="ap-gen-exam" type="date" value={examDate} onChange={e => setExamDate(e.target.value)} min={startDate || undefined} />
+                <span className="ap-help">If a test is coming up, revision is scheduled before it.</span>
+              </div>
             </div>
-            <button type="button" className="btn btn-primary btn-sm" onClick={generate} disabled={generating}>
-              {generating ? 'Starting…' : 'Generate'}
-            </button>
+
+            <div className="ap-field">
+              <label htmlFor="ap-gen-focus">Weak topics or focus areas (optional)</label>
+              <textarea id="ap-gen-focus" rows={2} value={focusAreas} onChange={e => setFocusAreas(e.target.value)} placeholder="e.g. Fractions and algebra, cell division, essay structure — anything you find difficult" maxLength={500} />
+            </div>
+
+            <div className="ap-form-row">
+              <div className="ap-field">
+                <label htmlFor="ap-gen-start">Start date</label>
+                <input id="ap-gen-start" type="date" value={startDate} onChange={e => setStartDate(e.target.value)} />
+              </div>
+              <div className="ap-field">
+                <label htmlFor="ap-gen-days">Plan length (days)</label>
+                <input id="ap-gen-days" type="number" min={1} max={90} value={days} onChange={e => setDays(e.target.value)} />
+              </div>
+              <div className="ap-field">
+                <label htmlFor="ap-gen-diff">Difficulty</label>
+                <select id="ap-gen-diff" value={difficulty} onChange={e => setDifficulty(e.target.value)}>
+                  <option value="easy">Easy</option>
+                  <option value="medium">Medium</option>
+                  <option value="hard">Hard</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="ap-field">
+              <label>Study days</label>
+              <span className="ap-help">Which days of the week can you study?</span>
+              <div className="flex flex-wrap gap-2" style={{ marginTop: 4 }}>
+                {WEEKDAYS.map(d => {
+                  const on = studyDays.includes(d.value);
+                  return (
+                    <button
+                      key={d.value}
+                      type="button"
+                      className={`btn btn-sm ${on ? 'btn-primary' : 'btn-outline'}`}
+                      onClick={() => toggleDay(d.value)}
+                      aria-pressed={on}
+                    >
+                      {d.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="ap-form-row">
+              <div className="ap-field">
+                <label htmlFor="ap-gen-daily">Minutes per study day</label>
+                <input id="ap-gen-daily" type="number" min={15} max={600} step={15} value={dailyMinutes} onChange={e => setDailyMinutes(e.target.value)} />
+              </div>
+              <div className="ap-field">
+                <label htmlFor="ap-gen-session">Session length (minutes)</label>
+                <input id="ap-gen-session" type="number" min={15} max={180} step={5} value={sessionLength} onChange={e => setSessionLength(e.target.value)} />
+              </div>
+              <div className="ap-field">
+                <label htmlFor="ap-gen-time">Preferred start time</label>
+                <input id="ap-gen-time" type="time" value={preferredStartTime} onChange={e => setPreferredStartTime(e.target.value)} />
+              </div>
+            </div>
+
+            <div className="ap-field">
+              <label htmlFor="ap-gen-notes">Anything else BnexusAI should know? (optional)</label>
+              <textarea id="ap-gen-notes" rows={2} value={notes} onChange={e => setNotes(e.target.value)} placeholder="e.g. I have football on Wednesdays, I prefer short sessions, focus on past papers" maxLength={1000} />
+            </div>
+
+            <div className="ap-form-row" style={{ alignItems: 'end' }}>
+              <div className="ap-field">
+                <label>AI model</label>
+                <ModelSelector onChange={onModelChange} label="Model" />
+              </div>
+              <div className="ap-field" style={{ justifyContent: 'flex-end' }}>
+                <button type="button" className="btn btn-primary btn-sm" onClick={generate} disabled={generating}>
+                  <Icon name="sparkles" size={14} /> {generating ? 'Starting…' : 'Generate plan'}
+                </button>
+              </div>
+            </div>
           </div>
-          {genError && <div className="error-text" style={{ marginTop: 8 }}>{genError}</div>}
-          <p className="ap-card-sub" style={{ marginTop: 8 }}>Plans keep generating even if you leave this page.</p>
+
+          {(localError || genError) && <div className="error-text" style={{ marginTop: 10 }}>{localError || genError}</div>}
+          <p className="ap-card-sub" style={{ marginTop: 8 }}>Plans keep generating even if you leave this page. The chosen model is also saved as your BnexusAI model.</p>
         </div>
       )}
 

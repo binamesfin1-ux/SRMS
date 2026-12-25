@@ -51,6 +51,7 @@ export default function AcademicPlanner() {
   const [busy, setBusy] = useState('');
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState('');
+  const [aiModel, setAiModel] = useState('');
 
   const [toasts, setToasts] = useState([]);
   const pollRef = useRef(null);
@@ -422,14 +423,14 @@ export default function AcademicPlanner() {
     } catch (e) { notify(e.response?.data?.error || 'Could not add the session.', 'error'); }
   };
 
-  const generateAiPlan = async ({ subjects: subs, days, difficulty }) => {
+  const generateAiPlan = async (payload) => {
     setGenerating(true);
     setGenError('');
     try {
-      const res = await api.post('/study-planner/generate', { subjects: subs, days, difficulty });
+      const res = await api.post('/study-planner/generate', { ...payload, model: payload.model || aiModel || undefined });
       setActivePlanId(res.data.planId);
       await loadPlans();
-      notify('Generation started.');
+      notify('Generation started. BnexusAI is drafting your sessions.');
     } catch (e) {
       setGenError(e.response?.data?.error || 'Could not start generation. Please try again.');
     }
@@ -594,6 +595,8 @@ export default function AcademicPlanner() {
             onGenerate={generateAiPlan}
             generating={generating}
             genError={genError}
+            model={aiModel}
+            onModelChange={setAiModel}
           />
         )}
 
