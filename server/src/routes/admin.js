@@ -2877,7 +2877,14 @@ router.post('/teachers', requireAdmin, staffManagementOnly, async (req, res) => 
 });
 
 router.put('/teachers/:id', requireAdmin, staffManagementOnly, async (req, res) => {
-  const { fullName, password, role, homeroomGrade, homeroomSection, assignments, department, categoryId, higherExamCreator } = req.body;
+  const { fullName, role, homeroomGrade, homeroomSection, assignments, department, categoryId, higherExamCreator } = req.body;
+  // Staff passwords are never editable from school management — not even by the
+  // director. Workers change their own password from Account Security.
+  if (Object.prototype.hasOwnProperty.call(req.body, 'password')) {
+    return res.status(400).json({
+      error: 'Staff passwords cannot be changed from staff management. Staff members change their own password from Account Security.'
+    });
+  }
   try {
     const admin = await Admin.findOne({ _id: req.params.id, schoolId: req.session.school_id });
     if (!admin) return res.status(404).json({ error: 'Not found' });
@@ -2901,12 +2908,6 @@ router.put('/teachers/:id', requireAdmin, staffManagementOnly, async (req, res) 
     };
     let membershipCategory = null;
     if (fullName) admin.fullName = fullName;
-    if (password !== undefined && password !== '') {
-      if (typeof password !== 'string' || password.length < 6) {
-        return res.status(400).json({ error: 'Password must be at least 6 characters.' });
-      }
-      admin.passwordHash = await bcrypt.hash(password, 10);
-    }
     if (department !== undefined) admin.department = String(department).trim().slice(0, 80);
     if (higherExamCreator !== undefined) admin.higherExamCreator = higherExamCreator === true;
     if (categoryId !== undefined) {
@@ -2942,8 +2943,8 @@ router.put('/teachers/:id', requireAdmin, staffManagementOnly, async (req, res) 
     }
     if (role) {
       // Keeping an existing director role is not a promotion: the staff screen
-      // may still edit that account's name or password, so only a CHANGE to a
-      // role (or into 'admin') runs the creatable check.
+      // may still edit that account's name, so only a CHANGE to a role (or into
+      // 'admin') runs the creatable check.
       if (role !== admin.role && !CREATABLE_STAFF_ROLES.includes(role)) {
         return res.status(400).json({
           error: role === 'admin'
@@ -3021,7 +3022,6 @@ router.put('/teachers/:id', requireAdmin, staffManagementOnly, async (req, res) 
       if (String(before[k] ?? '') !== String(after[k] ?? '')) changes[k] = { from: before[k], to: after[k] };
     }
     if (assignments) changes.assignments = { count: assignments.length };
-    if (password) changes.password = { reset: true };
     if (Object.keys(changes).length) {
       await logAudit({
         schoolId: req.session.school_id, actorType: 'admin', actorId: req.session.admin_id,

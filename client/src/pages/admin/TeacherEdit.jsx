@@ -24,7 +24,7 @@ export default function AdminTeacherEdit() {
   const canManageStaff = isDirector || isAcademic;
   const staffListPath = `${base}/teachers`;
   const [form, setForm] = useState({
-    username: '', fullName: '', password: '', role: 'subject_teacher',
+    username: '', fullName: '', role: 'subject_teacher',
     department: '', categoryId: '',
     higherExamCreator: false,
     hsEnabled: false, homeroomGrade: '', homeroomSection: '', selectedSubjects: []
@@ -55,7 +55,6 @@ export default function AdminTeacherEdit() {
           ...p,
           username: teacher.username || '',
           fullName: teacher.fullName || teacher.full_name || '',
-          password: '',
           role: teacher.role || 'subject_teacher',
           department: teacher.department || '',
           categoryId: teacher.categoryId ? String(teacher.categoryId) : '',
@@ -120,7 +119,6 @@ export default function AdminTeacherEdit() {
         payload.role = form.role;
         payload.higherExamCreator = form.higherExamCreator;
       }
-      if (form.password) payload.password = form.password;
       if (form.homeroomGrade && form.homeroomSection) {
         payload.homeroomGrade = Number(form.homeroomGrade);
         payload.homeroomSection = form.homeroomSection;
@@ -162,10 +160,6 @@ export default function AdminTeacherEdit() {
           <div>
             <label style={{ fontSize: 13, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>Full Name</label>
             <input name="fullName" value={form.fullName} onChange={handleChange} required />
-          </div>
-          <div>
-            <label style={{ fontSize: 13, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>Password (leave blank to keep)</label>
-            <input name="password" type="password" value={form.password} onChange={handleChange} placeholder="Unchanged" />
           </div>
           <div>
             <label style={{ fontSize: 13, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>Primary Role</label>

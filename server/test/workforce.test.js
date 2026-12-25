@@ -111,6 +111,36 @@ test('a worker profile carries assignments, a category and reference counts with
   assert.ok(!/passwordHash|resetToken|resetTokenExpiry/.test(raw), 'the profile must not leak credentials');
 });
 
+test('staff passwords cannot be changed through staff management', async () => {
+  const worker = await createWorker();
+  const { Admin } = require('../src/models');
+  const original = await Admin.findById(worker._id).select('passwordHash');
+
+  for (const cookie of [director.cookie, academic.cookie]) {
+    const refused = await request('PUT', `/api/admin/teachers/${worker._id}`, {
+      cookie,
+      body: { fullName: 'Should Not Apply', password: 'new-password-1' }
+    });
+    assert.equal(refused.status, 400, JSON.stringify(refused.data));
+    assert.match(refused.data.error, /password/i);
+  }
+
+  const unchanged = await Admin.findById(worker._id);
+  assert.equal(unchanged.fullName, 'Workforce Test');
+  assert.equal(unchanged.passwordHash, original.passwordHash, 'the stored password hash must not change');
+  const signIn = await request('POST', '/api/auth/login', {
+    body: { schoolId: ctx.seeded.schoolId, username: worker.username, password: 'pass1234' }
+  });
+  assert.equal(signIn.status, 200, 'the worker keeps their original password');
+
+  const normalEdit = await request('PUT', `/api/admin/teachers/${worker._id}`, {
+    cookie: director.cookie,
+    body: { fullName: 'Renamed Without Password' }
+  });
+  assert.equal(normalEdit.status, 200, JSON.stringify(normalEdit.data));
+  assert.equal(normalEdit.data.teacher.fullName, 'Renamed Without Password');
+});
+
 test('employment status is separate from presence and is audited', async () => {
   const worker = await createWorker();
 
