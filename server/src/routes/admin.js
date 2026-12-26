@@ -1885,8 +1885,8 @@ router.post('/students/:id/marks', requireAdmin, marksEditorOnly, async (req, re
 // ---------- Class List ----------
 // Compute a student's overall evaluation average across their subjects, in the
 // same way the student-facing report card does (EES-only for grade >= 11 when
-// EES subjects exist, otherwise all evaluated subjects). Shared by the single
-// and batched paths so a roster can never disagree with the class list.
+// EES subjects exist, otherwise all evaluated subjects). The roster batch path
+// uses these exact rules so a class list can never disagree with a report card.
 function evaluateStudentAverage(student, subjects, marks) {
   const evaluatedList = subjects.map(subj => {
     const s1 = marks.find(m => String(m.subjectId) === String(subj._id) && m.semester === 1);
@@ -1915,18 +1915,9 @@ function evaluateStudentAverage(student, subjects, marks) {
   return avg === null ? null : Math.round(avg * 100) / 100;
 }
 
-async function classListAvg(schoolId, student) {
-  const subjectFilter = { schoolId, gradeLevel: student.grade };
-  if (student.grade > 10 && student.stream) subjectFilter.stream = student.stream;
-  const [subjects, marks] = await Promise.all([
-    Subject.find(subjectFilter),
-    Mark.find({ schoolId, studentId: student.studentId })
-  ]);
-  return evaluateStudentAverage(student, subjects, marks);
-}
-
-// Batch version for the roster and overview: one subjects query and one marks
-// query for the whole school, then the exact same evaluation rules per student.
+// Batch version for the roster, class list and overview: one subjects query and
+// one marks query for the whole school, then the exact same evaluation rules per
+// student.
 // A student with no subjects, or with any subject still missing a mark, has no
 // average — which is what keeps the UI honest about incomplete records.
 async function classListAverages(schoolId, students) {
@@ -1976,35 +1967,47 @@ router.get('/class-list', requireAdmin, academicDataOnly, async (req, res) => {
   const { search, grade, section, sex, stream, year, suspended } = req.query;
   const filter = { schoolId: school_id };
   const and = [];
+  const gradeNum = grade ? parseInt(grade) : null;
+  let homeroomPairs = null;
   if (isHomeroomTeacher(req.session)) {
     // Scope to every homeroom class assigned to this teacher. Using the stored
     // assignment (not just the session fields) means a teacher whose token
     // predates an assignment change still cannot read another class, and an
     // unassigned teacher sees nothing rather than the whole school.
-    const allowedPairs = await loadHomeroomClasses(req.session);
-    if (allowedPairs.length === 0) return res.json({ students: [], metrics: {}, sections: [] });
-    and.push({ $or: allowedPairs.map(p => ({ grade: p.grade, section: p.section })) });
+    homeroomPairs = await loadHomeroomClasses(req.session);
+    if (homeroomPairs.length === 0) return res.json({ students: [], metrics: {}, sections: [] });
+    and.push({ $or: homeroomPairs.map(p => ({ grade: p.grade, section: p.section })) });
   }
-  if (grade) filter.grade = parseInt(grade);
+  if (gradeNum) filter.grade = gradeNum;
   if (section) filter.section = section;
   if (sex) filter.sex = sex;
   if (stream) filter.stream = stream;
   if (year) filter.academicYear = year;
-  if (suspended === '1') filter.isSuspended = true;
+  // The teacher roster sends 'true'/'false' status names while older callers
+  // used '1'/'0'; accepting both keeps the Active filter from silently
+  // returning suspended students as well.
+  if (suspended === '1' || suspended === 'true') filter.isSuspended = true;
+  else if (suspended === '0' || suspended === 'false') filter.isSuspended = { $ne: true };
   if (search) { const safe = escapeRegex(search); filter.$or = [{ firstName: new RegExp(safe, 'i') }, { lastName: new RegExp(safe, 'i') }, { studentId: new RegExp(safe, 'i') }]; }
   if (and.length) filter.$and = and;
   try {
     const students = await Student.find(filter).sort({ grade: 1, section: 1 }).select(SENSITIVE_EXCLUDE);
 
-    // Existing distinct sections for the section dropdown.
-    const sections = await Student.distinct('section', { schoolId: school_id, grade: grade ? parseInt(grade) : { $ne: null } });
+    // Existing distinct sections for the section dropdown. For a homeroom
+    // teacher, only the sections they are actually assigned to are offered.
+    const sections = homeroomPairs
+      ? [...new Set(homeroomPairs.filter(p => !gradeNum || p.grade === gradeNum).map(p => p.section))].sort()
+      : await Student.distinct('section', { schoolId: school_id, grade: gradeNum || { $ne: null } });
 
-    // Compute per-student average then rank within each grade+section group.
-    const withAvg = [];
-    for (const s of students) {
-      const avg = await classListAvg(school_id, s);
-      withAvg.push({ student: s, avg });
-    }
+    // Batch the averages in one subjects + one marks query. The previous
+    // per-student loop ran two queries per row and made every roster load
+    // scale with the school's size; the shared batch path uses the exact same
+    // evaluation rules so a roster can never disagree with the report card.
+    const averages = await classListAverages(school_id, students);
+    const withAvg = students.map((student) => ({
+      student,
+      avg: averages.get(String(student._id)) ?? null
+    }));
 
     const groupKey = (s) => `${s.grade}|${s.section}`;
     const groups = {};
