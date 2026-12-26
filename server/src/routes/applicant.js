@@ -20,6 +20,41 @@ const { upload: applicantUpload } = makeUploader(
 
 const CLOSED = new Set(['approved', 'rejected']);
 
+function serializeAdmissionsMessage(message) {
+  const raw = message && message.toObject ? message.toObject() : (message || {});
+  return {
+    id: String(raw._id || ''),
+    kind: raw.kind === 'request_info' ? 'request_info' : 'message',
+    body: raw.body || '',
+    items: Array.isArray(raw.items) ? raw.items : [],
+    senderName: raw.senderName || 'Admissions office',
+    createdAt: raw.createdAt || null
+  };
+}
+
+// The feed is append-only on the staff side. Older applications created before
+// the message history existed still surface their single stored request, even
+// after newer staff updates have been appended.
+function applicantMessages(reg) {
+  const messages = (reg.admissionsMessages || []).map(serializeAdmissionsMessage);
+  if (reg.admissionsMessageToApplicant) {
+    const legacyKind = reg.status === 'additional_info_required' ? 'request_info' : 'message';
+    const alreadyRecorded = messages.some((entry) => entry.body === reg.admissionsMessageToApplicant
+      && (legacyKind !== 'request_info' || entry.kind === 'request_info'));
+    if (!alreadyRecorded) {
+      messages.unshift({
+        id: 'legacy',
+        kind: legacyKind,
+        body: reg.admissionsMessageToApplicant,
+        items: reg.outstandingRequirements || [],
+        senderName: reg.reviewedBy || 'Admissions office',
+        createdAt: reg.reviewedAt || reg.updatedAt || null
+      });
+    }
+  }
+  return messages;
+}
+
 function applicantView(reg, document) {
   return {
     id: String(reg._id),
@@ -55,6 +90,7 @@ function applicantView(reg, document) {
     },
     reportCard: serializeDocument(document),
     message: reg.admissionsMessageToApplicant || '',
+    messages: applicantMessages(reg),
     outstandingRequirements: reg.outstandingRequirements || [],
     rejectionReason: reg.status === 'rejected' ? (reg.rejectionReason || '') : '',
     email: reg.applicantCredentialsEmail || null,
@@ -118,6 +154,16 @@ router.put('/application/report-card', requireApplicant, applicantUpload.single(
     console.error('[applicant.js] report-card upload', err);
     res.status(500).json({ error: 'Server error' });
   }
+});
+
+// Applicants cannot start a conversation with admissions. Messages are
+// staff-initiated only; the applicant's response channel is uploading documents
+// and resubmitting when asked. Keep this explicit refusal rather than silently
+// returning 404 so a stray client cannot look like a successful no-op.
+router.post('/application/messages', requireApplicant, async (req, res) => {
+  res.status(403).json({
+    error: 'Applicants cannot send messages to the registrar. The school will message you here if anything is needed; upload documents or resubmit when asked.'
+  });
 });
 
 // After supplying what admissions asked for, the applicant explicitly sends the

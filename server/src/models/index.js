@@ -2128,6 +2128,17 @@ ApplicationDocumentSchema.index({ registrationId: 1, category: 1 });
 ApplicationDocumentSchema.index({ schoolId: 1, studentId: 1 });
 
 // ---------------- Student Registration wizard ----------------
+// One-way messages written by admissions staff and read in the Applicant
+// Portal. There is deliberately no applicant-side create endpoint: staff open
+// the conversation, and applicants reply by supplying documents/resubmitting.
+const AdmissionsMessageSchema = new mongoose.Schema({
+  kind: { type: String, enum: ['message', 'request_info'], default: 'message' },
+  body: { type: String, default: '' },
+  items: { type: [String], default: [] },
+  senderName: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now }
+}, { _id: true });
+
 // Multi-step public registration (step 1 student, step 2 parent, step 3 payment).
 // Approved registrations generate Student + Parent accounts by the Registrar.
 const RegistrationSchema = new mongoose.Schema({
@@ -2200,6 +2211,7 @@ const RegistrationSchema = new mongoose.Schema({
   accountsDeletedBy: { type: String, enum: ['', 'applicant', 'parent'], default: '' },
   admissionsNotes: { type: String, default: '' },
   admissionsMessageToApplicant: { type: String, default: '' },
+  admissionsMessages: { type: [AdmissionsMessageSchema], default: [] },
   outstandingRequirements: { type: [String], default: [] },
   submittedAt: { type: Date, default: null },
   // Short-lived lease that makes approval single-writer. A crash leaves the

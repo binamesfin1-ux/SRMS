@@ -60,6 +60,7 @@ export default function RegistrarAdmissions() {
   const [docNote, setDocNote] = useState('');
   const [requestMessage, setRequestMessage] = useState('');
   const [requestItems, setRequestItems] = useState('');
+  const [directMessage, setDirectMessage] = useState('');
 
   const loadCurrentYear = () => {
     api.get('/academic/current')
@@ -84,6 +85,7 @@ export default function RegistrarAdmissions() {
     setDocNote('');
     setRequestMessage('');
     setRequestItems('');
+    setDirectMessage('');
     try {
       const res = await api.get(`/registrar/registrations/${reg._id}`);
       setSelected(res.data.registration);
@@ -133,6 +135,26 @@ export default function RegistrarAdmissions() {
       setDocNote('Request sent. The applicant can now update their application.');
     } catch (e) {
       setMsg(e.response?.data?.error || 'Could not send the request.');
+    }
+    setActing('');
+  };
+
+  // One-way update for the applicant's pending page. Status stays pending, and
+  // the applicant portal deliberately offers no reply/compose action.
+  const sendMessage = async () => {
+    if (!selected) return;
+    if (!directMessage.trim()) { setMsg('Write a message for the applicant first.'); return; }
+    setActing(selected._id); setMsg('');
+    try {
+      const res = await api.post(`/registrar/registrations/${selected._id}/messages`, {
+        message: directMessage.trim()
+      });
+      setSelected(res.data.registration);
+      setRows(rows.map((r) => (r._id === selected._id ? res.data.registration : r)));
+      setDirectMessage('');
+      setMsg('Update sent to the applicant’s pending page. The application status did not change.');
+    } catch (e) {
+      setMsg(e.response?.data?.error || 'Failed to send the message.');
     }
     setActing('');
   };
@@ -482,6 +504,25 @@ export default function RegistrarAdmissions() {
             </div>
           )}
 
+          {canEditAdmissions && ['pending', 'under_review', 'additional_info_required'].includes(selected.status) && (
+            <div className="pm-form-card" style={{ marginTop: 16, paddingTop: 14, borderTop: '1px solid var(--divider)' }}>
+              <span className="pm-panel-kicker">Message the applicant</span>
+              <p className="pm-muted" style={{ margin: '4px 0 10px', fontSize: 12 }}>
+                One-way update shown on the applicant’s pending page. They cannot reply or start a
+                conversation, and this does not change the application status.
+              </p>
+              <div className="pm-field">
+                <label htmlFor="admissions-direct-message">Update for the applicant</label>
+                <textarea id="admissions-direct-message" rows={2} value={directMessage} onChange={(e) => setDirectMessage(e.target.value)} placeholder="Your application is in the queue and no action is needed right now." />
+              </div>
+              <div className="pm-form-actions">
+                <button className="btn btn-primary" onClick={sendMessage} disabled={acting === selected._id || !directMessage.trim()}>
+                  Send update to applicant
+                </button>
+              </div>
+            </div>
+          )}
+
           {canEditAdmissions && (
             <div className="pm-form-card" style={{ marginTop: 16, paddingTop: 14, borderTop: '1px solid var(--divider)' }}>
               <span className="pm-panel-kicker">Request more information</span>
@@ -511,6 +552,21 @@ export default function RegistrarAdmissions() {
                   <ul style={{ margin: '6px 0 0 16px', fontSize: 12 }}>{selected.outstandingRequirements.map((item) => <li key={item}>{item}</li>)}</ul>
                 )}
               </div>
+            </div>
+          )}
+
+          {selected.admissionsMessages?.length > 0 && (
+            <div style={{ marginTop: 14 }}>
+              <span className="pm-panel-kicker">Sent to applicant</span>
+              <ul style={{ margin: '8px 0 0 16px', padding: 0, fontSize: 12, lineHeight: 1.55 }}>
+                {selected.admissionsMessages.slice(-5).map((entry, index) => (
+                  <li key={entry._id || `${entry.createdAt || 'msg'}-${index}`} style={{ marginBottom: 6 }}>
+                    <strong>{entry.kind === 'request_info' ? 'Information request' : 'Update'}</strong>
+                    {' · '}{fmtDate(entry.createdAt)}
+                    <div>{entry.body}</div>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
 

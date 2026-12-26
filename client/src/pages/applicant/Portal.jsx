@@ -23,6 +23,15 @@ function fmtDate(value) {
   } catch { return '—'; }
 }
 
+function fmtDateTime(value) {
+  if (!value) return '';
+  try {
+    return new Date(value).toLocaleString(undefined, {
+      year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
+    });
+  } catch { return ''; }
+}
+
 function bytes(n) {
   if (!n) return '';
   if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
@@ -36,14 +45,15 @@ export default function ApplicantPortal() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [resubmitting, setResubmitting] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [file, setFile] = useState(null);
   const [notice, setNotice] = useState('');
   const fileRef = useRef(null);
 
-  const load = async () => {
-    setError('');
+  const load = async (silent = false) => {
+    if (!silent) setError('');
     try {
       const res = await api.get('/applicant/application');
       setApp(res.data.application);
@@ -52,13 +62,50 @@ export default function ApplicantPortal() {
         navigate('/login', { replace: true });
         return;
       }
-      setError(err.response?.data?.error || 'Could not load your application right now.');
+      if (!silent) setError(err.response?.data?.error || 'Could not load your application right now.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Stay on the pending page and pick up registrar messages without a manual
+  // reload. Once approved/rejected the server moves the account on, so stop.
+  const currentStatus = app?.status || '';
+  const portalOpen = currentStatus && currentStatus !== 'approved' && currentStatus !== 'rejected';
+  useEffect(() => {
+    if (!portalOpen) return undefined;
+    let active = true;
+    const refresh = async () => {
+      if (!active || document.visibilityState === 'hidden') return;
+      try {
+        const res = await api.get('/applicant/application');
+        if (active) setApp(res.data.application);
+      } catch (err) {
+        if (active && err.response?.status === 401) {
+          active = false;
+          navigate('/login', { replace: true });
+        }
+      }
+    };
+    const timer = window.setInterval(refresh, 15000);
+    const onVisibility = () => { if (document.visibilityState === 'visible') refresh(); };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [portalOpen, navigate]);
+
+  const checkForUpdates = async () => {
+    setChecking(true);
+    await load(false);
+    setChecking(false);
+  };
 
   const upload = async () => {
     if (!file) { setError('Choose a PDF, JPG or PNG report card first.'); return; }
@@ -135,6 +182,7 @@ export default function ApplicantPortal() {
   const canResubmit = app.status === 'additional_info_required';
   const token = assetUrl('/api/applicant/application/report-card');
   const previewKey = `${app.reportCard?.id || 'none'}-${app.reportCard?.uploadedAt || ''}`;
+  const messages = app.messages || [];
 
   return (
     <div className="applicant-shell">
@@ -167,6 +215,57 @@ export default function ApplicantPortal() {
         {error && <div className="alert alert-error" style={{ marginBottom: 16 }}>{error}</div>}
         {notice && <div className="alert" style={{ marginBottom: 16 }}>{notice}</div>}
 
+        <section className="glass applicant-card" aria-label="Messages from the registrar">
+          <div className="applicant-card-head">
+            <div>
+              <h2 className="applicant-card-title">Messages from the registrar</h2>
+              <p className="text-muted" style={{ fontSize: 13, margin: '4px 0 0' }}>
+                One-way updates from the admissions office. You cannot start a message thread while your
+                application is pending — when the school asks for something, upload the document and resubmit.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={checkForUpdates}
+              disabled={checking}
+            >
+              {checking ? 'Checking…' : 'Check for updates'}
+            </button>
+          </div>
+          {messages.length > 0 ? (
+            <div className="applicant-message-list">
+              {messages.map((item, index) => (
+                <article
+                  key={item.id || `${item.createdAt || 'message'}-${index}`}
+                  className={`applicant-message ${item.kind === 'request_info' ? 'is-request' : ''}`}
+                >
+                  <div className="applicant-message-head">
+                    <span className="applicant-message-kind">
+                      {item.kind === 'request_info' ? 'Information request' : 'Admissions update'}
+                    </span>
+                    <span className="applicant-message-meta">
+                      {item.senderName || 'Admissions office'}
+                      {item.createdAt ? ` · ${fmtDateTime(item.createdAt)}` : ''}
+                    </span>
+                  </div>
+                  {item.body && <p className="applicant-message-body">{item.body}</p>}
+                  {item.items?.length > 0 && (
+                    <ul className="applicant-message-items">
+                      {item.items.map((entry) => <li key={entry}>{entry}</li>)}
+                    </ul>
+                  )}
+                </article>
+              ))}
+            </div>
+          ) : (
+            <div className="applicant-message-empty">
+              No messages from the registrar yet. If the school needs something, their update will appear
+              here automatically.
+            </div>
+          )}
+        </section>
+
         <section className="glass applicant-card">
           <h2 className="applicant-card-title">Progress</h2>
           <div className="applicant-timeline">
@@ -184,12 +283,10 @@ export default function ApplicantPortal() {
           {app.status === 'additional_info_required' && (
             <div className="alert alert-error" style={{ marginTop: 16 }}>
               <strong>The school needs something from you</strong>
-              {app.message && <p style={{ marginTop: 6 }}>{app.message}</p>}
-              {app.outstandingRequirements?.length > 0 && (
-                <ul style={{ margin: '8px 0 0 18px' }}>
-                  {app.outstandingRequirements.map((item) => <li key={item}>{item}</li>)}
-                </ul>
-              )}
+              <p style={{ marginTop: 6 }}>
+                Read the information request in “Messages from the registrar” above, upload any requested
+                document, then send your application back to admissions.
+              </p>
             </div>
           )}
           {app.status === 'rejected' && (

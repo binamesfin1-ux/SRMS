@@ -94,9 +94,23 @@ async function uniqueApplicationNumber(schoolId) {
   return `APP-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 }
 
+// Messages are staff-initiated only. The applicant portal can read this feed
+// but deliberately has no route to append to it.
+function pushAdmissionsMessage(reg, { kind = 'message', body = '', items = [], senderName = '' }) {
+  const next = {
+    kind,
+    body,
+    items: Array.isArray(items) ? items.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 12) : [],
+    senderName: senderName || 'Admissions office',
+    createdAt: new Date()
+  };
+  reg.admissionsMessages = [...(reg.admissionsMessages || []), next].slice(-100);
+  return reg.admissionsMessages[reg.admissionsMessages.length - 1];
+}
+
 // Never send an applicant their own password hash, reset secret or the school's
-// internal admissions notes. The pending portal has a separate, deliberate feed
-// for the message the school chose to share.
+// internal admissions notes. Registration details include Fayda IDs, photos and
+// a receipt, so staff reads and the applicant-facing portal must stay separate.
 function publicRegistration(reg) {
   if (!reg) return null;
   const data = reg.toObject ? reg.toObject() : { ...reg };
@@ -859,6 +873,34 @@ router.patch('/registrations/:id/report-card', requireAdmin, registrarOnly, requ
   }
 });
 
+// Send a one-way update to the applicant without changing the application
+// status. The applicant stays on the pending page and can read the message;
+// they have no way to start or reply to a conversation from there.
+router.post('/registrations/:id/messages', requireAdmin, registrarOnly, requireRegistrarEdit, async (req, res) => {
+  try {
+    const reg = await Registration.findOne({ _id: req.params.id, schoolId: req.session.school_id });
+    if (!reg) return res.status(404).json({ error: 'Not found' });
+    if (!['pending', 'under_review', 'additional_info_required'].includes(reg.status)) {
+      return res.status(409).json({ error: 'Updates can only be sent while an application is pending review.' });
+    }
+    const message = bodyStr(req.body.message).trim().slice(0, 2000);
+    if (!message) return res.status(400).json({ error: 'Write a message for the applicant first.' });
+    const senderName = req.session.full_name || req.session.username || 'Admissions office';
+    pushAdmissionsMessage(reg, { kind: 'message', body: message, senderName });
+    reg.updatedAt = new Date();
+    await reg.save();
+    await logAudit({
+      schoolId: reg.schoolId, actorType: 'admin', actorId: req.session.admin_id,
+      action: 'registration_message', targetType: 'registration', targetId: String(reg._id),
+      details: { kind: 'message' }
+    });
+    res.json({ registration: publicRegistration(reg) });
+  } catch (err) {
+    console.error('[registrar.js] message', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // Ask the applicant for specific corrections. This deliberately keeps the
 // applicant portal open and shows the request verbatim; it does not email
 // credentials or reopen the public wizard.
@@ -877,6 +919,12 @@ router.post('/registrations/:id/request-info', requireAdmin, registrarOnly, requ
     reg.admissionsNotes = message;
     reg.admissionsMessageToApplicant = message;
     reg.outstandingRequirements = items;
+    pushAdmissionsMessage(reg, {
+      kind: 'request_info',
+      body: message,
+      items,
+      senderName: req.session.full_name || req.session.username || 'Admissions office'
+    });
     reg.reviewedBy = req.session.full_name || req.session.username || String(req.session.admin_id);
     reg.reviewedAt = new Date();
     await reg.save();

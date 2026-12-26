@@ -213,6 +213,38 @@ test('registration requires a report card, creates an applicant account, and pre
   assert.equal(listed.passwordHash, undefined, 'review queue omits the applicant password hash');
   assert.equal(listed.parentPasswordHash, undefined, 'review queue omits the guardian password hash');
 
+  // Registrar can post a one-way update while the application stays pending.
+  const update = await request('POST', `/api/registrar/registrations/${regId}/messages`, {
+    cookie: staffCookie,
+    body: { message: 'Your application is in the admissions queue.' }
+  });
+  assert.equal(update.status, 200, JSON.stringify(update.data));
+  assert.equal(update.data.registration.status, 'pending');
+  assert.equal(update.data.registration.admissionsMessages.length, 1);
+
+  const portalWithUpdate = await request('GET', '/api/applicant/application', { cookie: applicantCookie });
+  assert.equal(portalWithUpdate.status, 200);
+  assert.equal(portalWithUpdate.data.application.status, 'pending');
+  assert.equal(portalWithUpdate.data.application.messages.length, 1);
+  assert.equal(portalWithUpdate.data.application.messages[0].kind, 'message');
+  assert.equal(portalWithUpdate.data.application.messages[0].body, 'Your application is in the admissions queue.');
+  assert.equal(portalWithUpdate.data.application.messages[0].senderName, 'Test Registrar');
+  assert.equal(portalWithUpdate.data.application.message, '', 'a plain update does not open an information request');
+
+  // Applicants have no route to start or send a conversation to the registrar.
+  const applicantMessage = await request('POST', '/api/applicant/application/messages', {
+    cookie: applicantCookie,
+    body: { message: 'Hello registrar' }
+  });
+  assert.equal(applicantMessage.status, 403, JSON.stringify(applicantMessage.data));
+  const applicantStaffMessage = await request('POST', `/api/registrar/registrations/${regId}/messages`, {
+    cookie: applicantCookie,
+    body: { message: 'Hello registrar' }
+  });
+  assert.equal(applicantStaffMessage.status, 403, JSON.stringify(applicantStaffMessage.data));
+  const afterBlocked = await request('GET', '/api/applicant/application', { cookie: applicantCookie });
+  assert.equal(afterBlocked.data.application.messages.length, 1, 'blocked attempts added no message');
+
   const publicResume = await request(
     'GET',
     `/api/registrar/registration/${regId}?applicantToken=${encodeURIComponent(applicantToken)}`
@@ -238,10 +270,15 @@ test('registration requires a report card, creates an applicant account, and pre
   const portalAfterRequest = await request('GET', '/api/applicant/application', { cookie: applicantCookie });
   assert.equal(portalAfterRequest.data.application.status, 'additional_info_required');
   assert.equal(portalAfterRequest.data.application.message, 'Please confirm the guardian phone number.');
+  assert.equal(portalAfterRequest.data.application.messages.length, 2);
+  assert.equal(portalAfterRequest.data.application.messages[1].kind, 'request_info');
+  assert.equal(portalAfterRequest.data.application.messages[1].body, 'Please confirm the guardian phone number.');
+  assert.deepEqual(portalAfterRequest.data.application.messages[1].items, ['Confirm guardian phone']);
 
   const resubmitted = await request('POST', '/api/applicant/application/resubmit', { cookie: applicantCookie });
   assert.equal(resubmitted.status, 200, JSON.stringify(resubmitted.data));
   assert.equal(resubmitted.data.application.status, 'pending');
+  assert.equal(resubmitted.data.application.messages.length, 2, 'message history is kept after resubmission');
 
   const approved = await request('POST', `/api/registrar/registrations/${regId}/approve`, { cookie: staffCookie });
   assert.equal(approved.status, 200, JSON.stringify(approved.data));

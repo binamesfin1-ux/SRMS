@@ -121,6 +121,72 @@
   flex-wrap: wrap;
 }
 
+.applicant-message-list {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.applicant-message {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--primary, #6366f1);
+  border-radius: var(--radius-md, 12px);
+  padding: 13px 15px;
+  background: var(--surface-soft, rgba(255, 255, 255, 0.03));
+}
+
+.applicant-message.is-request {
+  border-left-color: var(--amber, #f59e0b);
+}
+
+.applicant-message-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.applicant-message-kind {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--primary, #818cf8);
+}
+
+.applicant-message.is-request .applicant-message-kind {
+  color: var(--amber, #fbbf24);
+}
+
+.applicant-message-meta {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.applicant-message-body {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+
+.applicant-message-items {
+  margin: 8px 0 0 18px;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.applicant-message-empty {
+  margin-top: 14px;
+  padding: 14px 15px;
+  border-radius: var(--radius-md, 12px);
+  border: 1px dashed var(--border);
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
 .applicant-timeline {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

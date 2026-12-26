@@ -280,7 +280,7 @@ export default function Register() {
       if (!needsText) {
         if (!schoolId) throw new Error('Choose a school first.');
         if (!student.fullName.trim()) throw new Error('Student full name is required.');
-        if (!student.email.trim()) throw new Error('Student email is required — the school sends the login details there after approval.');
+        if (!student.email.trim()) throw new Error('Student email is required so the school has a contact address for this application.');
         if (!parent.fullName.trim()) throw new Error('Parent/guardian full name is required.');
         if (!reportCard && !existingReportCard) {
           throw new Error('Upload the previous academic year’s report card before submitting. It is required.');
@@ -375,6 +375,9 @@ export default function Register() {
         password: creds.password
       });
       if (res.data.token) localStorage.setItem('token', res.data.token);
+      // Once the portal session is established, drop this tab's one-time
+      // credential copy so returning to /register starts a fresh screen.
+      try { sessionStorage.removeItem(CONFIRMATION_KEY); } catch {}
       const portal = res.data.portal;
       if (portal === 'applicant') {
         setSession({
@@ -437,16 +440,19 @@ export default function Register() {
           <div className="enroll-success-icon"><Icon name="checkCircle" size={34} /></div>
           <h1 className="enroll-hero-title" style={{ fontSize: 22 }}>Application submitted</h1>
           <p className="text-muted" style={{ marginTop: 10 }}>
-            Your request has been sent to the school for review. Keep these sign-in details safe.
+            Your request has been sent to the school for review. Your sign-in details were issued on
+            this website now — keep them safe so you can return to the pending page even if email
+            does not arrive.
           </p>
           <p className="text-muted" style={{ marginTop: 8, marginBottom: 18 }}>
             Application number: <strong style={{ color: 'var(--text-main)' }}>{credentials?.applicationNumber || success.applicationNumber || success._id}</strong>
           </p>
 
           <div className="alert" style={{ textAlign: 'left', marginBottom: 16 }}>
-            You can check whether this application is accepted or rejected at any time: open the
-            Applicant Portal below, or sign in again later with the applicant username and password
-            below. Keep these details safe - email delivery may not always succeed.
+            Open the Applicant Portal below to stay on your pending application page and read
+            messages from the registrar. You cannot send messages to the school while pending —
+            when they ask for something, upload the requested document and resubmit. You can also
+            sign in again later with the username and password below.
           </div>
 
           {credentials ? (
@@ -457,9 +463,9 @@ export default function Register() {
                 <div><span className="text-muted">Password</span><br /><strong>{credentials.password}</strong></div>
               </div>
               <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 12, marginBottom: 0 }}>
-                This password is shown only now. Save it somewhere safe - you can sign in at the
-                Applicant Portal to follow your application, and the same details open the student
-                workspace once you are approved. You can change it later in Account Security.
+                This password is shown only now on this page. Use it to open the Applicant Portal
+                and stay on your pending page; the same details open the student workspace once you
+                are approved. You can change it later in Account Security.
               </p>
             </div>
           ) : (
@@ -557,8 +563,8 @@ export default function Register() {
               <span className="enroll-hero-kicker">New Applicant</span>
               <h1 className="enroll-hero-title">Student Registration</h1>
               <p className="enroll-hero-sub">
-                One form, top to bottom. Submit the request to get applicant and family
-                sign-in details straight away; the school reviews the application afterwards.
+                One form, top to bottom. Submit the request to get applicant and family sign-in
+                details straight away on the website; the school reviews the application afterwards.
               </p>
             </div>
             <Link to="/welcome" className="btn btn-ghost btn-sm">← Back</Link>
