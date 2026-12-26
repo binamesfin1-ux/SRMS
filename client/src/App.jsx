@@ -6,7 +6,6 @@ import Welcome from './pages/Welcome';
 import Developer from './pages/Developer';
 import UnifiedLogin from './pages/Login';
 import ForgotPassword from './pages/ForgotPassword';
-import ResetPassword from './pages/ResetPassword';
 const SuperAdminChangePassword = lazy(() => import('./pages/superadmin/ChangePassword'));
 import Register from './pages/public/Register';
 const ApplicantPortal = lazy(() => import('./pages/applicant/Portal'));
@@ -184,7 +183,9 @@ export default function App() {
       <Route path="/login" element={<UnifiedLogin />} />
       <Route path="/register" element={<Register />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
-      <Route path="/reset-password" element={<ResetPassword />} />
+      {/* Old emailed reset links no longer work; send visitors to the secure
+          recovery flow so they can request a fresh one-time code. */}
+      <Route path="/reset-password" element={<Navigate to="/forgot-password" replace />} />
       <Route path="/applicant" element={<Protected allowed={['applicant']}><ApplicantPortal /></Protected>} />
       <Route path="/security" element={<Protected allowed={['student', 'parent', 'admin', 'applicant', 'superadmin']}><AccountSecurity /></Protected>} />
 

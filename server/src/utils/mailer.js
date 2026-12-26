@@ -1,10 +1,9 @@
 // Production-ready emailer. Configure SMTP via env vars to send real email:
 //   SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS, MAIL_FROM, APP_URL
-// When no SMTP is configured the message (and reset link) is printed to the
-// server console so the flow is fully testable in local development.
-//
-// APP_URL is normally resolved from PUBLIC_URL.txt before this module loads, so
-// reset links point at the current tunnel/host instead of localhost.
+// When no SMTP is configured the message is printed to the server console so
+// the flow is fully testable in local development. APP_URL is resolved from
+// PUBLIC_URL.txt before this module loads, so links in other messages point at
+// the current tunnel/host instead of localhost.
 
 const FROM = process.env.MAIL_FROM || 'EduOS <no-reply@eduos.app>';
 
@@ -51,37 +50,49 @@ async function verifyMailer() {
   }
 }
 
-async function sendResetEmail({ to, resetToken, fullName }) {
+function escapeHtml(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[ch]));
+}
+
+// Six-digit one-time code for email account recovery. The code itself is the
+// secret; there is deliberately no reset link in this message, so an emailed
+// code cannot be turned into a password reset without typing it in the app.
+async function sendOtpEmail({ to, otp, fullName, username, expiresInMinutes = 10 }) {
   if (!to) return { sent: false, error: 'No recipient' };
-  const resetUrl = `${appUrl()}/reset-password?token=${resetToken}`;
-  const subject = 'Reset your EduOS password';
-  const text = `Hello ${fullName || ''},
+  const minutes = Number.isFinite(Number(expiresInMinutes))
+    ? Math.max(1, Math.round(Number(expiresInMinutes)))
+    : 10;
+  const name = String(fullName || '').trim();
+  const accountName = String(username || '').trim();
+  const subject = 'Your EduOS verification code';
+  const text = `Hello ${name},
 
-We received a request to reset the password for your EduOS account.
+Use this 6-digit verification code to recover your EduOS account${accountName ? ` (username: ${accountName})` : ''}:
 
-Open this link to choose a new password (valid for 15 minutes):
+${otp}
 
-${resetUrl}
-
-If you did not request this, you can safely ignore this email.
+This code expires in ${minutes} minutes and can only be used once.
+If you did not request it, you can safely ignore this email — nobody can reset your password without this code.
 
 - EduOS Team`;
-  const html = `<p>Hello ${fullName || ''},</p>
-<p>We received a request to reset the password for your EduOS account.</p>
-<p>Open this link to choose a new password (valid for 15 minutes):</p>
-<p><a href="${resetUrl}">${resetUrl}</a></p>
-<p>If you did not request this, you can safely ignore this email.</p>
+  const html = `<p>Hello ${escapeHtml(name)},</p>
+<p>Use this 6-digit verification code to recover your EduOS account${accountName ? ` (<strong>username:</strong> ${escapeHtml(accountName)})` : ''}:</p>
+<p style="font-size:28px;font-weight:700;letter-spacing:8px;font-family:monospace;margin:18px 0;">${escapeHtml(otp)}</p>
+<p>This code expires in ${minutes} minutes and can only be used once.
+If you did not request it, you can safely ignore this email — nobody can reset your password without this code.</p>
 <p>- EduOS Team</p>`;
 
   if (isSmtpConfigured()) {
     await getTransport().sendMail({ from: FROM, to, subject, text, html });
-    return { sent: true, resetUrl: null };
+    return { sent: true };
   }
 
-  // Dev fallback: no SMTP configured, log the link to the server console.
-  console.log('\n[mailer] Password reset requested for', to);
-  console.log('[mailer] RESET LINK:', resetUrl, '\n');
-  return { sent: false, resetUrl };
+  // Dev fallback: no SMTP configured, log the code to the server console.
+  console.log('\n[mailer] Password recovery code for', to);
+  console.log(`[mailer] OTP (valid ${minutes} min):`, otp, '\n');
+  return { sent: false, devOtp: otp };
 }
 
 // Generic plain send used for registration approval/rejection, welcome emails
@@ -149,4 +160,4 @@ Sign in here: ${url}
   console.log(`[mailer] BODY:\n${text}\n`);
   return { sent: false, error: null };
 }
-module.exports = { sendWelcomeWithCredentials, sendResetEmail, sendEmail, verifyMailer, isSmtpConfigured, APP_URL, appUrl };
+module.exports = { sendWelcomeWithCredentials, sendOtpEmail, sendEmail, verifyMailer, isSmtpConfigured, APP_URL, appUrl };

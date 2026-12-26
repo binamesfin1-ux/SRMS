@@ -24,7 +24,7 @@ function clientKey(req) {
   return req.ip || req.socket?.remoteAddress || 'unknown';
 }
 
-function rateLimit({ windowMs = WINDOW_MS, max = MAX_ATTEMPTS, message, scope } = {}) {
+function rateLimit({ windowMs = WINDOW_MS, max = MAX_ATTEMPTS, message, scope, refundSuccess = true } = {}) {
   return function (req, res, next) {
     // `scope` deliberately drops the path from the key. Without it every route
     // gets its own counter, so an attacker simply multiplies their budget by
@@ -62,7 +62,10 @@ function rateLimit({ windowMs = WINDOW_MS, max = MAX_ATTEMPTS, message, scope } 
     // so their failures keep accumulating while a legitimate user who mistyped
     // a few times then succeeds is never left one typo away from a lockout.
     res.on('finish', () => {
-      if (res.statusCode < 400 && bucket.count > 0) bucket.count -= 1;
+      // Action endpoints that actually send an email (OTP start/resend) must
+      // keep counting even when they succeed: a 2xx "code sent" is exactly the
+      // request an abuser wants to repeat. Callers opt out with refundSuccess:false.
+      if (refundSuccess && res.statusCode < 400 && bucket.count > 0) bucket.count -= 1;
     });
 
     next();
@@ -100,6 +103,25 @@ const recoveryLimiter = rateLimit({
   message: 'Too many recovery attempts. Please wait a few minutes and try again.'
 });
 
+// Locating an account and emailing a one-time code is a real outbound action,
+// so successful requests still count. Five attempts per window is plenty for a
+// person who mistyped their name and stops inbox flooding or name probing.
+const recoveryEmailLimiter = rateLimit({
+  max: 5,
+  scope: 'auth.recovery.email',
+  refundSuccess: false,
+  message: 'Too many recovery codes requested. Please wait a few minutes and try again.'
+});
+
+// Resending is separately budgeted from the initial lookup. The per-challenge
+// cooldown and resend cap are enforced in the route; this is the IP ceiling.
+const recoveryResendLimiter = rateLimit({
+  max: 10,
+  scope: 'auth.recovery.resend',
+  refundSuccess: false,
+  message: 'Too many code resend requests. Please wait a few minutes and try again.'
+});
+
 // Test-only. The login budget is shared across every credential-checking route
 // by design, which means a test file exercising several of them would trip the
 // production 429s. Clearing the buckets keeps the tests independent of the
@@ -113,4 +135,6 @@ module.exports.loginLimiter = loginLimiter;
 module.exports.resetLimiter = resetLimiter;
 module.exports.passwordChangeLimiter = passwordChangeLimiter;
 module.exports.recoveryLimiter = recoveryLimiter;
+module.exports.recoveryEmailLimiter = recoveryEmailLimiter;
+module.exports.recoveryResendLimiter = recoveryResendLimiter;
 module.exports.__resetAllLimiters = __resetAllLimiters;

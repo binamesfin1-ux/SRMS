@@ -2288,16 +2288,40 @@ AccountRecoverySchema.index({ userType: 1, userId: 1 }, { unique: true });
 AccountRecoverySchema.index({ username: 1, schoolId: 1 });
 
 // ---------------- Recovery Challenge & Grant ----------------
+// One recovery candidate (an account matching what the visitor typed). Each
+// candidate gets its own 6-digit OTP so a full-name lookup can match more than
+// one account without revealing which usernames/emails exist before the code
+// in the inbox is proven. Only the HMAC of the OTP is stored.
+const OtpCandidateSchema = new mongoose.Schema({
+  userType: { type: String, enum: ['applicant', 'student', 'parent', 'admin', 'superadmin'], required: true },
+  userId: { type: mongoose.Schema.Types.ObjectId, required: true },
+  username: { type: String, default: '' },
+  studentId: { type: String, default: '' },
+  displayName: { type: String, default: '' },
+  email: { type: String, default: '' },
+  emailHint: { type: String, default: '' },
+  otpHash: { type: String, required: true }
+}, { _id: false });
+
 const RecoveryChallengeSchema = new mongoose.Schema({
   challengeToken: { type: String, required: true },
-  userType: { type: String, enum: ['applicant', 'student', 'parent', 'admin', 'superadmin'], required: true },
-  // Null for a decoy challenge: the public start endpoint answers every
-  // username identically, so an attacker cannot use it to discover accounts.
+  // 'questions' = the original three security questions; 'email' = the
+  // emailed one-time-code flow. Both share the one-time reset grant.
+  channel: { type: String, enum: ['questions', 'email'], default: 'questions' },
+  userType: { type: String, enum: ['applicant', 'student', 'parent', 'admin', 'superadmin'], default: null },
+  // Null for a decoy challenge: the public start endpoints answer every
+  // lookup identically, so an attacker cannot use them to discover accounts.
   userId: { type: mongoose.Schema.Types.ObjectId, default: null },
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', default: null },
-  username: { type: String, required: true },
-  // False means this username is not eligible for question recovery. The flow
-  // still renders and still refuses to grant a reset, exactly like wrong answers.
+  username: { type: String, default: '' },
+  // Email-channel candidates are cleared the moment a code is verified or the
+  // challenge is consumed, so stale OTP hashes never linger.
+  candidates: { type: [OtpCandidateSchema], default: [] },
+  otpLastSentAt: { type: Date, default: null },
+  otpResends: { type: Number, default: 0 },
+  // False means this lookup matched nothing eligible (or the username is not
+  // eligible for question recovery). The flow still renders and refuses to
+  // grant a reset, exactly like wrong answers.
   eligible: { type: Boolean, default: false },
   // The AccountRecovery.updatedAt snapshot. Replacing recovery questions while
   // a challenge is live invalidates the challenge instead of mixing old and new.

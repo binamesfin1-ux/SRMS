@@ -1,6 +1,10 @@
 const bcrypt = require('bcryptjs');
 const { Admin, Student, Parent, SuperAdmin, Registration } = require('../models');
 
+// A full-name lookup may match several people (common names across classes or
+// roles). Cap the fan-out so one request can never email an unbounded list.
+const MAX_NAME_CANDIDATES = 5;
+
 
 // Predefined recovery questions. Kept server-side so the client cannot submit
 // arbitrary questions and so every stored question has a stable meaning.
@@ -105,6 +109,146 @@ async function findAccountByUsername({ schoolId, username }) {
   return null;
 }
 
+function normalizeName(value) {
+  return String(value == null ? '' : value)
+    .normalize('NFKC')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function isValidEmail(value) {
+  const email = String(value || '').trim();
+  return email.length >= 5 && email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+// What the visitor is shown so they know which inbox to check, without ever
+// returning the full address from the API.
+function maskEmail(value) {
+  const email = String(value || '').trim();
+  const at = email.lastIndexOf('@');
+  if (at <= 0 || at === email.length - 1) return '•••';
+  const local = email.slice(0, at);
+  const domain = email.slice(at + 1);
+  const visible = local.length <= 2 ? 1 : 2;
+  const dots = '•'.repeat(Math.max(3, local.length - visible));
+  return `${local.slice(0, visible)}${dots}@${domain}`;
+}
+
+function accountEmail(userType, doc) {
+  if (!doc) return '';
+  if (userType === 'applicant') {
+    return String((doc.studentInfo && doc.studentInfo.email) || '').trim();
+  }
+  return String(doc.email || '').trim();
+}
+
+function accountDisplayName(userType, doc) {
+  if (!doc) return '';
+  if (userType === 'student') {
+    return `${doc.firstName || ''} ${doc.lastName || ''}`.trim();
+  }
+  if (userType === 'applicant') {
+    return String((doc.studentInfo && doc.studentInfo.fullName) || '').trim();
+  }
+  return String(doc.fullName || doc.username || '').trim();
+}
+
+function accountUsername(userType, doc) {
+  if (!doc) return '';
+  if (userType === 'student') return String(doc.loginUsername || doc.studentId || '').trim();
+  if (userType === 'applicant') return String(doc.applicantUsername || '').trim();
+  return String(doc.username || '').trim();
+}
+
+function toRecoveryCandidate(userType, doc, schoolId) {
+  if (!doc) return null;
+  const email = accountEmail(userType, doc);
+  const username = accountUsername(userType, doc);
+  if (!username || !isValidEmail(email)) return null;
+  return {
+    userType,
+    userId: doc._id,
+    schoolId: schoolId || null,
+    username,
+    studentId: userType === 'student' ? String(doc.studentId || '') : '',
+    displayName: accountDisplayName(userType, doc),
+    email,
+    emailHint: maskEmail(email)
+  };
+}
+
+// One person generally has one inbox; when an applicant's pending record and
+// their already-promoted student record share an email, keep the first
+// (Student is checked before Registration) so only one code is sent there.
+function dedupeCandidates(list) {
+  const seenEmails = new Set();
+  const out = [];
+  for (const candidate of list) {
+    if (!candidate) continue;
+    const emailKey = candidate.email.toLowerCase();
+    if (seenEmails.has(emailKey)) continue;
+    seenEmails.add(emailKey);
+    out.push(candidate);
+    if (out.length >= MAX_NAME_CANDIDATES) break;
+  }
+  return out;
+}
+
+// Locate the account(s) a visitor can recover. Supplying a username mirrors
+// the unified login (Admin, Student ID/login alias, Parent, pending applicant,
+// platform owner); supplying a full name searches every account type in the
+// selected school. Only accounts with a usable email on file are returned.
+async function findRecoveryCandidates({ schoolId, username, fullName }) {
+  const name = String(username || '').trim();
+  if (name) {
+    const account = await findAccountByUsername({ schoolId, username: name });
+    if (!account) return [];
+    const candidate = toRecoveryCandidate(account.userType, account.doc, schoolId);
+    return candidate ? [candidate] : [];
+  }
+
+  const target = normalizeName(fullName);
+  if (!target) return [];
+
+  if (!schoolId) {
+    const supers = await SuperAdmin.find({}).select('username fullName email').lean();
+    return dedupeCandidates(
+      supers
+        .filter((doc) => normalizeName(doc.fullName) === target)
+        .map((doc) => toRecoveryCandidate('superadmin', doc, null))
+    );
+  }
+
+  const [admins, students, parents, applicants] = await Promise.all([
+    Admin.find({ schoolId }).select('username fullName email').lean(),
+    Student.find({ schoolId }).select('studentId loginUsername firstName lastName email').lean(),
+    Parent.find({ schoolId }).select('username fullName email').lean(),
+    Registration.find({
+      schoolId,
+      submittedAt: { $ne: null },
+      accountsDeletedAt: null,
+      applicantUsername: { $ne: '' },
+      passwordHash: { $ne: '' }
+    }).select('applicantUsername studentInfo.fullName studentInfo.email').lean()
+  ]);
+
+  const matches = [];
+  for (const doc of admins) {
+    if (normalizeName(doc.fullName) === target) matches.push(toRecoveryCandidate('admin', doc, schoolId));
+  }
+  for (const doc of students) {
+    if (normalizeName(accountDisplayName('student', doc)) === target) matches.push(toRecoveryCandidate('student', doc, schoolId));
+  }
+  for (const doc of parents) {
+    if (normalizeName(doc.fullName) === target) matches.push(toRecoveryCandidate('parent', doc, schoolId));
+  }
+  for (const doc of applicants) {
+    if (normalizeName(accountDisplayName('applicant', doc)) === target) matches.push(toRecoveryCandidate('applicant', doc, schoolId));
+  }
+  return dedupeCandidates(matches);
+}
+
 function passwordHashOf(account) {
   return account && account.doc ? account.doc.passwordHash : '';
 }
@@ -154,6 +298,13 @@ module.exports = {
   hashAnswer,
   verifyAnswer,
   findAccountByUsername,
+  findRecoveryCandidates,
+  normalizeName,
+  isValidEmail,
+  maskEmail,
+  accountEmail,
+  accountDisplayName,
+  accountUsername,
   passwordHashOf,
   accountKeyFor,
   actorTypeFor,

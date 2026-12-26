@@ -2,18 +2,18 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import api from '../api';
 import BrandMark from '../components/BrandMark';
+import EmailRecovery from './EmailRecovery';
 import './login.css';
 
 const PLATFORM = '__superadmin__';
 
 export default function ForgotPassword() {
   const navigate = useNavigate();
-  const [mode, setMode] = useState('questions');
+  const [mode, setMode] = useState('email');
 
   const [schools, setSchools] = useState([]);
   const [schoolId, setSchoolId] = useState('');
   const [username, setUsername] = useState('');
-  const [email, setEmail] = useState('');
 
   const [step, setStep] = useState('start');
   const [challengeToken, setChallengeToken] = useState('');
@@ -100,37 +100,48 @@ export default function ForgotPassword() {
     }
   };
 
-  const sendEmailLink = async (e) => {
-    e.preventDefault();
-    setError(''); setMsg(''); setLoading(true);
-    try {
-      const res = await api.post('/auth/forgot-password', { email });
-      setMsg(res.data.message || 'If that email is registered, a reset link has been sent.');
-    } catch (err) {
-      setError(err.response?.data?.error || 'Something went wrong. Please try again.');
-    } finally {
-      setLoading(false);
-    }
+  const switchMode = () => {
+    setMode((current) => (current === 'email' ? 'questions' : 'email'));
+    setError('');
+    setMsg('');
+    setStep('start');
+    setChallengeToken('');
+    setQuestion('');
+    setQuestionIndex(1);
+    setAnswer('');
+    setResetToken('');
+    setPassword('');
+    setConfirm('');
+    setLoading(false);
   };
 
-  const shell = (title, subtitle, children) => (
+  const shell = (title, subtitle, children, wide = false) => (
     <div className="login-wrap">
-      <div className="login-card glass" style={{ maxWidth: 470 }}>
-        <div style={{ textAlign: 'center', marginBottom: 20 }}>
+      <div
+        className={`login-card glass${wide ? ' rc-shell' : ''}`}
+        style={wide ? undefined : { maxWidth: 470 }}
+      >
+        <div
+          className={wide ? 'rc-brand-head' : undefined}
+          style={wide ? undefined : { textAlign: 'center', marginBottom: 20 }}
+        >
           <BrandMark size={34} style={{ margin: '0 auto 10px' }} />
           <h1 className="login-title">EduOS</h1>
-          <p className="text-muted">{title}</p>
+          {title && <p className="text-muted">{title}</p>}
           {subtitle && <p style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 6 }}>{subtitle}</p>}
         </div>
         {children}
-        <div className="login-foot" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div
+          className={`login-foot${wide ? ' rc-foot' : ''}`}
+          style={wide ? undefined : { display: 'flex', flexDirection: 'column', gap: 6 }}
+        >
           <button
             type="button"
-            className="btn-link"
-            style={{ background: 'none', border: 0, color: 'var(--primary)', cursor: 'pointer', padding: 0 }}
-            onClick={() => { setMode(mode === 'questions' ? 'email' : 'questions'); setError(''); setMsg(''); setStep('start'); }}
+            className={wide ? 'rc-mode-switch' : 'btn-link'}
+            style={wide ? undefined : { background: 'none', border: 0, color: 'var(--primary)', cursor: 'pointer', padding: 0 }}
+            onClick={switchMode}
           >
-            {mode === 'questions' ? 'Use an emailed reset link instead' : 'Answer recovery questions instead'}
+            {mode === 'email' ? 'Answer recovery questions instead' : 'Use an email verification code instead'}
           </button>
           <Link to="/login">← Back to sign in</Link>
         </div>
@@ -139,28 +150,12 @@ export default function ForgotPassword() {
   );
 
   if (mode === 'email') {
-    return shell('Reset with an email link', 'Works for students, parents, school staff and the platform owner.', (
-      <form onSubmit={sendEmailLink} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <div>
-          <label className="lb" htmlFor="forgot-email">Email</label>
-          <input
-            id="forgot-email"
-            type="email"
-            placeholder="you@school.edu"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            autoComplete="email"
-            required
-          />
-          <div className="login-hint">Use the address the school recorded for your account.</div>
-        </div>
-        {error && <div className="error-text">{error}</div>}
-        {msg && <div className="success-text">{msg}</div>}
-        <button className="btn btn-primary btn-block" disabled={loading}>
-          {loading ? 'Sending…' : 'Send reset link'}
-        </button>
-      </form>
-    ));
+    return shell(
+      null,
+      null,
+      <EmailRecovery schools={schools} platform={PLATFORM} />,
+      true
+    );
   }
 
   if (step === 'questions') {
@@ -245,7 +240,7 @@ export default function ForgotPassword() {
         {loading ? 'Checking…' : 'Continue'}
       </button>
       <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: 0, textAlign: 'center' }}>
-        No recovery questions set up? Use the emailed link option below, or ask your school office.
+        No recovery questions set up? Use the email verification code option instead, or ask your school office.
       </p>
     </form>
   ));

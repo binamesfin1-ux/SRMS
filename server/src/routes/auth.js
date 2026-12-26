@@ -1,15 +1,13 @@
 const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
-const crypto = require('crypto');
 const { School, Admin, Student, SuperAdmin, Parent, BehaviorEvent, Registration } = require('../models');
 const { signToken, requireSuperAdmin } = require('../middleware/auth');
 const { requireStudentActive, requireParent, getToken, verifyToken } = require('../middleware/auth');
 const { generateWsToken } = require('../utils/tokens');
-const { sendResetEmail } = require('../utils/mailer');
 // These must be the configured limiters, not the factory. Importing the factory
 // by default meant every route silently fell back to a fresh per-path limiter.
-const { loginLimiter, resetLimiter, passwordChangeLimiter } = require('../middleware/rateLimit');
+const { loginLimiter, passwordChangeLimiter } = require('../middleware/rateLimit');
 
 // If the student has an exam currently in progress, return its exam id so the
 // client can take them straight back to the exam after login (e.g. after a
@@ -693,78 +691,6 @@ router.post('/school-request', async (req, res) => {
     res.json({ request });
   } catch (err) {
     console.error('[auth.js] school-request error:', err);
-    res.status(500).json({ error: 'Server error' });
-  }
-});
-
-// ---------- Forgot / Reset password by email ----------
-async function findByEmail(email) {
-  const re = new RegExp(`^${email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
-  const admin = await Admin.findOne({ email: re });
-  if (admin) return { kind: 'admin', doc: admin };
-  const student = await Student.findOne({ email: re });
-  if (student) return { kind: 'student', doc: student };
-  const superadmin = await SuperAdmin.findOne({ email: re });
-  if (superadmin) return { kind: 'superadmin', doc: superadmin };
-  const parent = await Parent.findOne({ email: re });
-  if (parent) return { kind: 'parent', doc: parent };
-  return null;
-}
-
-const RESET_MODELS = [
-  ['admin', Admin],
-  ['student', Student],
-  ['superadmin', SuperAdmin],
-  ['parent', Parent]
-];
-
-async function findByResetToken(token) {
-  for (const [kind, model] of RESET_MODELS) {
-    const doc = await model.findOne({ resetToken: token, resetTokenExpiry: { $gt: new Date() } });
-    if (doc) return { kind, doc };
-  }
-  return null;
-}
-
-router.post('/forgot-password', resetLimiter, async (req, res) => {
-  try {
-    const { email } = req.body;
-    if (!email) return res.status(400).json({ error: 'Email is required.' });
-
-    const found = await findByEmail(email);
-    if (found) {
-      const token = crypto.randomBytes(32).toString('hex');
-      found.doc.resetToken = token;
-      found.doc.resetTokenExpiry = new Date(Date.now() + 15 * 60 * 1000);
-      await found.doc.save();
-      await sendResetEmail({ to: email, resetToken: token, fullName: found.doc.fullName || found.doc.username });
-    }
-    // Always respond positively to avoid leaking which emails are registered.
-    res.json({ ok: true, message: 'If that email is registered, a reset link has been sent.' });
-  } catch (err) {
-    console.error('[auth.js] forgot-password error:', err);
-    res.status(500).json({ error: 'Server error' });
-  }
-});
-
-router.post('/reset-password', resetLimiter, async (req, res) => {
-  try {
-    const { token, newPassword } = req.body;
-    if (!token || !newPassword) return res.status(400).json({ error: 'Token and new password are required.' });
-    if (newPassword.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
-
-    const found = await findByResetToken(token);
-    if (!found) return res.status(400).json({ error: 'This reset link is invalid or has expired. Please request a new one.' });
-
-    found.doc.passwordHash = await bcrypt.hash(newPassword, 10);
-    found.doc.resetToken = null;
-    found.doc.resetTokenExpiry = null;
-    if (found.kind === 'superadmin') found.doc.mustChangePassword = false;
-    await found.doc.save();
-
-    res.json({ ok: true, message: 'Your password has been reset. You can now sign in.' });
-  } catch (err) {
-    console.error('[auth.js] reset-password error:', err);
     res.status(500).json({ error: 'Server error' });
   }
 });
