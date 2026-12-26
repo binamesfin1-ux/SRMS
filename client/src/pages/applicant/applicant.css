@@ -139,6 +139,15 @@
   border-left-color: var(--amber, #f59e0b);
 }
 
+.applicant-message.is-mine {
+  border-left-color: #22c55e;
+  margin-left: clamp(0px, 6%, 48px);
+}
+
+.applicant-message.is-mine .applicant-message-kind {
+  color: #86efac;
+}
+
 .applicant-message-head {
   display: flex;
   align-items: baseline;
@@ -185,6 +194,40 @@
   border: 1px dashed var(--border);
   color: var(--text-muted);
   font-size: 13px;
+}
+
+.applicant-reply {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  display: grid;
+  gap: 8px;
+}
+
+.applicant-reply textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 82px;
+  border-radius: var(--radius-md, 12px);
+  border: 1px solid var(--border);
+  background: var(--surface-soft, rgba(255, 255, 255, 0.04));
+  color: var(--text-main);
+  padding: 10px 12px;
+  font: inherit;
+  line-height: 1.5;
+}
+
+.applicant-reply textarea:focus {
+  outline: 2px solid rgba(99, 102, 241, 0.45);
+  outline-offset: 1px;
+}
+
+.applicant-reply-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
 }
 
 .applicant-timeline {

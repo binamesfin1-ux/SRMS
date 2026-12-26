@@ -450,9 +450,10 @@ export default function Register() {
 
           <div className="alert" style={{ textAlign: 'left', marginBottom: 16 }}>
             Open the Applicant Portal below to stay on your pending application page and read
-            messages from the registrar. You cannot send messages to the school while pending —
-            when they ask for something, upload the requested document and resubmit. You can also
-            sign in again later with the username and password below.
+            messages from the registrar. The school will message you first — you cannot start a
+            conversation, but once they message you, you can reply there or upload requested
+            documents and resubmit. You can also sign in again later with the username and
+            password below.
           </div>
 
           {credentials ? (

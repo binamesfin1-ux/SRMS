@@ -42,6 +42,7 @@ function application(overrides = {}) {
     },
     message: '',
     messages: [],
+    canMessageRegistrar: false,
     outstandingRequirements: [],
     rejectionReason: '',
     email: null,
@@ -49,6 +50,18 @@ function application(overrides = {}) {
     ...overrides
   };
 }
+
+const registrarMessages = [
+  {
+    id: 'm1', kind: 'message', body: 'Your application is in the admissions queue.',
+    items: [], senderName: 'Test Registrar', senderRole: 'registrar', createdAt: '2026-12-26T09:00:00.000Z'
+  },
+  {
+    id: 'm2', kind: 'request_info', body: 'Please confirm the guardian phone number.',
+    items: ['Confirm guardian phone'], senderName: 'Test Registrar', senderRole: 'registrar',
+    createdAt: '2026-12-26T10:00:00.000Z'
+  }
+];
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -60,20 +73,24 @@ afterEach(() => {
 });
 
 describe('Applicant pending portal', () => {
-  it('stays pending, shows registrar messages, and offers no way to message the registrar', async () => {
+  it('stays pending, shows registrar messages, and lets the applicant reply once the registrar starts', async () => {
     const pending = application({
-      messages: [
-        {
-          id: 'm1', kind: 'message', body: 'Your application is in the admissions queue.',
-          items: [], senderName: 'Test Registrar', createdAt: '2026-12-26T09:00:00.000Z'
-        },
-        {
-          id: 'm2', kind: 'request_info', body: 'Please confirm the guardian phone number.',
-          items: ['Confirm guardian phone'], senderName: 'Test Registrar', createdAt: '2026-12-26T10:00:00.000Z'
-        }
-      ]
+      messages: registrarMessages,
+      canMessageRegistrar: true
     });
-    api.get.mockResolvedValueOnce({ data: { application: pending } });
+    const replyBody = 'Thank you. The guardian phone number is 0912345678.';
+    const withReply = application({
+      messages: [
+        ...registrarMessages,
+        {
+          id: 'm3', kind: 'message', body: replyBody, items: [],
+          senderName: 'Meron Test', senderRole: 'applicant', createdAt: '2026-12-26T10:05:00.000Z'
+        }
+      ],
+      canMessageRegistrar: true
+    });
+    api.get.mockResolvedValue({ data: { application: pending } });
+    api.post.mockResolvedValueOnce({ data: { application: withReply } });
 
     render(
       <MemoryRouter initialEntries={['/applicant']}>
@@ -81,30 +98,31 @@ describe('Applicant pending portal', () => {
       </MemoryRouter>
     );
 
-    expect(await screen.findByRole('heading', { name: 'Messages from the registrar' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Messages with the registrar' })).toBeTruthy();
     expect(screen.getByText('Submitted — waiting for review')).toBeTruthy();
     expect(screen.getByText('Your application is in the admissions queue.')).toBeTruthy();
     expect(screen.getByText('Please confirm the guardian phone number.')).toBeTruthy();
     expect(screen.getByText('Confirm guardian phone')).toBeTruthy();
-    expect(screen.getByText(/You cannot start a message thread while your application is pending/i)).toBeTruthy();
+    expect(screen.getByText(/cannot message the registrar first/i)).toBeTruthy();
 
-    // Read-only inbox: no composer, no send button, no message text field.
-    expect(screen.queryByRole('textbox')).toBeNull();
-    expect(screen.queryByRole('button', { name: /send/i })).toBeNull();
+    const replyBox = screen.getByLabelText('Reply to the admissions office');
+    expect(replyBox).toBeTruthy();
     expect(api.post).not.toHaveBeenCalled();
+    fireEvent.change(replyBox, { target: { value: replyBody } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send reply' }));
+
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith('/applicant/application/messages', { message: replyBody });
+    });
+    expect(await screen.findByText(replyBody)).toBeTruthy();
+    expect(screen.getByText('Your reply')).toBeTruthy();
+    expect(screen.getByText('Reply sent to the admissions office.')).toBeTruthy();
+    expect(screen.getByText('Submitted — waiting for review')).toBeTruthy();
   });
 
-  it('refreshes messages from the registrar while the applicant waits on the page', async () => {
+  it('does not offer a composer before the registrar starts the conversation', async () => {
     const empty = application();
-    const updated = application({
-      messages: [{
-        id: 'm1', kind: 'message', body: 'Admissions has started reviewing your file.',
-        items: [], senderName: 'Registrar Office', createdAt: '2026-12-26T11:00:00.000Z'
-      }]
-    });
-    api.get
-      .mockResolvedValueOnce({ data: { application: empty } })
-      .mockResolvedValueOnce({ data: { application: updated } });
+    api.get.mockResolvedValue({ data: { application: empty } });
 
     render(
       <MemoryRouter initialEntries={['/applicant']}>
@@ -113,11 +131,40 @@ describe('Applicant pending portal', () => {
     );
 
     expect(await screen.findByText(/No messages from the registrar yet/i)).toBeTruthy();
+    expect(screen.queryByLabelText('Reply to the admissions office')).toBeNull();
+    expect(screen.queryByRole('button', { name: /send reply/i })).toBeNull();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it('refreshes messages and unlocks the composer after the registrar writes first', async () => {
+    const empty = application();
+    const updated = application({
+      messages: [{
+        id: 'm1', kind: 'message', body: 'Admissions has started reviewing your file.',
+        items: [], senderName: 'Registrar Office', senderRole: 'registrar',
+        createdAt: '2026-12-26T11:00:00.000Z'
+      }],
+      canMessageRegistrar: true
+    });
+    api.get
+      .mockResolvedValueOnce({ data: { application: empty } })
+      .mockResolvedValue({ data: { application: updated } });
+
+    render(
+      <MemoryRouter initialEntries={['/applicant']}>
+        <ApplicantPortal />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText(/No messages from the registrar yet/i)).toBeTruthy();
+    expect(screen.queryByLabelText('Reply to the admissions office')).toBeNull();
+
     fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
 
     await waitFor(() => {
       expect(screen.getByText('Admissions has started reviewing your file.')).toBeTruthy();
     });
+    expect(screen.getByLabelText('Reply to the admissions office')).toBeTruthy();
     expect(api.get).toHaveBeenCalledWith('/applicant/application');
     expect(api.post).not.toHaveBeenCalled();
   });

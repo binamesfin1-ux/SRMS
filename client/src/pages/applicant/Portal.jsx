@@ -48,8 +48,10 @@ export default function ApplicantPortal() {
   const [checking, setChecking] = useState(false);
   const [resubmitting, setResubmitting] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
+  const [sendingReply, setSendingReply] = useState(false);
   const [file, setFile] = useState(null);
   const [notice, setNotice] = useState('');
+  const [reply, setReply] = useState('');
   const fileRef = useRef(null);
 
   const load = async (silent = false) => {
@@ -105,6 +107,22 @@ export default function ApplicantPortal() {
     setChecking(true);
     await load(false);
     setChecking(false);
+  };
+
+  const sendReply = async () => {
+    const message = reply.trim();
+    if (!message) return;
+    setError(''); setNotice(''); setSendingReply(true);
+    try {
+      const res = await api.post('/applicant/application/messages', { message });
+      setApp(res.data.application);
+      setReply('');
+      setNotice('Reply sent to the admissions office.');
+    } catch (err) {
+      setError(err.response?.data?.error || 'Could not send your reply right now.');
+    } finally {
+      setSendingReply(false);
+    }
   };
 
   const upload = async () => {
@@ -183,6 +201,9 @@ export default function ApplicantPortal() {
   const token = assetUrl('/api/applicant/application/report-card');
   const previewKey = `${app.reportCard?.id || 'none'}-${app.reportCard?.uploadedAt || ''}`;
   const messages = app.messages || [];
+  const canMessageRegistrar = app.canMessageRegistrar ?? (
+    messages.some((item) => item.senderRole !== 'applicant') && !['approved', 'rejected'].includes(app.status)
+  );
 
   return (
     <div className="applicant-shell">
@@ -215,13 +236,13 @@ export default function ApplicantPortal() {
         {error && <div className="alert alert-error" style={{ marginBottom: 16 }}>{error}</div>}
         {notice && <div className="alert" style={{ marginBottom: 16 }}>{notice}</div>}
 
-        <section className="glass applicant-card" aria-label="Messages from the registrar">
+        <section className="glass applicant-card" aria-label="Messages with the registrar">
           <div className="applicant-card-head">
             <div>
-              <h2 className="applicant-card-title">Messages from the registrar</h2>
+              <h2 className="applicant-card-title">Messages with the registrar</h2>
               <p className="text-muted" style={{ fontSize: 13, margin: '4px 0 0' }}>
-                One-way updates from the admissions office. You cannot start a message thread while your
-                application is pending — when the school asks for something, upload the document and resubmit.
+                The admissions office starts the conversation. You cannot message the registrar first —
+                once they send you a message, you can reply here while your application is pending.
               </p>
             </div>
             <button
@@ -235,34 +256,64 @@ export default function ApplicantPortal() {
           </div>
           {messages.length > 0 ? (
             <div className="applicant-message-list">
-              {messages.map((item, index) => (
-                <article
-                  key={item.id || `${item.createdAt || 'message'}-${index}`}
-                  className={`applicant-message ${item.kind === 'request_info' ? 'is-request' : ''}`}
-                >
-                  <div className="applicant-message-head">
-                    <span className="applicant-message-kind">
-                      {item.kind === 'request_info' ? 'Information request' : 'Admissions update'}
-                    </span>
-                    <span className="applicant-message-meta">
-                      {item.senderName || 'Admissions office'}
-                      {item.createdAt ? ` · ${fmtDateTime(item.createdAt)}` : ''}
-                    </span>
-                  </div>
-                  {item.body && <p className="applicant-message-body">{item.body}</p>}
-                  {item.items?.length > 0 && (
-                    <ul className="applicant-message-items">
-                      {item.items.map((entry) => <li key={entry}>{entry}</li>)}
-                    </ul>
-                  )}
-                </article>
-              ))}
+              {messages.map((item, index) => {
+                const mine = item.senderRole === 'applicant';
+                return (
+                  <article
+                    key={item.id || `${item.createdAt || 'message'}-${index}`}
+                    className={`applicant-message ${item.kind === 'request_info' ? 'is-request' : ''} ${mine ? 'is-mine' : ''}`}
+                  >
+                    <div className="applicant-message-head">
+                      <span className="applicant-message-kind">
+                        {mine ? 'Your reply' : item.kind === 'request_info' ? 'Information request' : 'Admissions update'}
+                      </span>
+                      <span className="applicant-message-meta">
+                        {mine ? 'You' : (item.senderName || 'Admissions office')}
+                        {item.createdAt ? ` · ${fmtDateTime(item.createdAt)}` : ''}
+                      </span>
+                    </div>
+                    {item.body && <p className="applicant-message-body">{item.body}</p>}
+                    {item.items?.length > 0 && (
+                      <ul className="applicant-message-items">
+                        {item.items.map((entry) => <li key={entry}>{entry}</li>)}
+                      </ul>
+                    )}
+                  </article>
+                );
+              })}
             </div>
           ) : (
             <div className="applicant-message-empty">
-              No messages from the registrar yet. If the school needs something, their update will appear
-              here automatically.
+              No messages from the registrar yet. The school will message you here first; once they
+              do, you can reply on this page.
             </div>
+          )}
+          {canMessageRegistrar && (
+            <form
+              className="applicant-reply"
+              onSubmit={(e) => { e.preventDefault(); sendReply(); }}
+            >
+              <label className="lb" htmlFor="applicant-reply">Reply to the admissions office</label>
+              <textarea
+                id="applicant-reply"
+                rows={3}
+                maxLength={2000}
+                value={reply}
+                onChange={(e) => setReply(e.target.value)}
+                placeholder="Type your reply here…"
+                disabled={sendingReply}
+              />
+              <div className="applicant-reply-actions">
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-sm"
+                  disabled={sendingReply || !reply.trim()}
+                >
+                  {sendingReply ? 'Sending…' : 'Send reply'}
+                </button>
+                <span className="text-muted">Your reply appears in this conversation for admissions staff.</span>
+              </div>
+            </form>
           )}
         </section>
 
@@ -284,7 +335,7 @@ export default function ApplicantPortal() {
             <div className="alert alert-error" style={{ marginTop: 16 }}>
               <strong>The school needs something from you</strong>
               <p style={{ marginTop: 6 }}>
-                Read the information request in “Messages from the registrar” above, upload any requested
+                Read the information request in “Messages with the registrar” above, upload any requested
                 document, then send your application back to admissions.
               </p>
             </div>

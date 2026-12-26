@@ -2128,14 +2128,14 @@ ApplicationDocumentSchema.index({ registrationId: 1, category: 1 });
 ApplicationDocumentSchema.index({ schoolId: 1, studentId: 1 });
 
 // ---------------- Student Registration wizard ----------------
-// One-way messages written by admissions staff and read in the Applicant
-// Portal. There is deliberately no applicant-side create endpoint: staff open
-// the conversation, and applicants reply by supplying documents/resubmitting.
+// Conversation between admissions staff and the Applicant Portal. Staff must
+// start it; applicants may only append after at least one staff message exists.
 const AdmissionsMessageSchema = new mongoose.Schema({
   kind: { type: String, enum: ['message', 'request_info'], default: 'message' },
   body: { type: String, default: '' },
   items: { type: [String], default: [] },
   senderName: { type: String, default: '' },
+  senderRole: { type: String, enum: ['registrar', 'applicant'], default: 'registrar' },
   createdAt: { type: Date, default: Date.now }
 }, { _id: true });
 

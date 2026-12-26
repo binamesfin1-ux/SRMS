@@ -19,6 +19,7 @@ const { upload: applicantUpload } = makeUploader(
 );
 
 const CLOSED = new Set(['approved', 'rejected']);
+const OPEN_FOR_MESSAGES = new Set(['pending', 'under_review', 'additional_info_required']);
 
 function serializeAdmissionsMessage(message) {
   const raw = message && message.toObject ? message.toObject() : (message || {});
@@ -28,13 +29,14 @@ function serializeAdmissionsMessage(message) {
     body: raw.body || '',
     items: Array.isArray(raw.items) ? raw.items : [],
     senderName: raw.senderName || 'Admissions office',
+    senderRole: raw.senderRole === 'applicant' ? 'applicant' : 'registrar',
     createdAt: raw.createdAt || null
   };
 }
 
-// The feed is append-only on the staff side. Older applications created before
-// the message history existed still surface their single stored request, even
-// after newer staff updates have been appended.
+// The feed is append-only. Older applications created before the message
+// history existed still surface their single stored request, even after newer
+// staff updates have been appended.
 function applicantMessages(reg) {
   const messages = (reg.admissionsMessages || []).map(serializeAdmissionsMessage);
   if (reg.admissionsMessageToApplicant) {
@@ -48,6 +50,7 @@ function applicantMessages(reg) {
         body: reg.admissionsMessageToApplicant,
         items: reg.outstandingRequirements || [],
         senderName: reg.reviewedBy || 'Admissions office',
+        senderRole: 'registrar',
         createdAt: reg.reviewedAt || reg.updatedAt || null
       });
     }
@@ -55,7 +58,14 @@ function applicantMessages(reg) {
   return messages;
 }
 
+function hasRegistrarMessage(reg) {
+  const messages = reg.admissionsMessages || [];
+  if (messages.some((entry) => (entry.senderRole || 'registrar') !== 'applicant')) return true;
+  return Boolean(reg.admissionsMessageToApplicant);
+}
+
 function applicantView(reg, document) {
+  const messages = applicantMessages(reg);
   return {
     id: String(reg._id),
     applicationNumber: reg.applicationNumber || '',
@@ -90,7 +100,8 @@ function applicantView(reg, document) {
     },
     reportCard: serializeDocument(document),
     message: reg.admissionsMessageToApplicant || '',
-    messages: applicantMessages(reg),
+    messages,
+    canMessageRegistrar: OPEN_FOR_MESSAGES.has(reg.status) && hasRegistrarMessage(reg),
     outstandingRequirements: reg.outstandingRequirements || [],
     rejectionReason: reg.status === 'rejected' ? (reg.rejectionReason || '') : '',
     email: reg.applicantCredentialsEmail || null,
@@ -156,14 +167,54 @@ router.put('/application/report-card', requireApplicant, applicantUpload.single(
   }
 });
 
-// Applicants cannot start a conversation with admissions. Messages are
-// staff-initiated only; the applicant's response channel is uploading documents
-// and resubmitting when asked. Keep this explicit refusal rather than silently
-// returning 404 so a stray client cannot look like a successful no-op.
+// Applicants can reply to an existing conversation, but cannot start one. The
+// first message must come from admissions staff; afterwards the applicant may
+// send follow-ups while the application is still pending review.
 router.post('/application/messages', requireApplicant, async (req, res) => {
-  res.status(403).json({
-    error: 'Applicants cannot send messages to the registrar. The school will message you here if anything is needed; upload documents or resubmit when asked.'
-  });
+  try {
+    const reg = req.registration;
+    if (!OPEN_FOR_MESSAGES.has(reg.status)) {
+      return res.status(409).json({ error: 'This application is closed. Contact the school office if you need help.' });
+    }
+    if (!hasRegistrarMessage(reg)) {
+      return res.status(403).json({
+        error: 'You cannot message the registrar first. Wait for the school to send you a message; once they do, you can reply here.'
+      });
+    }
+    const message = String((req.body && req.body.message) || '').trim().slice(0, 2000);
+    if (!message) return res.status(400).json({ error: 'Write a reply first.' });
+    const senderName = (reg.studentInfo && reg.studentInfo.fullName) || reg.applicantUsername || 'Applicant';
+    reg.admissionsMessages = [
+      ...(reg.admissionsMessages || []),
+      {
+        kind: 'message',
+        body: message,
+        items: [],
+        senderName,
+        senderRole: 'applicant',
+        createdAt: new Date()
+      }
+    ].slice(-100);
+    reg.updatedAt = new Date();
+    await reg.save();
+    await logAudit({
+      schoolId: reg.schoolId, actorType: 'applicant', actorId: String(reg._id),
+      action: 'registration_applicant_message', targetType: 'registration', targetId: String(reg._id),
+      details: { length: message.length }
+    }).catch(() => {});
+    const { notifyAdmins } = require('../ws');
+    notifyAdmins?.(reg.schoolId, {
+      type: 'registration',
+      message: `${senderName} replied to the admissions office`,
+      from: 'applicant',
+      registrationId: String(reg._id)
+    });
+    const current = await ensureReportCardDocument(reg);
+    res.json({ application: applicantView(reg, current) });
+  } catch (err) {
+    console.error('[applicant.js] message', err);
+    res.status(500).json({ error: 'Server error' });
+  }
 });
 
 // After supplying what admissions asked for, the applicant explicitly sends the

@@ -94,14 +94,17 @@ async function uniqueApplicationNumber(schoolId) {
   return `APP-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 }
 
-// Messages are staff-initiated only. The applicant portal can read this feed
-// but deliberately has no route to append to it.
-function pushAdmissionsMessage(reg, { kind = 'message', body = '', items = [], senderName = '' }) {
+// Staff can start a conversation; applicant replies are appended only after
+// the first staff message exists (enforced in routes/applicant.js).
+function pushAdmissionsMessage(reg, {
+  kind = 'message', body = '', items = [], senderName = '', senderRole = 'registrar'
+}) {
   const next = {
     kind,
     body,
     items: Array.isArray(items) ? items.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 12) : [],
     senderName: senderName || 'Admissions office',
+    senderRole: senderRole === 'applicant' ? 'applicant' : 'registrar',
     createdAt: new Date()
   };
   reg.admissionsMessages = [...(reg.admissionsMessages || []), next].slice(-100);
@@ -873,9 +876,9 @@ router.patch('/registrations/:id/report-card', requireAdmin, registrarOnly, requ
   }
 });
 
-// Send a one-way update to the applicant without changing the application
-// status. The applicant stays on the pending page and can read the message;
-// they have no way to start or reply to a conversation from there.
+// Send an update to the applicant without changing the application status.
+// The first message starts the conversation, after which the applicant can
+// reply from their pending page.
 router.post('/registrations/:id/messages', requireAdmin, registrarOnly, requireRegistrarEdit, async (req, res) => {
   try {
     const reg = await Registration.findOne({ _id: req.params.id, schoolId: req.session.school_id });

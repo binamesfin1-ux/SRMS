@@ -95,6 +95,7 @@ describe('Registration confirmation credentials', () => {
     expect(screen.getByText('ParentAbebe')).toBeTruthy();
     expect(screen.getByText('family-pass-456')).toBeTruthy();
     expect(screen.getByText(/read messages from the registrar/i)).toBeTruthy();
+    expect(screen.getByText(/once they message you, you can reply/i)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Open Applicant Portal' }));
 

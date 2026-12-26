@@ -139,8 +139,8 @@ export default function RegistrarAdmissions() {
     setActing('');
   };
 
-  // One-way update for the applicant's pending page. Status stays pending, and
-  // the applicant portal deliberately offers no reply/compose action.
+  // Update for the applicant's pending page. The first staff message starts the
+  // conversation so the applicant can reply; status stays unchanged.
   const sendMessage = async () => {
     if (!selected) return;
     if (!directMessage.trim()) { setMsg('Write a message for the applicant first.'); return; }
@@ -152,7 +152,7 @@ export default function RegistrarAdmissions() {
       setSelected(res.data.registration);
       setRows(rows.map((r) => (r._id === selected._id ? res.data.registration : r)));
       setDirectMessage('');
-      setMsg('Update sent to the applicant’s pending page. The application status did not change.');
+      setMsg('Update sent to the applicant’s pending page. The application status did not change and the applicant can now reply.');
     } catch (e) {
       setMsg(e.response?.data?.error || 'Failed to send the message.');
     }
@@ -508,8 +508,9 @@ export default function RegistrarAdmissions() {
             <div className="pm-form-card" style={{ marginTop: 16, paddingTop: 14, borderTop: '1px solid var(--divider)' }}>
               <span className="pm-panel-kicker">Message the applicant</span>
               <p className="pm-muted" style={{ margin: '4px 0 10px', fontSize: 12 }}>
-                One-way update shown on the applicant’s pending page. They cannot reply or start a
-                conversation, and this does not change the application status.
+                Send an update to the applicant’s pending page. Your first message starts the
+                conversation and lets the applicant reply; they cannot message first. This does not
+                change the application status.
               </p>
               <div className="pm-field">
                 <label htmlFor="admissions-direct-message">Update for the applicant</label>
@@ -557,15 +558,19 @@ export default function RegistrarAdmissions() {
 
           {selected.admissionsMessages?.length > 0 && (
             <div style={{ marginTop: 14 }}>
-              <span className="pm-panel-kicker">Sent to applicant</span>
+              <span className="pm-panel-kicker">Conversation with applicant</span>
               <ul style={{ margin: '8px 0 0 16px', padding: 0, fontSize: 12, lineHeight: 1.55 }}>
-                {selected.admissionsMessages.slice(-5).map((entry, index) => (
-                  <li key={entry._id || `${entry.createdAt || 'msg'}-${index}`} style={{ marginBottom: 6 }}>
-                    <strong>{entry.kind === 'request_info' ? 'Information request' : 'Update'}</strong>
-                    {' · '}{fmtDate(entry.createdAt)}
-                    <div>{entry.body}</div>
-                  </li>
-                ))}
+                {selected.admissionsMessages.slice(-10).map((entry, index) => {
+                  const reply = entry.senderRole === 'applicant';
+                  return (
+                    <li key={entry._id || `${entry.createdAt || 'msg'}-${index}`} style={{ marginBottom: 6 }}>
+                      <strong>{reply ? 'Applicant reply' : entry.kind === 'request_info' ? 'Information request' : 'Admissions update'}</strong>
+                      {' · '}{reply ? (entry.senderName || 'Applicant') : (entry.senderName || 'Admissions office')}
+                      {' · '}{fmtDate(entry.createdAt)}
+                      <div>{entry.body}</div>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           )}
