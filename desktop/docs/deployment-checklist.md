@@ -32,6 +32,13 @@ With electron-builder, `CSC_LINK` (path/base64 to the `.pfx`) and
       executable.
 - [ ] `--setup` has the correct server URL (and exam key, if the server requires
       it) and the health check passes.
+- [ ] `--config` has the intended protected policy (kiosk, shortcuts, clipboard,
+      camera, proxy), the admin password is stored in the school's password
+      manager, and a known export copy is kept for rollback/other PCs.
+- [ ] Verify `%APPDATA%\exam-center\exam-center.examconfig` is unreadable as
+      plaintext (it should be an encrypted JSON envelope, not readable settings).
+- [ ] On a test copy of the config file, confirm launching without the cached
+      key asks for the admin password and does not open the exam page.
 - [ ] The account cannot open Explorer/desktop/settings (see
       [windows-kiosk.md](windows-kiosk.md)).
 - [ ] A separate recovery administrator account is not kiosked.
@@ -89,8 +96,12 @@ bundled in the installer, so this must work with the lab network allowlisted.
       sits still or moves normally.
 - [ ] A machine with no webcam must not block the exam. Confirm the paper starts
       and the coverage gap is reported once.
-- [ ] Set `EXAM_SHELL_CAMERA=0` on one PC and confirm no camera window opens and
-      no `camera_unavailable` event is recorded.
+- [ ] Set `EXAM_SHELL_CAMERA=0` (or turn camera monitoring off in `--config`) on
+      one PC and confirm no camera window opens and no `camera_unavailable`
+      event is recorded. Also test turning phone detection or cover detection off
+      individually in the protected configuration.
+- [ ] Test configured shortcut/clipboard relaxations (e.g. allow copy, block
+      paste) and confirm they change behavior only after saving and restarting.
 - [ ] Start an unproctored/practice exam; no camera monitor should start.
 - [ ] Submit the paper and confirm the camera indicator light turns off (the
       hidden window is destroyed). Repeat after a forced exit.

@@ -57,3 +57,41 @@ test('zoom shortcuts that could hide the timer are blocked', () => {
     assert.equal(isBlockedShortcut(key({ key: k, ctrl: true }), { platform: 'linux' }), true, k);
   }
 });
+
+test('protected configuration can relax specific shortcuts', () => {
+  const options = {
+    platform: 'win32',
+    allowDevTools: true,
+    allowReload: true,
+    allowZoom: true,
+    allowPrint: true
+  };
+  assert.equal(isBlockedShortcut(key({ key: 'F12' }), options), false);
+  assert.equal(isBlockedShortcut(key({ key: 'i', ctrl: true, shift: true }), options), false);
+  assert.equal(isBlockedShortcut(key({ key: 'F5' }), options), false);
+  assert.equal(isBlockedShortcut(key({ key: 'r', ctrl: true }), options), false);
+  assert.equal(isBlockedShortcut(key({ key: '+', ctrl: true }), options), false);
+  assert.equal(isBlockedShortcut(key({ key: 'p', ctrl: true }), options), false);
+  assert.equal(isBlockedShortcut(key({ key: 'w', ctrl: true }), options), true);
+  assert.equal(isBlockedShortcut(key({ key: 'Tab', alt: true }), options), true);
+});
+
+test('clipboard restrictions can be configured independently', () => {
+  const options = { platform: 'win32', allowCopy: false, allowCut: false, allowPaste: false };
+  assert.equal(isBlockedShortcut(key({ key: 'c', ctrl: true }), options), true);
+  assert.equal(isBlockedShortcut(key({ key: 'x', ctrl: true }), options), true);
+  assert.equal(isBlockedShortcut(key({ key: 'v', ctrl: true }), options), true);
+  assert.equal(isBlockedShortcut(key({ key: 'a', ctrl: true }), options), false);
+  // The clipboard rule still applies when the shortcut master switch is off.
+  assert.equal(
+    isBlockedShortcut(key({ key: 'v', ctrl: true }), { ...options, blockShortcuts: false }),
+    true
+  );
+});
+
+test('blockShortcuts=false releases the global key block but not clipboard policy', () => {
+  const options = { platform: 'win32', blockShortcuts: false };
+  assert.equal(isBlockedShortcut(key({ key: 'F12' }), options), false);
+  assert.equal(isBlockedShortcut(key({ key: 'a', meta: true }), options), false);
+  assert.equal(isBlockedShortcut(key({ key: 'v', ctrl: true }), options), false);
+});

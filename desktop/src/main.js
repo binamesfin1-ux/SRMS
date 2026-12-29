@@ -21,7 +21,7 @@
 // Assigned Access / Shell Launcher; see desktop/README.md.
 
 const {
-  app, BrowserWindow, globalShortcut, ipcMain, powerMonitor, session, safeStorage, protocol
+  app, BrowserWindow, dialog, globalShortcut, ipcMain, powerMonitor, session, safeStorage, protocol
 } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -30,18 +30,34 @@ const {
   buildSignedHeaders, normalizeExamKey, isValidExamKey, normalizeDeviceId, newDeviceId
 } = require('./shellAuth');
 const {
-  normalizeServerUrl, isSameOrigin, buildStartUrl, buildExamResumeUrl, buildProbeUrl
+  normalizeServerUrl, originOf, isSameOrigin, buildStartUrl, buildExamResumeUrl, buildProbeUrl
 } = require('./policy');
 const {
   normalizeSittingMeta, makeSittingMarker, touchMarker, markExit, buildExitReport
 } = require('./report');
 const { isBlockedShortcut } = require('./shortcuts');
+const {
+  CONFIG_FILE_NAME,
+  DEFAULT_CONFIG,
+  MIN_ADMIN_PASSWORD_LENGTH,
+  MAX_FILE_BYTES,
+  ConfigError,
+  normalizeConfig,
+  validateConfig,
+  validateAdminPassword,
+  parseEnvelope,
+  createProtectedConfig,
+  decryptConfigWithKey,
+  unlockProtectedConfig,
+  serializeEnvelope
+} = require('./config');
 
 // In-memory partition: cookies and localStorage die with the app, so the next
 // student on a shared lab PC always types their own credentials. The exam can
 // still be resumed after a login because the server owns the sitting.
 const PARTITION = 'exam-shell';
 const SETUP_FLAG = '--setup';
+const CONFIG_FLAG = '--config';
 
 // The camera monitor runs in its own in-memory session so its permission grant
 // can never be reused by the exam page, and a submitted paper leaves no camera
@@ -97,6 +113,9 @@ const LOCK_SHORTCUTS = [
 
 let mainWindow = null;
 let setupWindow = null;
+let configWindow = null;
+let pendingConfigImportPath = '';
+let appPrepared = false;
 let examActive = false;
 let lastMarkerTouch = 0;
 let refocusTimer = null;
@@ -123,6 +142,7 @@ function configFile() {
 }
 
 let configCache = null;
+let policyState = null;
 
 function readConfig() {
   if (configCache) return configCache;
@@ -143,9 +163,99 @@ function writeConfig(patch) {
   return next;
 }
 
+// ---------------------------------------------------------------------------
+// Protected exam configuration (Safe Exam Browser-style policy)
+// ---------------------------------------------------------------------------
+
+function policyFile() {
+  return path.join(app.getPath('userData'), CONFIG_FILE_NAME);
+}
+
+function readPolicyRaw() {
+  try {
+    return fs.readFileSync(policyFile(), 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function cachePolicyKey(key) {
+  const sealed = key && Buffer.isBuffer(key) ? encryptToken(key.toString('base64')) : null;
+  writeConfig({ policyKeyEnc: sealed });
+}
+
+// Runtime reads the encrypted file on every launch, using a derived key sealed
+// by the OS keyring (DPAPI) from the last successful admin unlock. If the file
+// was copied from another PC, edited or the cache is missing, the shell fails
+// closed and asks for the admin password in the configuration window. The admin
+// password itself is never stored.
+function refreshPolicyState() {
+  let raw;
+  try {
+    raw = readPolicyRaw();
+  } catch {
+    policyState = {
+      configured: true,
+      locked: true,
+      reason: 'The configuration file could not be read. Check permissions on it and try again.',
+      policy: normalizeConfig(DEFAULT_CONFIG)
+    };
+    return policyState;
+  }
+  if (raw === null) {
+    policyState = {
+      configured: false,
+      locked: false,
+      reason: '',
+      policy: normalizeConfig(DEFAULT_CONFIG)
+    };
+    return policyState;
+  }
+  const cached = decryptToken(readConfig().policyKeyEnc);
+  if (cached) {
+    try {
+      const policy = decryptConfigWithKey(raw, Buffer.from(cached, 'base64'));
+      policyState = { configured: true, locked: false, reason: '', policy };
+      return policyState;
+    } catch {
+      /* cache does not match this file; require the admin password */
+    }
+  }
+  policyState = {
+    configured: true,
+    locked: true,
+    reason: 'Enter the admin password to unlock the protected Exam Center configuration.',
+    policy: normalizeConfig(DEFAULT_CONFIG)
+  };
+  return policyState;
+}
+
+function ensurePolicyState() {
+  if (!policyState) refreshPolicyState();
+  return policyState;
+}
+
+function policy() {
+  return ensurePolicyState().policy;
+}
+
+function policyIsConfigured() {
+  return ensurePolicyState().configured;
+}
+
+function setUnlockedPolicy(config, key) {
+  const normalized = normalizeConfig(config);
+  policyState = { configured: true, locked: false, reason: '', policy: normalized };
+  cachePolicyKey(key);
+  return normalized;
+}
+
 function readServerUrl() {
   const fromEnv = normalizeServerUrl(process.env.EXAM_SHELL_URL);
   if (fromEnv) return fromEnv;
+  const fromPolicy = normalizeServerUrl(policy().serverUrl);
+  if (fromPolicy) return fromPolicy;
   return normalizeServerUrl(readConfig().serverUrl);
 }
 
@@ -348,13 +458,98 @@ async function reportPendingExit() {
 function kioskEnabled() {
   if (process.env.EXAM_SHELL_KIOSK === '0') return false;
   if (process.env.EXAM_SHELL_KIOSK === '1') return true;
+  if (policyIsConfigured()) return policy().examWindow.kiosk;
   // A packaged build on a lab PC is kiosk by default. Dev runs stay windowed so
   // the shell can be worked on (EXAM_SHELL_KIOSK=1 forces it either way).
   return app.isPackaged;
 }
 
+function fullscreenWindowEnabled() {
+  if (policyIsConfigured()) return policy().examWindow.fullscreen || policy().examWindow.kiosk;
+  return kioskEnabled();
+}
+
 function devToolsEnabled() {
-  return !app.isPackaged || process.env.EXAM_SHELL_DEVTOOLS === '1';
+  if (process.env.EXAM_SHELL_DEVTOOLS === '1') return true;
+  if (process.env.EXAM_SHELL_DEVTOOLS === '0') return false;
+  if (policyIsConfigured()) return policy().browser.allowDevTools;
+  return !app.isPackaged;
+}
+
+function lockDuringExam() {
+  return !policyIsConfigured() || policy().examWindow.lockDuringExam;
+}
+
+function blockCloseDuringExam() {
+  return !policyIsConfigured() || policy().examWindow.blockCloseDuringExam;
+}
+
+function alwaysOnTopEnabled() {
+  return !policyIsConfigured() || policy().examWindow.alwaysOnTop;
+}
+
+function hideTaskbarEnabled() {
+  return !policyIsConfigured() || policy().examWindow.hideTaskbar;
+}
+
+function contentProtectionEnabled() {
+  return !policyIsConfigured() || policy().examWindow.contentProtection;
+}
+
+function shortcutOptions() {
+  const browser = policy().browser;
+  const clipboard = policy().clipboard;
+  return {
+    blockShortcuts: browser.blockShortcuts,
+    allowDevTools: browser.allowDevTools,
+    allowReload: browser.allowReload,
+    allowZoom: browser.allowZoom,
+    allowPrint: browser.allowPrint,
+    allowCopy: clipboard.allowCopy,
+    allowCut: clipboard.allowCut,
+    allowPaste: clipboard.allowPaste
+  };
+}
+
+function navigationAllowed(target, origin) {
+  if (isSameOrigin(target, origin)) return true;
+  const browser = policy().browser;
+  if (!browser.allowExternalNavigation) return false;
+  const targetOrigin = originOf(target);
+  return !!targetOrigin && browser.allowedOrigins.includes(targetOrigin);
+}
+
+function cameraEnabled() {
+  if (process.env.EXAM_SHELL_CAMERA === '0') return false;
+  if (process.env.EXAM_SHELL_CAMERA === '1') return true;
+  if (policyIsConfigured()) return policy().camera.enabled;
+  return true;
+}
+
+function cameraDetectionOptions() {
+  const camera = policy().camera;
+  return {
+    phoneDetection: camera.phoneDetection !== false,
+    coverDetection: camera.coverDetection !== false
+  };
+}
+
+async function applyNetworkPolicy() {
+  try {
+    const network = policy().network;
+    const ses = session.fromPartition(PARTITION);
+    if (network.proxyMode === 'fixed' && network.proxyRules) {
+      const proxy = { mode: 'fixed_servers', proxyRules: network.proxyRules };
+      if (network.proxyBypass) proxy.proxyBypassRules = network.proxyBypass;
+      await ses.setProxy(proxy);
+    } else if (network.proxyMode === 'direct') {
+      await ses.setProxy({ mode: 'direct' });
+    } else {
+      await ses.setProxy({ mode: 'system' });
+    }
+  } catch {
+    /* a bad proxy must not crash the shell; the admin can correct it */
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -362,11 +557,8 @@ function devToolsEnabled() {
 // ---------------------------------------------------------------------------
 
 // Camera monitoring is on by default in the packaged shell. A school can turn
-// it off globally with EXAM_SHELL_CAMERA=0, or an exam can be unproctored
-// (proctorEnabled=false), in which case no camera window is opened at all.
-function cameraEnabled() {
-  return process.env.EXAM_SHELL_CAMERA !== '0';
-}
+// it off globally with EXAM_SHELL_CAMERA=0 or in the protected configuration;
+// an unproctored exam (proctorEnabled=false) never opens a camera window.
 
 function signedHeadersFor(method, pathname) {
   const key = readExamKey();
@@ -439,6 +631,7 @@ function configureCameraSession() {
 }
 
 function createCameraWindow() {
+  const detection = cameraDetectionOptions();
   const win = new BrowserWindow({
     show: false,
     width: 640,
@@ -452,7 +645,11 @@ function createCameraWindow() {
       sandbox: false,
       devTools: devToolsEnabled(),
       backgroundThrottling: false,
-      partition: CAMERA_PARTITION
+      partition: CAMERA_PARTITION,
+      additionalArguments: [
+        `--exam-camera-phone=${detection.phoneDetection ? '1' : '0'}`,
+        `--exam-camera-cover=${detection.coverDetection ? '1' : '0'}`
+      ]
     }
   });
   win.setMenuBarVisibility(false);
@@ -482,6 +679,8 @@ function stopCameraMonitor() {
 
 function startCameraMonitor(meta) {
   if (!cameraEnabled()) return;
+  const detection = cameraDetectionOptions();
+  if (!detection.phoneDetection && !detection.coverDetection) return;
   if (!meta || meta.proctorEnabled === false) return;
   const clean = normalizeSittingMeta(meta);
   const token = typeof meta.authToken === 'string' ? meta.authToken : '';
@@ -637,8 +836,11 @@ function configureSession() {
   } catch {
     /* older Electron without the handler */
   }
-  // The paper is the only content this app ever shows.
-  ses.on('will-download', (event) => event.preventDefault());
+  // The paper is the only content this app ever shows; downloads are refused
+  // unless the protected configuration explicitly enables them.
+  ses.on('will-download', (event) => {
+    if (!policy().browser.allowDownloads) event.preventDefault();
+  });
 
   // Sign requests to the school server when an exam key is configured. The
   // server-side gate (EXAM_SHELL_REQUIRED) rejects a normal browser that opens
@@ -690,19 +892,25 @@ function setExamLockdown(active) {
   const win = mainWindow;
   try {
     if (active) {
-      win.setKiosk(true);
-      win.setFullScreen(true);
-      win.setAlwaysOnTop(true, 'screen-saver');
-      win.setSkipTaskbar(true);
-      win.setClosable(false);
-      win.setMinimizable(false);
-      win.setMaximizable(false);
-      win.setResizable(false);
-      try { win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* older Electron */ }
-      win.moveTop();
-      win.focus();
-      registerLockShortcuts();
-      scheduleExamFocus(0);
+      if (lockDuringExam()) {
+        if (kioskEnabled()) win.setKiosk(true);
+        if (fullscreenWindowEnabled()) win.setFullScreen(true);
+        if (alwaysOnTopEnabled()) {
+          win.setAlwaysOnTop(true, 'screen-saver');
+          try {
+            win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+          } catch { /* older Electron */ }
+        }
+        if (hideTaskbarEnabled()) win.setSkipTaskbar(true);
+        win.setMinimizable(false);
+        win.setMaximizable(false);
+        win.setResizable(false);
+        win.moveTop();
+        win.focus();
+        if (policy().browser.blockShortcuts) registerLockShortcuts();
+        scheduleExamFocus(0);
+      }
+      win.setClosable(!blockCloseDuringExam());
     } else {
       win.setAlwaysOnTop(false);
       win.setSkipTaskbar(false);
@@ -713,9 +921,10 @@ function setExamLockdown(active) {
       try { win.setVisibleOnAllWorkspaces(false); } catch { /* older Electron */ }
       if (kioskEnabled()) {
         win.setKiosk(true);
+        win.setFullScreen(true);
       } else {
         win.setKiosk(false);
-        win.setFullScreen(false);
+        win.setFullScreen(fullscreenWindowEnabled());
       }
       unregisterLockShortcuts();
       if (refocusTimer) {
@@ -731,15 +940,17 @@ function setExamLockdown(active) {
 // Pull the window back in front after an attempted app switch. The page still
 // observes the blur and reports it; this only enforces the window position.
 function enforceExamFocus() {
-  if (!examActive || !mainWindow || mainWindow.isDestroyed()) return;
+  if (!examActive || !lockDuringExam() || !mainWindow || mainWindow.isDestroyed()) return;
   const win = mainWindow;
   try {
     if (win.isMinimized()) win.restore();
     if (!win.isVisible()) win.show();
     if (kioskEnabled() && !win.isKiosk()) win.setKiosk(true);
-    if (!win.isFullScreen()) win.setFullScreen(true);
-    win.setAlwaysOnTop(true, 'screen-saver');
-    win.moveTop();
+    if (fullscreenWindowEnabled() && !win.isFullScreen()) win.setFullScreen(true);
+    if (alwaysOnTopEnabled()) {
+      win.setAlwaysOnTop(true, 'screen-saver');
+      win.moveTop();
+    }
     win.focus();
   } catch {
     /* the next focus/blur event retries */
@@ -747,7 +958,7 @@ function enforceExamFocus() {
 }
 
 function scheduleExamFocus(delay = 80) {
-  if (!examActive) return;
+  if (!examActive || !lockDuringExam()) return;
   if (refocusTimer) clearTimeout(refocusTimer);
   refocusTimer = setTimeout(() => {
     refocusTimer = null;
@@ -756,6 +967,7 @@ function scheduleExamFocus(delay = 80) {
 }
 
 function registerLockShortcuts() {
+  if (!policy().browser.blockShortcuts) return;
   for (const accelerator of LOCK_SHORTCUTS) {
     if (registeredLockShortcuts.has(accelerator)) continue;
     try {
@@ -858,7 +1070,8 @@ function createMainWindow(serverUrl) {
     minHeight: 700,
     show: false,
     kiosk,
-    fullscreen: kiosk,
+    fullscreen: fullscreenWindowEnabled(),
+    skipTaskbar: kiosk && hideTaskbarEnabled(),
     autoHideMenuBar: true,
     backgroundColor: '#0f172a',
     title: 'Exam Center',
@@ -884,21 +1097,22 @@ function createMainWindow(serverUrl) {
   });
 
   mainWindow.removeMenu();
-  // Keep the paper out of screenshots, screen shares and most recorders. This
-  // is a strong deterrent, not a guarantee against external cameras.
-  mainWindow.setContentProtection(true);
+  // Keep the paper out of screenshots, screen shares and most recorders unless
+  // the school explicitly relaxes that in the protected configuration.
+  mainWindow.setContentProtection(contentProtectionEnabled());
 
   const contents = mainWindow.webContents;
 
-  // Only the school's own origin may replace the document. Links to anywhere
-  // else are refused instead of opening a browser window.
+  // Only the school's own origin (plus any origins the admin explicitly
+  // allow-listed) may replace the document. Everything else is refused instead
+  // of opening a browser window.
   contents.on('will-navigate', (event, target) => {
-    if (isSameOrigin(target, origin)) return;
+    if (navigationAllowed(target, origin)) return;
     event.preventDefault();
     sendLifecycle('external-navigation-blocked');
   });
   contents.on('will-redirect', (event, target) => {
-    if (isSameOrigin(target, origin)) return;
+    if (navigationAllowed(target, origin)) return;
     event.preventDefault();
     sendLifecycle('external-navigation-blocked');
   });
@@ -917,7 +1131,7 @@ function createMainWindow(serverUrl) {
   // The Windows key / Alt+Tab never reach this event; globalShortcut and kiosk
   // handle those in setExamLockdown().
   contents.on('before-input-event', (event, input) => {
-    if (!isBlockedShortcut(input)) return;
+    if (!isBlockedShortcut(input, shortcutOptions())) return;
     event.preventDefault();
     sendLifecycle('shortcut-blocked');
   });
@@ -939,19 +1153,19 @@ function createMainWindow(serverUrl) {
   mainWindow.on('focus', () => sendLifecycle('focus'));
   mainWindow.on('minimize', (event) => {
     sendLifecycle('minimize');
-    if (!examActive) return;
+    if (!examActive || !lockDuringExam()) return;
     try { event.preventDefault(); } catch { /* not cancellable on every OS */ }
     scheduleExamFocus(30);
   });
   mainWindow.on('hide', () => {
     sendLifecycle('hide');
-    if (examActive) scheduleExamFocus(30);
+    if (examActive && lockDuringExam()) scheduleExamFocus(30);
   });
   mainWindow.on('restore', () => {
-    if (examActive) scheduleExamFocus(0);
+    if (examActive && lockDuringExam()) scheduleExamFocus(0);
   });
   mainWindow.on('leave-full-screen', () => {
-    if (examActive) scheduleExamFocus(0);
+    if (examActive && lockDuringExam()) scheduleExamFocus(0);
   });
 
   // "Stay in the exam until you submit" at the window level. The page marks the
@@ -959,7 +1173,7 @@ function createMainWindow(serverUrl) {
   // submitted. A renderer crash clears it too, so a broken page cannot trap the
   // machine forever; the server watchdog closes the sitting in that case.
   mainWindow.on('close', (event) => {
-    if (!examActive) return;
+    if (!examActive || !blockCloseDuringExam()) return;
     event.preventDefault();
     touchSitting();
     sendLifecycle('close-blocked');
@@ -1009,6 +1223,11 @@ function createMainWindow(serverUrl) {
 }
 
 function focusMain() {
+  if (configWindow) {
+    configWindow.show();
+    configWindow.focus();
+    return;
+  }
   if (setupWindow) {
     setupWindow.show();
     setupWindow.focus();
@@ -1023,6 +1242,13 @@ function focusMain() {
 // ---------------------------------------------------------------------------
 // First-run / reconfiguration
 // ---------------------------------------------------------------------------
+
+function loadSetupPage() {
+  if (!setupWindow || setupWindow.isDestroyed()) return;
+  setupWindow.loadFile(path.join(__dirname, 'setup.html'), {
+    query: { server: readServerUrl(), key: readExamKey() }
+  }).catch(() => {});
+}
 
 function openSetup() {
   if (setupWindow) {
@@ -1051,15 +1277,93 @@ function openSetup() {
   setupWindow.once('ready-to-show', () => {
     if (setupWindow && !setupWindow.isDestroyed()) setupWindow.show();
   });
-  setupWindow.loadFile(path.join(__dirname, 'setup.html'), {
-    query: { server: readServerUrl(), key: readExamKey() }
-  }).catch(() => {});
+  loadSetupPage();
   setupWindow.on('closed', () => {
     setupWindow = null;
     // Closing setup without a saved address and without a window leaves nothing
     // to interact with; quit rather than linger as an invisible process.
-    if (!mainWindow) app.quit();
+    if (!mainWindow && !configWindow) app.quit();
   });
+}
+
+// Admin configuration window. The renderer is sandboxed and only talks through
+// config-preload.js; every password check and file operation stays in the main
+// process. Existing files always require the admin password to open.
+function openConfig() {
+  if (configWindow) {
+    configWindow.show();
+    configWindow.focus();
+    return;
+  }
+  configWindow = new BrowserWindow({
+    width: 980,
+    height: 860,
+    minWidth: 760,
+    minHeight: 600,
+    resizable: true,
+    show: false,
+    backgroundColor: '#0f172a',
+    title: 'Exam Center configuration',
+    webPreferences: {
+      preload: path.join(__dirname, 'config-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      devTools: devToolsEnabled()
+    }
+  });
+  configWindow.removeMenu();
+  configWindow.once('ready-to-show', () => {
+    if (configWindow && !configWindow.isDestroyed()) configWindow.show();
+  });
+  configWindow.loadFile(path.join(__dirname, 'config.html')).catch(() => {});
+  configWindow.on('closed', () => {
+    configWindow = null;
+    pendingConfigImportPath = '';
+    // A setup window left open behind the editor may now show a protected
+    // server address; refresh it so its check uses the current configuration.
+    if (setupWindow) loadSetupPage();
+    if (!mainWindow && !setupWindow) {
+      if (!ensurePolicyState().locked) {
+        const origin = readServerUrl();
+        if (origin) {
+          prepareMain();
+          createMainWindow(origin);
+        } else {
+          openSetup();
+        }
+      } else {
+        app.quit();
+      }
+    }
+  });
+}
+
+function prepareMain() {
+  if (appPrepared) return;
+  appPrepared = true;
+  // Capture the sitting before the report clears the marker; a power failure
+  // should reopen the paper, not leave the student on a portal where BnexusAI
+  // could answer the questions they were stuck on.
+  captureResumeSitting();
+  // A marker from the previous run means the app went away with a paper open.
+  // Report it before login, so it is never lost just because the next student
+  // on this PC is someone else.
+  void reportPendingExit();
+}
+
+function maybeLaunchMainAfterConfig() {
+  if (ensurePolicyState().locked) return;
+  prepareMain();
+  if (mainWindow || setupWindow) return;
+  const origin = readServerUrl();
+  if (!origin) return;
+  createMainWindow(origin);
+}
+
+function configErrorMessage(err) {
+  if (err instanceof ConfigError) return err.message;
+  return 'Could not use the configuration file.';
 }
 
 async function serverResponds(origin) {
@@ -1080,7 +1384,19 @@ function registerIpc() {
   ipcMain.handle('exam-shell:save-server', async (_event, raw, rawKey) => {
     // Backwards compatible with the older page that sent only the address.
     const payload = raw && typeof raw === 'object' ? raw : { url: raw, key: rawKey };
-    const origin = normalizeServerUrl(payload.url);
+    const protectedOrigin = policyIsConfigured() && policy().serverUrl
+      ? normalizeServerUrl(policy().serverUrl)
+      : '';
+    let origin = normalizeServerUrl(payload.url);
+    if (protectedOrigin) {
+      if (origin && origin !== protectedOrigin) {
+        return {
+          ok: false,
+          error: 'The server address is managed by the protected configuration. Open Admin configuration (--config) to change it.'
+        };
+      }
+      origin = protectedOrigin;
+    }
     if (!origin) {
       return { ok: false, error: 'Enter the full address, for example https://exams.school.edu.et' };
     }
@@ -1101,6 +1417,149 @@ function registerIpc() {
 
   ipcMain.on('exam-shell:close-setup', () => {
     if (setupWindow) setupWindow.close();
+  });
+
+  ipcMain.on('exam-shell:open-config', () => {
+    openConfig();
+  });
+
+  ipcMain.handle('exam-config:status', () => {
+    const state = ensurePolicyState();
+    return {
+      ok: true,
+      configured: state.configured,
+      locked: state.locked,
+      reason: state.reason,
+      defaults: normalizeConfig(DEFAULT_CONFIG),
+      minPasswordLength: MIN_ADMIN_PASSWORD_LENGTH
+    };
+  });
+
+  ipcMain.handle('exam-config:unlock', async (_event, password) => {
+    try {
+      const raw = readPolicyRaw();
+      if (raw === null) {
+        return { ok: false, error: 'No protected configuration exists yet. Set an admin password to create one.' };
+      }
+      const opened = unlockProtectedConfig(raw, typeof password === 'string' ? password : '');
+      setUnlockedPolicy(opened.config, opened.key);
+      await applyNetworkPolicy();
+      maybeLaunchMainAfterConfig();
+      return { ok: true, config: opened.config };
+    } catch (err) {
+      return { ok: false, error: configErrorMessage(err) };
+    }
+  });
+
+  ipcMain.handle('exam-config:save', async (_event, payload) => {
+    try {
+      const source = payload && typeof payload === 'object' ? payload : {};
+      const checked = validateConfig(source.config);
+      if (!checked.ok) return { ok: false, error: checked.errors[0] || 'Check the configuration values.' };
+
+      const currentPassword = typeof source.currentPassword === 'string' ? source.currentPassword : '';
+      const newPassword = typeof source.newPassword === 'string' ? source.newPassword : '';
+      const existingRaw = readPolicyRaw();
+      let finalPassword = newPassword;
+
+      if (existingRaw !== null) {
+        if (!currentPassword) {
+          return { ok: false, error: 'Enter the current admin password to save changes.' };
+        }
+        try {
+          unlockProtectedConfig(existingRaw, currentPassword);
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof ConfigError && err.code === 'INVALID_PASSWORD'
+              ? 'The current admin password is incorrect.'
+              : configErrorMessage(err)
+          };
+        }
+        if (!newPassword) finalPassword = currentPassword;
+      } else if (!newPassword) {
+        return { ok: false, error: 'Set an admin password to protect this configuration.' };
+      }
+
+      const passwordError = validateAdminPassword(finalPassword);
+      if (passwordError) return { ok: false, error: passwordError };
+
+      const protectedConfig = createProtectedConfig(checked.config, finalPassword);
+      const file = policyFile();
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const tmp = `${file}.tmp`;
+      fs.writeFileSync(tmp, serializeEnvelope(protectedConfig.envelope), { mode: 0o600 });
+      fs.renameSync(tmp, file);
+      setUnlockedPolicy(checked.config, protectedConfig.key);
+      await applyNetworkPolicy();
+      maybeLaunchMainAfterConfig();
+      return { ok: true, configured: true, locked: false };
+    } catch (err) {
+      return { ok: false, error: configErrorMessage(err) };
+    }
+  });
+
+  ipcMain.handle('exam-config:pick-import', async () => {
+    const parent = configWindow && !configWindow.isDestroyed() ? configWindow : undefined;
+    const result = await dialog.showOpenDialog(parent, {
+      title: 'Import Exam Center configuration',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Exam Center configuration', extensions: ['examconfig', 'json'] },
+        { name: 'All files', extensions: ['*'] }
+      ]
+    });
+    if (result.canceled || !result.filePaths[0]) return { ok: false, canceled: true };
+    const file = result.filePaths[0];
+    try {
+      const stat = fs.statSync(file);
+      if (!stat.isFile()) return { ok: false, error: 'Choose a configuration file.' };
+      if (stat.size > MAX_FILE_BYTES) return { ok: false, error: 'The configuration file is too large.' };
+      pendingConfigImportPath = file;
+      return { ok: true, fileName: path.basename(file) };
+    } catch {
+      return { ok: false, error: 'Could not read that configuration file.' };
+    }
+  });
+
+  ipcMain.handle('exam-config:import', (_event, payload) => {
+    if (!pendingConfigImportPath) {
+      return { ok: false, error: 'Choose a configuration file first.' };
+    }
+    try {
+      const raw = fs.readFileSync(pendingConfigImportPath, 'utf8');
+      const password = payload && typeof payload.password === 'string' ? payload.password : '';
+      const opened = unlockProtectedConfig(raw, password);
+      pendingConfigImportPath = '';
+      return { ok: true, config: opened.config };
+    } catch (err) {
+      return { ok: false, error: configErrorMessage(err) };
+    }
+  });
+
+  ipcMain.handle('exam-config:export', async () => {
+    if (!policyIsConfigured() || ensurePolicyState().locked) {
+      return { ok: false, error: 'Unlock and save the configuration before exporting it.' };
+    }
+    const parent = configWindow && !configWindow.isDestroyed() ? configWindow : undefined;
+    const result = await dialog.showSaveDialog(parent, {
+      title: 'Export Exam Center configuration',
+      defaultPath: 'ExamCenter.examconfig',
+      filters: [{ name: 'Exam Center configuration', extensions: ['examconfig'] }]
+    });
+    if (result.canceled || !result.filePath) return { ok: false, canceled: true };
+    try {
+      const raw = fs.readFileSync(policyFile(), 'utf8');
+      parseEnvelope(raw);
+      fs.writeFileSync(result.filePath, raw, { mode: 0o600 });
+      return { ok: true, fileName: path.basename(result.filePath) };
+    } catch (err) {
+      return { ok: false, error: configErrorMessage(err) };
+    }
+  });
+
+  ipcMain.on('exam-config:close', () => {
+    if (configWindow) configWindow.close();
   });
 
   ipcMain.on('exam-shell:exam-active', (_event, payload) => {
@@ -1185,42 +1644,55 @@ function registerIpc() {
 // ---------------------------------------------------------------------------
 
 function start() {
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     configureSession();
     configureCameraSession();
     registerIpc();
-
-    // Capture the sitting before the report clears the marker; a power failure
-    // should reopen the paper, not leave the student on a portal where BnexusAI
-    // could answer the questions they were stuck on.
-    captureResumeSitting();
-
-    // A marker from the previous run means the app went away with a paper
-    // open. Report it before login, so it is never lost just because the next
-    // student on this PC is someone else.
-    void reportPendingExit();
+    refreshPolicyState();
 
     powerMonitor.on('lock-screen', () => sendLifecycle('screen-lock'));
     powerMonitor.on('suspend', () => sendLifecycle('suspend'));
     powerMonitor.on('resume', () => sendLifecycle('resume'));
 
-    const origin = readServerUrl();
-    if (process.argv.includes(SETUP_FLAG) || !origin) openSetup();
-    else createMainWindow(origin);
-
     app.on('activate', () => {
-      if (mainWindow || setupWindow) return;
+      if (mainWindow || setupWindow || configWindow) return;
+      if (ensurePolicyState().locked) {
+        openConfig();
+        return;
+      }
       const current = readServerUrl();
       if (current) createMainWindow(current);
       else openSetup();
     });
+
+    // A protected configuration copied from another PC (or edited outside the
+    // app) has no matching OS-keyring cache. Fail closed and ask for the admin
+    // password before loading any exam content.
+    if (ensurePolicyState().locked) {
+      openConfig();
+      return;
+    }
+
+    await applyNetworkPolicy();
+    prepareMain();
+
+    if (process.argv.includes(CONFIG_FLAG)) {
+      openConfig();
+      return;
+    }
+
+    const origin = readServerUrl();
+    if (process.argv.includes(SETUP_FLAG) || !origin) openSetup();
+    else createMainWindow(origin);
   });
 
   // A student opening the app twice should focus the sitting that already
-  // exists, not start a second WebView against the same paper.
+  // exists, not start a second WebView against the same paper. Admins can use
+  // --config / --setup to open the respective window instead.
   app.on('second-instance', (_event, argv) => {
     const run = () => {
-      if (argv.includes(SETUP_FLAG)) openSetup();
+      if (argv.includes(CONFIG_FLAG)) openConfig();
+      else if (argv.includes(SETUP_FLAG)) openSetup();
       else {
         // A second launch is an attempt to get a second copy of the paper.
         // Tell the page so the invigilator's board records it, then focus the
@@ -1234,7 +1706,7 @@ function start() {
   });
 
   app.on('before-quit', (event) => {
-    if (!examActive) return;
+    if (!examActive || !blockCloseDuringExam()) return;
     event.preventDefault();
     touchSitting();
     sendLifecycle('close-blocked');

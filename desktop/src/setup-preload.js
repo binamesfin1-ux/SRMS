@@ -7,6 +7,9 @@ contextBridge.exposeInMainWorld('examSetup', {
   save(address, examKey) {
     return ipcRenderer.invoke('exam-shell:save-server', { url: address, key: examKey });
   },
+  openConfig() {
+    ipcRenderer.send('exam-shell:open-config');
+  },
   cancel() {
     ipcRenderer.send('exam-shell:close-setup');
   }

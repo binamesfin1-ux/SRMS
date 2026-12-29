@@ -168,6 +168,66 @@ and a local administrator can extract it. Keep the OS kiosk as the hard
 boundary. Use `POST /api/exams/shell/exit-report` (above) for forced-exit
 reporting whether or not the gate is on.
 
+## Protected configuration (Safe Exam Browser-style)
+
+The shell can load a password-protected policy file that controls the exam
+window, navigation, shortcuts, clipboard, camera and proxy, mirroring the parts
+of Safe Exam Browser's configuration that Electron can enforce on a managed lab
+PC.
+
+The file lives at:
+
+```text
+%APPDATA%\exam-center\exam-center.examconfig
+```
+
+It is encrypted with AES-256-GCM using a key derived from the admin password
+with scrypt. The admin password itself is never stored. A derived key is sealed
+by the OS keyring (Windows DPAPI) after a successful admin unlock so the shell
+can launch unattended; if the file is copied from another PC, edited, or the
+cache is missing, the shell fails closed and asks for the admin password before
+loading any exam content.
+
+Open the configuration window with:
+
+```powershell
+"Exam Center.exe" --config
+```
+
+or press **Admin configuration…** on the setup screen. Existing configurations
+always require the admin password to view or change. A new install asks the
+admin to create a password (at least 8 characters). The window can also import
+and export the same protected `.examconfig` file for distributing a standard
+config to lab PCs; importing requires the source file's password, and saving
+re-encrypts the settings with this PC's admin password.
+
+| Configuration area | Settings |
+|---|---|
+| School server / start URL | Optional protected server origin (overrides the setup screen's address when set). |
+| Exam window & kiosk | Kiosk mode, fullscreen, always-on-top, hide from taskbar, lock window during an active exam, block close before submission, content protection (screenshot/recording block). |
+| Browser, navigation & shortcuts | Block keyboard escape shortcuts, allow/block devtools, reload, zoom shortcuts, printing, downloads, extra-origin navigation, additional allowed origins allowlist. |
+| Clipboard | Allow/block copy, cut and paste independently. |
+| Camera monitoring | Enable camera, phone detection, covered/blocked/frozen camera detection. |
+| Network / proxy | System proxy, direct connection, or fixed Chromium proxy rules with a bypass list. |
+| Admin password | Set or change the password protecting the configuration file. |
+
+Notes and boundaries:
+
+- Server, window, shortcut and network changes apply on the next launch; the
+  config window tells the admin to restart after saving. If the school server
+  requires the exam gate key, run `--setup` once per PC to store that key; the
+  protected config manages the server address while setup still saves the key.
+- Popups/new windows are always denied; extra origins only widen document
+  navigation when explicitly enabled.
+- Kiosk/fullscreen/refocus/shortcut blocking are in-app controls. True Alt+Tab,
+  Windows-key or Task Manager blocking still requires Assigned Access or Shell
+  Launcher (see [docs/windows-kiosk.md](docs/windows-kiosk.md)).
+- Environment variables remain development overrides: `EXAM_SHELL_URL`,
+  `EXAM_SHELL_KEY`, `EXAM_SHELL_KIOSK=1/0`, `EXAM_SHELL_CAMERA=0/1` and
+  `EXAM_SHELL_DEVTOOLS=1/0`. They take precedence over the protected policy.
+- If the admin password is lost, an OS administrator must delete
+  `exam-center.examconfig` and recreate it.
+
 ## Run it
 
 ```bash
@@ -179,15 +239,16 @@ EXAM_SHELL_URL=http://localhost:5173 npm start --prefix .
 ```
 
 Or start it without the env var and enter the server address on the first-run
-screen. The address is saved to `%APPDATA%/exam-center/shell-config.json`
-(Electron's `userData` folder).
+screen. The address and exam key are saved to
+`%APPDATA%/exam-center/shell-config.json` (Electron's `userData` folder).
 
 | Variable | Meaning |
 |---|---|
-| `EXAM_SHELL_URL` | School server origin. Overrides the saved address; useful in development. |
+| `EXAM_SHELL_URL` | School server origin. Overrides the saved address and protected configuration; useful in development. |
 | `EXAM_SHELL_KEY` | Exam gate key. Overrides the key entered on the setup screen; must match the server's `EXAM_SHELL_KEY`. |
-| `EXAM_SHELL_KIOSK=1` / `=0` | Force kiosk (fullscreen, no menu) on or off. Packaged builds default to on. |
-| `EXAM_SHELL_DEVTOOLS=1` | Allow devtools in a packaged build. Never enable this in a lab. |
+| `EXAM_SHELL_KIOSK=1` / `=0` | Force kiosk (fullscreen, no menu) on or off. Packaged builds default to on unless the protected configuration sets otherwise. |
+| `EXAM_SHELL_CAMERA=1` / `=0` | Force camera monitoring on or off, overriding the protected configuration. |
+| `EXAM_SHELL_DEVTOOLS=1` / `=0` | Allow or block devtools in a packaged build. Never enable this in a lab. |
 
 The setup screen also asks for the exam key when the server uses the gate. The
 key is stored in `%APPDATA%/exam-center/shell-config.json`, encrypted with the OS
@@ -196,11 +257,13 @@ keyring when available, and is never exposed to the exam page.
 Reconfigure a machine with:
 
 ```powershell
-"Exam Center.exe" --setup
+"Exam Center.exe" --setup    # server address + exam key
+"Exam Center.exe" --config   # protected exam/configuration policy
 ```
 
 The setup screen checks `<server>/api/health` before saving, so a typo is caught
-there instead of on the login screen.
+there instead of on the login screen. If the protected configuration sets a
+server address, change it through `--config` rather than `--setup`.
 
 ## Build
 

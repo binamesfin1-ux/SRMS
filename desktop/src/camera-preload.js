@@ -41,6 +41,16 @@ const CAPTURE_HEIGHT = 480;
 const SAMPLE_WIDTH = 64;
 const SAMPLE_HEIGHT = 48;
 
+function readArgument(prefix) {
+  const hit = process.argv.find((arg) => arg.startsWith(prefix));
+  return hit ? hit.slice(prefix.length) : '';
+}
+
+// Set by the main process from the protected configuration. Defaults stay on
+// for older callers and direct tests.
+const PHONE_DETECTION = readArgument('--exam-camera-phone=') !== '0';
+const COVER_DETECTION = readArgument('--exam-camera-cover=') !== '0';
+
 let stopped = false;
 let stream = null;
 let video = null;
@@ -229,7 +239,7 @@ async function ensureStream() {
     lastVideoTime = -1;
     lastProgressAt = Date.now();
     unavailableSent = false;
-    if (!detectTimer) detectTimer = setTimeout(detectTick, 400);
+    if (PHONE_DETECTION && !detectTimer) detectTimer = setTimeout(detectTick, 400);
     return true;
   } catch {
     return false;
@@ -262,7 +272,7 @@ function maybeReacquire(now) {
 }
 
 function checkCoverage() {
-  if (stopped || !video) return;
+  if (!COVER_DETECTION || stopped || !video) return;
   const now = Date.now();
 
   if (video.readyState < 2 || !video.videoWidth) {
@@ -299,7 +309,7 @@ function checkCoverage() {
 
 async function detectTick() {
   detectTimer = null;
-  if (stopped) return;
+  if (!PHONE_DETECTION || stopped) return;
   try {
     if (model && video && video.readyState >= 2 && video.videoWidth > 0) {
       const predictions = await model.detect(video, 8, 0.35);
@@ -325,6 +335,10 @@ async function detectTick() {
 async function start() {
   await whenDomReady();
   if (stopped) return;
+  if (!PHONE_DETECTION && !COVER_DETECTION) {
+    shutdown();
+    return;
+  }
 
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
     reportUnavailable('camera:unsupported');
@@ -351,33 +365,36 @@ async function start() {
     return;
   }
 
-  try {
-    await selectBackend();
-    model = await cocoSsd.load({ base: 'lite_mobilenet_v2', modelUrl: MODEL_URL });
-  } catch (err) {
-    reportUnavailable(`model:${String((err && err.message) || err).slice(0, 90)}`);
-    stopStream();
-    return;
+  if (PHONE_DETECTION) {
+    try {
+      await selectBackend();
+      model = await cocoSsd.load({ base: 'lite_mobilenet_v2', modelUrl: MODEL_URL });
+    } catch (err) {
+      reportUnavailable(`model:${String((err && err.message) || err).slice(0, 90)}`);
+      stopStream();
+      return;
+    }
+    if (stopped) {
+      stopStream();
+      return;
+    }
+    phoneWatch = createPhoneWatch({
+      minScore: MIN_SCORE,
+      confirmations: CONFIRMATIONS,
+      cooldownMs: COOLDOWN_MS
+    });
   }
-  if (stopped) {
-    stopStream();
-    return;
+  if (COVER_DETECTION) {
+    coverWatch = createCoverWatch({
+      minCoveredMs: MIN_COVERED_MS,
+      repeatMs: REPEAT_COVERED_MS
+    });
   }
-
-  phoneWatch = createPhoneWatch({
-    minScore: MIN_SCORE,
-    confirmations: CONFIRMATIONS,
-    cooldownMs: COOLDOWN_MS
-  });
-  coverWatch = createCoverWatch({
-    minCoveredMs: MIN_COVERED_MS,
-    repeatMs: REPEAT_COVERED_MS
-  });
   lastVideoTime = -1;
   lastProgressAt = Date.now();
 
-  coverageTimer = setInterval(checkCoverage, COVERAGE_INTERVAL_MS);
-  detectTimer = setTimeout(detectTick, 400);
+  if (COVER_DETECTION) coverageTimer = setInterval(checkCoverage, COVERAGE_INTERVAL_MS);
+  if (PHONE_DETECTION) detectTimer = setTimeout(detectTick, 400);
 }
 
 start().catch((err) => {

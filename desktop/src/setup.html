@@ -68,6 +68,12 @@
       cursor: pointer;
     }
     button:disabled { opacity: .6; cursor: progress; }
+    button.secondary {
+      margin-top: 10px;
+      background: rgba(148, 163, 184, .16);
+      color: #e2e8f0;
+      border: 1px solid rgba(148, 163, 184, .3);
+    }
     .hint { margin: 16px 0 0; font-size: 12px; color: #64748b; }
   </style>
 </head>
@@ -89,6 +95,7 @@
              placeholder="Paste the exam key">
       <p class="error" id="error" role="alert"></p>
       <button type="submit" id="save">Check and continue</button>
+      <button type="button" class="secondary" id="openConfig">Admin configuration…</button>
     </form>
     <p class="hint">
       Only students can sign in here, and only the exam pages open. Closing the
@@ -101,10 +108,16 @@
     const error = document.getElementById('error');
     const button = document.getElementById('save');
     const form = document.getElementById('form');
+    const openConfig = document.getElementById('openConfig');
     const params = new URLSearchParams(window.location.search);
 
     input.value = params.get('server') || '';
     keyInput.value = params.get('key') || '';
+    openConfig.addEventListener('click', () => {
+      if (window.examSetup && typeof window.examSetup.openConfig === 'function') {
+        window.examSetup.openConfig();
+      }
+    });
 
     form.addEventListener('submit', async (event) => {
       event.preventDefault();

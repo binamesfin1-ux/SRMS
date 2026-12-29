@@ -77,8 +77,11 @@ image's audit mode or through Group Policy / Intune so it survives re-imaging.
 1. Install `ExamCenter-<version>-setup.exe` per machine.
 2. Sign in as the exam account.
 3. Run `"C:\Program Files\Exam Center\Exam Center.exe" --setup`, enter the
-   school server address and, if IT provided one, the exam key.
-4. Confirm the app opens the exam list and a practice paper.
+   school server address and, if IT provided one, the exam key. If IT provided
+   a protected configuration, also run `--config` to apply/import it and keep
+   the admin password in the school's password manager.
+4. Confirm the app opens the exam list and a practice paper under the intended
+   kiosk, shortcut, clipboard and camera policy.
 5. Reboot and confirm the account lands in the app, not Explorer.
 
 If you use Shell Launcher plus the setup screen, the account can still reach the
@@ -139,6 +142,10 @@ land on an instance that has not seen its nonce.
   and `.\shell-launcher.ps1 -Remove -User examcenter`.
 - If the app will not start, sign in as the administrator, run
   `"Exam Center.exe" --setup`, and check `%APPDATA%\exam-center\shell-config.json`.
+  If the protected configuration is locked or rejected, run
+  `"Exam Center.exe" --config` and enter the admin password; if it is lost, an
+  OS administrator must delete `%APPDATA%\exam-center\exam-center.examconfig`
+  and recreate or re-import the configuration.
 - Forced-exit markers live in `%APPDATA%\exam-center\active-sitting.json`. The
   shell deletes one only after the server confirms it; a permanent marker means
   the server/network rejected the report and should be investigated, not
