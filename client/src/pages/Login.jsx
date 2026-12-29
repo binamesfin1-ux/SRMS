@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import BrandMark from '../components/BrandMark';
 import Icon from '../components/Icon';
 import { staffLanding } from '../components/RootRedirect';
+import { canOpenExamShellConfig, openExamShellConfig } from '../utils/examShell';
 import './login.css';
 
 // The platform owner is not school-scoped. This is the sentinel the API uses to
@@ -605,6 +606,18 @@ export default function UnifiedLogin() {
                 <Icon name="chevronRight" size={13} />
               </button>
             </div>
+            {canOpenExamShellConfig && (
+              <div className="auth-shell-tools">
+                <button
+                  type="button"
+                  className="auth-shell-config"
+                  onClick={openExamShellConfig}
+                >
+                  <Icon name="settings" size={14} />
+                  Admin configuration
+                </button>
+              </div>
+            )}
           </div>
           </>
           )}

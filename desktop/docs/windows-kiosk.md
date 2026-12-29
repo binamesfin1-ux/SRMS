@@ -78,8 +78,9 @@ image's audit mode or through Group Policy / Intune so it survives re-imaging.
 2. Sign in as the exam account.
 3. Run `"C:\Program Files\Exam Center\Exam Center.exe" --setup`, enter the
    school server address and, if IT provided one, the exam key. If IT provided
-   a protected configuration, also run `--config` to apply/import it and keep
-   the admin password in the school's password manager.
+   a protected configuration, also run `--config` (or click **Admin
+   configuration** on the login screen) to apply/import it and keep the admin
+   password in the school's password manager.
 4. Confirm the app opens the exam list and a practice paper under the intended
    kiosk, shortcut, clipboard and camera policy.
 5. Reboot and confirm the account lands in the app, not Explorer.

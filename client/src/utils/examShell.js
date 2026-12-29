@@ -10,6 +10,19 @@ const bridge = typeof window !== 'undefined' ? window.examShell : null;
 export const isExamShell = !!(bridge && bridge.isShell === true);
 export const examShellPlatform = bridge?.platform || '';
 export const examShellVersion = bridge?.version || '';
+export const canOpenExamShellConfig = typeof bridge?.openConfig === 'function';
+
+// Opens the desktop shell's password-protected configuration window. Browser
+// deployments and older shell builds do not expose the bridge method.
+export function openExamShellConfig() {
+  if (typeof bridge?.openConfig !== 'function') return false;
+  try {
+    bridge.openConfig();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // The shell is exam-only: login, the available-exams list, the paper, the
 // result, and the two account states a student can legitimately land on.

@@ -194,8 +194,9 @@ Open the configuration window with:
 "Exam Center.exe" --config
 ```
 
-or press **Admin configuration…** on the setup screen. Existing configurations
-always require the admin password to view or change. A new install asks the
+or from the GUI: press **Admin configuration** at the bottom of the login
+screen, or **Admin configuration…** on the setup screen. Existing
+configurations always require the admin password to view or change. A new install asks the
 admin to create a password (at least 8 characters). The window can also import
 and export the same protected `.examconfig` file for distributing a standard
 config to lab PCs; importing requires the source file's password, and saving

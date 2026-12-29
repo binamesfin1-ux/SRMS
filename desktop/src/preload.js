@@ -7,7 +7,8 @@
 //   { isShell, platform, version,
 //     setExamActive(active, meta), markAlive(),
 //     onLifecycle(handler), onFlushRequest(handler),
-//     pendingExitReport(), clearExitReport(reportId), retry() }
+//     pendingExitReport(), clearExitReport(reportId), retry(),
+//     openConfig() }
 
 const { contextBridge, ipcRenderer } = require('electron');
 
@@ -115,5 +116,11 @@ contextBridge.exposeInMainWorld('examShell', {
   // Used by the local offline page to retry the server.
   retry() {
     ipcRenderer.send('exam-shell:retry');
+  },
+
+  // Opens the password-protected Exam Center configuration window. The main
+  // process asks for the admin password whenever a protected file exists.
+  openConfig() {
+    ipcRenderer.send('exam-shell:open-config');
   }
 });
