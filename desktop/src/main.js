@@ -26,6 +26,7 @@ const {
 const path = require('node:path');
 const fs = require('node:fs');
 const { decodeEvidenceDataUrl } = require('./cameraPayload');
+const { cameraMediaAllowed } = require('./cameraPermission');
 const {
   buildSignedHeaders, normalizeExamKey, isValidExamKey, normalizeDeviceId, newDeviceId
 } = require('./shellAuth');
@@ -624,10 +625,7 @@ function configureCameraSession() {
       ? cameraProbeWindow.webContents
       : null;
     if (webContents !== monitor && webContents !== probe) return false;
-    const listed = details && (details.mediaTypes
-      || (details.mediaType ? [details.mediaType] : []));
-    const types = Array.isArray(listed) ? listed : [];
-    return types.length === 0 || types.includes('video');
+    return cameraMediaAllowed(details);
   };
   ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
     callback(allows(webContents, permission, details));
