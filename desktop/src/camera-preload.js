@@ -13,16 +13,29 @@
 // protocol, so this works on a lab network with no internet access.
 
 const { ipcRenderer } = require('electron');
-const tf = require('@tensorflow/tfjs-core');
-// Register both backends. WebGL is used when the renderer has it; CPU is the
-// fallback for a machine with WebGL disabled by group policy.
-require('@tensorflow/tfjs-backend-cpu');
-try {
-  require('@tensorflow/tfjs-backend-webgl');
-} catch {
-  /* CPU backend remains available */
+
+function readArgument(prefix) {
+  const hit = process.argv.find((arg) => arg.startsWith(prefix));
+  return hit ? hit.slice(prefix.length) : '';
 }
-const cocoSsd = require('@tensorflow-models/coco-ssd');
+
+// The probe runs before a paper opens and only needs a camera stream; skip the
+// detector bundles so the check is fast and cannot fail on model loading.
+const PROBE_MODE = readArgument('--exam-camera-probe=') === '1';
+let tf = null;
+let cocoSsd = null;
+if (!PROBE_MODE) {
+  tf = require('@tensorflow/tfjs-core');
+  // Register both backends. WebGL is used when the renderer has it; CPU is the
+  // fallback for a machine with WebGL disabled by group policy.
+  require('@tensorflow/tfjs-backend-cpu');
+  try {
+    require('@tensorflow/tfjs-backend-webgl');
+  } catch {
+    /* CPU backend remains available */
+  }
+  cocoSsd = require('@tensorflow-models/coco-ssd');
+}
 const { createPhoneWatch } = require('./phone');
 const { summarizePixels, classifyFrame, createCoverWatch } = require('./cameraQuality');
 
@@ -40,11 +53,6 @@ const CAPTURE_WIDTH = 640;
 const CAPTURE_HEIGHT = 480;
 const SAMPLE_WIDTH = 64;
 const SAMPLE_HEIGHT = 48;
-
-function readArgument(prefix) {
-  const hit = process.argv.find((arg) => arg.startsWith(prefix));
-  return hit ? hit.slice(prefix.length) : '';
-}
 
 // Set by the main process from the protected configuration. Defaults stay on
 // for older callers and direct tests.
@@ -332,6 +340,30 @@ async function detectTick() {
   if (!stopped) detectTimer = setTimeout(detectTick, FRAME_INTERVAL_MS);
 }
 
+// One-shot camera check before a proctored exam opens. It requests the real
+// camera stream through the same permission path as the monitor, then releases
+// it immediately. Missing hardware and OS/browser permission denials surface
+// here instead of leaving the student in an exam with no camera.
+async function probe() {
+  await whenDomReady();
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+    send('exam-camera:probe-result', { ok: false, reason: 'unsupported' });
+    return;
+  }
+  try {
+    const stream = await acquireStream();
+    const track = stream.getVideoTracks()[0];
+    const label = track && typeof track.label === 'string' ? track.label : '';
+    stream.getTracks().forEach((item) => item.stop());
+    send('exam-camera:probe-result', { ok: true, label: label.slice(0, 120) });
+  } catch (err) {
+    send('exam-camera:probe-result', {
+      ok: false,
+      reason: String((err && err.name) || 'unavailable').slice(0, 80)
+    });
+  }
+}
+
 async function start() {
   await whenDomReady();
   if (stopped) return;
@@ -397,7 +429,16 @@ async function start() {
   if (PHONE_DETECTION) detectTimer = setTimeout(detectTick, 400);
 }
 
-start().catch((err) => {
-  reportUnavailable(`start:${String((err && err.message) || err).slice(0, 90)}`);
-  stopStream();
-});
+if (PROBE_MODE) {
+  probe().catch((err) => {
+    send('exam-camera:probe-result', {
+      ok: false,
+      reason: String((err && err.message) || err || 'probe-failed').slice(0, 80)
+    });
+  });
+} else {
+  start().catch((err) => {
+    reportUnavailable(`start:${String((err && err.message) || err).slice(0, 90)}`);
+    stopStream();
+  });
+}

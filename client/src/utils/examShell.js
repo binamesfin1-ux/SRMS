@@ -11,6 +11,7 @@ export const isExamShell = !!(bridge && bridge.isShell === true);
 export const examShellPlatform = bridge?.platform || '';
 export const examShellVersion = bridge?.version || '';
 export const canOpenExamShellConfig = typeof bridge?.openConfig === 'function';
+export const canCheckExamShellCamera = typeof bridge?.checkCamera === 'function';
 
 // Opens the desktop shell's password-protected configuration window. Browser
 // deployments and older shell builds do not expose the bridge method.
@@ -21,6 +22,31 @@ export function openExamShellConfig() {
     return true;
   } catch {
     return false;
+  }
+}
+
+// Asks the desktop shell to verify that a camera is present and usable before
+// a proctored paper opens. Browsers and older shells are treated as
+// not-required so they keep their existing behaviour.
+export async function checkExamShellCamera(meta) {
+  if (typeof bridge?.checkCamera !== 'function') {
+    return { ok: true, required: false, skipped: 'unsupported' };
+  }
+  try {
+    const result = await bridge.checkCamera({
+      proctorEnabled: meta?.proctorEnabled !== false
+    });
+    if (!result || typeof result !== 'object') {
+      return { ok: false, required: true, reason: 'camera-unavailable' };
+    }
+    return {
+      ok: result.ok === true,
+      required: result.required !== false,
+      reason: typeof result.reason === 'string' ? result.reason : '',
+      label: typeof result.label === 'string' ? result.label : ''
+    };
+  } catch {
+    return { ok: false, required: true, reason: 'camera-unavailable' };
   }
 }
 

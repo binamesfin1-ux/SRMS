@@ -91,16 +91,24 @@ abandoned sitting independently of this report.
 
 ## Camera phone monitoring
 
-The camera monitor is opt-in by hardware, not by a separate app. It starts only
-when all of these are true:
+The camera monitor starts only when all of these are true:
 
 - the sitting is proctored (`exam.proctorEnabled !== false`);
 - the shell is running a paper (`setExamActive(true)`);
-- `EXAM_SHELL_CAMERA` is not `0`;
-- a webcam and the bundled detector model are available.
+- `EXAM_SHELL_CAMERA` is not `0`.
 
-It runs in a hidden window in its own in-memory session, so the exam page never
-receives the stream and the permission grant cannot be reused.
+Before a proctored paper opens, the shell runs a one-shot camera check through
+the same hidden-window permission path. If no camera exists, Windows/privacy
+policy blocks access, or the camera is busy, the exam stays closed with a
+**Camera required** screen and a **Check camera again** button. In other words,
+the desktop app no longer opens a proctored paper on a machine without a
+working camera. The monitor then uses the camera throughout the sitting.
+
+Both the check and monitor run in a hidden window in their own in-memory
+session, so the exam page never receives the stream and the permission grant
+cannot be reused. Electron grants this internal window access itself; Windows
+shows no per-app prompt for Win32 desktop apps. If Windows Settings disables
+camera access for desktop apps, the student sees the camera error screen.
 
 1. The detector is COCO-SSD `ssdlite_mobilenet_v2`, bundled under
    `desktop/models/` and served over the `exam-model://` protocol. No internet
@@ -141,10 +149,11 @@ Privacy boundaries:
 - audio is never requested;
 - the monitor stops on submit, on leaving the paper, on app exit, and if the
   server says the sitting has ended or the login is no longer valid;
-- no camera, a refused permission or a model failure records one
-  `camera_unavailable` event (severity 1) so a clean-looking sitting is not
-  mistaken for one that was camera-covered;
-- a school can disable the feature globally with `EXAM_SHELL_CAMERA=0`.
+- a camera that disappears mid-paper, or a model failure after the paper opens,
+  records one `camera_unavailable` event (severity 1) so a clean-looking sitting
+  is not mistaken for one that was camera-covered;
+- a school can disable the feature globally with `EXAM_SHELL_CAMERA=0`, in
+  which case the pre-exam camera gate is skipped too.
 
 ## Requiring the shell on the server
 

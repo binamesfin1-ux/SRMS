@@ -127,6 +127,10 @@ let resumeToken = '';
 // The camera monitor and the sitting it belongs to. The token stays in memory
 // only and is used by the main process to attach evidence to that session.
 let cameraWindow = null;
+let cameraProbeWindow = null;
+let cameraProbePromise = null;
+let cameraProbeFinish = null;
+let cameraProbeTimer = null;
 let cameraContext = null;
 let cameraUnavailableReported = false;
 let cameraCoveredReportedAt = 0;
@@ -615,7 +619,11 @@ function configureCameraSession() {
   registerModelProtocol(ses.protocol);
   const allows = (webContents, permission, details) => {
     if (permission !== 'media') return false;
-    if (!cameraWindow || webContents !== cameraWindow.webContents) return false;
+    const monitor = cameraWindow && !cameraWindow.isDestroyed() ? cameraWindow.webContents : null;
+    const probe = cameraProbeWindow && !cameraProbeWindow.isDestroyed()
+      ? cameraProbeWindow.webContents
+      : null;
+    if (webContents !== monitor && webContents !== probe) return false;
     const listed = details && (details.mediaTypes
       || (details.mediaType ? [details.mediaType] : []));
     const types = Array.isArray(listed) ? listed : [];
@@ -675,6 +683,92 @@ function stopCameraMonitor() {
   if (!win || win.isDestroyed()) return;
   try { win.webContents.send('exam-camera:stop'); } catch { /* closing anyway */ }
   try { win.destroy(); } catch { /* already gone */ }
+}
+
+function clearCameraProbe() {
+  if (cameraProbeTimer) {
+    clearTimeout(cameraProbeTimer);
+    cameraProbeTimer = null;
+  }
+  const win = cameraProbeWindow;
+  cameraProbeWindow = null;
+  if (!win || win.isDestroyed()) return;
+  try { win.destroy(); } catch { /* already gone */ }
+}
+
+function finishCameraProbe(result) {
+  const finish = cameraProbeFinish;
+  cameraProbeFinish = null;
+  clearCameraProbe();
+  if (finish) finish(result);
+}
+
+function stopCameraProbe(result) {
+  if (!cameraProbeWindow && !cameraProbeFinish) return;
+  finishCameraProbe(result || { ok: false, required: true, reason: 'cancelled' });
+}
+
+// One-shot camera check before a proctored paper opens. It uses the same
+// isolated partition and permission path as the hidden monitor, then releases
+// the camera immediately. A missing camera, or an OS/group-policy camera block,
+// returns { ok: false } so the page can refuse to open the exam instead of
+// silently recording an unmonitored sitting.
+function probeCamera(meta) {
+  if (!cameraEnabled()) {
+    return Promise.resolve({ ok: true, required: false, skipped: 'disabled' });
+  }
+  const detection = cameraDetectionOptions();
+  if (!detection.phoneDetection && !detection.coverDetection) {
+    return Promise.resolve({ ok: true, required: false, skipped: 'disabled' });
+  }
+  if (meta && meta.proctorEnabled === false) {
+    return Promise.resolve({ ok: true, required: false, skipped: 'not-proctored' });
+  }
+  if (cameraProbePromise) return cameraProbePromise;
+
+  cameraProbePromise = new Promise((resolve) => {
+    cameraProbeFinish = resolve;
+    const win = new BrowserWindow({
+      show: false,
+      width: 320,
+      height: 240,
+      skipTaskbar: true,
+      focusable: false,
+      webPreferences: {
+        preload: path.join(__dirname, 'camera-preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false,
+        devTools: devToolsEnabled(),
+        backgroundThrottling: false,
+        partition: CAMERA_PARTITION,
+        additionalArguments: [
+          '--exam-camera-probe=1',
+          '--exam-camera-phone=0',
+          '--exam-camera-cover=0'
+        ]
+      }
+    });
+    cameraProbeWindow = win;
+    win.setMenuBarVisibility(false);
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event) => event.preventDefault());
+    win.webContents.on('will-attach-webview', (event) => event.preventDefault());
+    win.on('closed', () => {
+      if (cameraProbeWindow !== win) return;
+      cameraProbeWindow = null;
+      if (cameraProbeFinish) finishCameraProbe({ ok: false, required: true, reason: 'camera-closed' });
+    });
+    cameraProbeTimer = setTimeout(() => {
+      finishCameraProbe({ ok: false, required: true, reason: 'timeout' });
+    }, 15000);
+    win.loadFile(path.join(__dirname, 'camera.html')).catch(() => {
+      finishCameraProbe({ ok: false, required: true, reason: 'camera-page-failed' });
+    });
+  }).finally(() => {
+    cameraProbePromise = null;
+  });
+  return cameraProbePromise;
 }
 
 function startCameraMonitor(meta) {
@@ -1212,6 +1306,7 @@ function createMainWindow(serverUrl) {
   mainWindow.on('closed', () => {
     mainWindow = null;
     examActive = false;
+    stopCameraProbe();
     unregisterLockShortcuts();
     if (refocusTimer) {
       clearTimeout(refocusTimer);
@@ -1604,6 +1699,22 @@ function registerIpc() {
     resumeToken = '';
   });
 
+  // The page asks for a camera check before a proctored paper opens. The check
+  // runs in a short-lived hidden window so the exam page itself never receives
+  // a camera stream or permission grant.
+  ipcMain.handle('exam-shell:check-camera', (_event, meta) => probeCamera(meta));
+
+  ipcMain.on('exam-camera:probe-result', (event, result) => {
+    if (!cameraProbeWindow || event.sender !== cameraProbeWindow.webContents) return;
+    const ok = !!(result && result.ok === true);
+    finishCameraProbe({
+      ok,
+      required: true,
+      label: ok && typeof result.label === 'string' ? result.label.slice(0, 120) : '',
+      reason: ok ? '' : String((result && result.reason) || 'camera-unavailable').slice(0, 80)
+    });
+  });
+
   // The hidden camera window is the only sender allowed to submit a detection.
   // Data is validated again in uploadPhoneEvidence before it leaves the app.
   ipcMain.on('exam-camera:phone', (event, payload) => {
@@ -1714,6 +1825,7 @@ function start() {
 
   app.on('will-quit', () => {
     stopCameraMonitor();
+    stopCameraProbe();
     unregisterLockShortcuts();
     try { globalShortcut.unregisterAll(); } catch { /* already shutting down */ }
   });

@@ -8,7 +8,7 @@
 //     setExamActive(active, meta), markAlive(),
 //     onLifecycle(handler), onFlushRequest(handler),
 //     pendingExitReport(), clearExitReport(reportId), retry(),
-//     openConfig() }
+//     openConfig(), checkCamera(meta) }
 
 const { contextBridge, ipcRenderer } = require('electron');
 
@@ -122,5 +122,14 @@ contextBridge.exposeInMainWorld('examShell', {
   // process asks for the admin password whenever a protected file exists.
   openConfig() {
     ipcRenderer.send('exam-shell:open-config');
+  },
+
+  // Verifies that a camera is present and usable before a proctored exam opens.
+  // Resolves to { ok, required, reason?, label? }. The check uses the same
+  // permission path as the hidden monitor and never exposes the stream.
+  checkCamera(meta) {
+    return ipcRenderer
+      .invoke('exam-shell:check-camera', meta && typeof meta === 'object' ? meta : null)
+      .catch(() => ({ ok: false, required: true, reason: 'ipc-failed' }));
   }
 });

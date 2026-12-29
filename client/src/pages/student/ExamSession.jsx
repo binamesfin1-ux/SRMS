@@ -6,11 +6,13 @@ import ExamCalculator from '../../components/ExamCalculator';
 import CalculatorUnlock from '../../components/CalculatorUnlock';
 import Markdown from '../../components/studio/Markdown';
 import {
+  isExamShell,
   setExamActive,
   markShellAlive,
   onShellLifecycle,
   onShellFlush,
-  nativeLifecycleEvent
+  nativeLifecycleEvent,
+  checkExamShellCamera
 } from '../../utils/examShell';
 import '../pages.css';
 
@@ -46,6 +48,11 @@ export default function ExamSession() {
   // then 'present' or 'missing'. It only gates an exam whose creator demanded it.
   const [monitoringAck, setMonitoringAck] = useState(false);
   const [extensionState, setExtensionState] = useState('checking');
+  // Camera availability gate for the desktop shell. A proctored exam cannot
+  // open without a working camera; the browser deployment keeps its existing
+  // behaviour because it has no hidden monitor.
+  const [cameraCheck, setCameraCheck] = useState({ state: 'idle', reason: '' });
+  const [cameraAttempt, setCameraAttempt] = useState(0);
 
   const wsRef = useRef(null);
   const timerRef = useRef(null);
@@ -393,6 +400,36 @@ export default function ExamSession() {
     };
   }, [data, submitted, recordViolation, resetIdleTimer, handleInteract]);
 
+  // Verify the camera before a proctored desktop sitting can open. The hidden
+  // monitor cannot silently run without hardware: a missing camera, an OS
+  // privacy block or a camera already in use blocks the paper with a retryable
+  // message instead.
+  useEffect(() => {
+    if (!data || submitted) return undefined;
+    if (data.exam?.proctorEnabled === false) {
+      setCameraCheck({ state: 'not-required', reason: '' });
+      return undefined;
+    }
+    if (!isExamShell) {
+      setCameraCheck({ state: 'not-required', reason: '' });
+      return undefined;
+    }
+    let cancelled = false;
+    setCameraCheck({ state: 'checking', reason: '' });
+    checkExamShellCamera({ proctorEnabled: true }).then((result) => {
+      if (cancelled) return;
+      if (result && result.ok === true) {
+        setCameraCheck({ state: 'ok', reason: '' });
+      } else {
+        setCameraCheck({
+          state: 'failed',
+          reason: (result && typeof result.reason === 'string' && result.reason) || 'camera-unavailable'
+        });
+      }
+    });
+    return () => { cancelled = true; };
+  }, [data, submitted, cameraAttempt]);
+
   // Tell the native exam shell that a paper is on screen. In a browser every
   // helper here is a no-op. This is what turns on the kiosk window,
   // always-on-top, the close guard and the app-switch block while the paper is
@@ -400,6 +437,7 @@ export default function ExamSession() {
   useEffect(() => {
     if (!data || submitted) return;
     const proctorOn = data.exam?.proctorEnabled !== false;
+    if (proctorOn && isExamShell && cameraCheck.state !== 'ok') return;
     if (proctorOn && data.exam?.requireProctorExtension === true && extensionState !== 'present') return;
     if (proctorOn && !data.session?.monitoringConsentAt && !monitoringAck) return;
     setExamActive(true, {
@@ -412,7 +450,7 @@ export default function ExamSession() {
       authToken: localStorage.getItem('token') || authSession?.token || '',
       proctorEnabled: proctorOn
     });
-  }, [data, submitted, monitoringAck, extensionState, authSession, examId]);
+  }, [data, submitted, monitoringAck, extensionState, authSession, examId, cameraCheck.state]);
 
   // Leaving the page (submit, route change or the result screen) drops the
   // native guard. Deliberately no dependencies: this is unmount only.
@@ -484,6 +522,59 @@ export default function ExamSession() {
 
   const proctorOn = data.exam?.proctorEnabled !== false;
   const requireExtension = data.exam?.requireProctorExtension === true;
+  const cameraRequired = proctorOn && isExamShell;
+  const cameraReasonMessage = cameraCheck.reason === 'NotFoundError'
+    || cameraCheck.reason === 'DevicesNotFoundError'
+    ? 'No camera was found on this computer. Connect a working camera and try again.'
+    : cameraCheck.reason === 'NotAllowedError'
+      || cameraCheck.reason === 'SecurityError'
+      ? 'Camera access is blocked. In Windows Settings, allow desktop apps to use the camera, then try again.'
+      : cameraCheck.reason === 'NotReadableError'
+        || cameraCheck.reason === 'TrackStartError'
+        ? 'The camera is busy or could not be started. Close other camera apps and try again.'
+        : cameraCheck.reason === 'timeout' || cameraCheck.reason === 'camera-page-failed'
+          ? 'The camera did not start in time. Check that it is connected and not blocked by Windows privacy settings.'
+          : 'A working camera is required for this proctored exam. Connect or enable the camera, then try again.';
+
+  // A proctored desktop exam cannot open without a camera. Show the check while
+  // it runs and keep the paper closed on failure so the sitting is never
+  // silently unmonitored.
+  if (cameraRequired && (cameraCheck.state === 'idle' || cameraCheck.state === 'checking')) {
+    return (
+      <div className="page fade-in" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '70vh' }}>
+        <div className="glass card" style={{ maxWidth: 480, width: '100%', padding: 28, textAlign: 'center' }}>
+          <div style={{ fontSize: 40, marginBottom: 8 }}>📷</div>
+          <h2 style={{ fontFamily: 'Outfit', fontSize: 20, fontWeight: 800, marginBottom: 6 }}>Checking camera</h2>
+          <p className="text-muted" style={{ fontSize: 13 }}>
+            This proctored exam needs a working camera. Checking that it is available…
+          </p>
+        </div>
+      </div>
+    );
+  }
+  if (cameraRequired && cameraCheck.state !== 'ok') {
+    return (
+      <div className="page fade-in" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '70vh' }}>
+        <div className="glass card" style={{ maxWidth: 520, width: '100%', padding: 28, textAlign: 'center' }}>
+          <div style={{ fontSize: 40, marginBottom: 8 }}>📷</div>
+          <h2 style={{ fontFamily: 'Outfit', fontSize: 20, fontWeight: 800, marginBottom: 6 }}>Camera required</h2>
+          <p className="text-muted" style={{ fontSize: 13, marginBottom: 18 }}>
+            {cameraReasonMessage}
+          </p>
+          <div className="flex justify-between items-center gap-3">
+            <Link to="/student/exams" className="btn btn-ghost btn-sm">Back to exams</Link>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => setCameraAttempt((value) => value + 1)}
+            >
+              Check camera again
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // A required extension that never checked in blocks the paper. Optional until
   // an exam demands it, so a school without the extension is never locked out.
@@ -518,9 +609,10 @@ export default function ExamSession() {
           <p className="text-muted" style={{ fontSize: 13, marginBottom: 14 }}>
             This exam is monitored. Your activity — switching tabs or windows, opening other pages,
             copying or pasting, blocked shortcuts and going idle — is recorded and reported to your invigilator.
-            If this device has a camera, it is checked for phones being used to photograph the paper, and a
-            still image of a detected phone is attached to your exam record. If the camera is covered,
-            blocked, frozen or switched off during the exam, that is also reported to the invigilator.
+            A working camera is required before the paper opens in the Exam Center app. It is checked for
+            phones being used to photograph the paper, and a still image of a detected phone is attached to
+            your exam record. If the camera is covered, blocked, frozen or switched off during the exam, that
+            is also reported to the invigilator.
           </p>
           <p className="text-muted" style={{ fontSize: 13, marginBottom: 18 }}>
             Nothing is decided automatically from this record; your invigilator reviews it. By starting you

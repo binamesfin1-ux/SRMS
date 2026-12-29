@@ -81,8 +81,10 @@ bundled in the installer, so this must work with the lab network allowlisted.
       same evidence URL as a student or without a login; it must be refused.
 - [ ] Try `/uploads/exam-evidence/<file>` directly; it must return 404 even for
       staff, because evidence has no public URL.
-- [ ] Disable/cover the webcam and start a paper. The report must show one
-      `camera_unavailable` event, and the paper must still open normally.
+- [ ] Disable the webcam in Windows privacy settings or unplug it, then start a
+      proctored paper. A **Camera required** screen must appear and the paper
+      must not open. Re-enable/plug in the camera, click **Check camera again**,
+      and confirm the paper opens.
 - [ ] During a practice paper, cover the lens with tape or a hand. After about
       four seconds the invigilator board must show `camera_covered`; leave it
       covered and confirm a reminder appears about once a minute, not every
@@ -94,8 +96,9 @@ bundled in the installer, so this must work with the lab network allowlisted.
       reported as covered.
 - [ ] Confirm a normal, lit room is not reported as covered while the student
       sits still or moves normally.
-- [ ] A machine with no webcam must not block the exam. Confirm the paper starts
-      and the coverage gap is reported once.
+- [ ] A machine with no webcam must be refused before a proctored exam opens,
+      showing the missing-camera message instead of the paper. An unproctored
+      exam or a PC configured with camera monitoring off must still open.
 - [ ] Set `EXAM_SHELL_CAMERA=0` (or turn camera monitoring off in `--config`) on
       one PC and confirm no camera window opens and no `camera_unavailable`
       event is recorded. Also test turning phone detection or cover detection off
