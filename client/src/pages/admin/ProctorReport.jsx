@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import api from '../../api';
+import EvidenceThumb from '../../components/EvidenceThumb';
 import { labelOf, severityOf, severityTone, sourceLabel } from '../../utils/proctor';
 import '../pages.css';
 
@@ -30,6 +31,10 @@ const TYPE_OPTIONS = [
   { value: 'context_menu', label: 'Right-click menu' },
   { value: 'idle', label: 'Went idle' },
   { value: 'fullscreen_exit', label: 'Left fullscreen' },
+  { value: 'camera_phone', label: 'Phone detected by camera' },
+  { value: 'camera_covered', label: 'Camera view covered or blocked' },
+  { value: 'camera_unavailable', label: 'Camera monitoring unavailable' },
+  { value: 'forced_exit', label: 'Exam app closed during the exam' },
   { value: 'admin_flag', label: 'Flagged by invigilator' }
 ];
 
@@ -37,6 +42,7 @@ const SOURCE_OPTIONS = [
   { value: '', label: 'All sources' },
   { value: 'page', label: 'Page' },
   { value: 'extension', label: 'Extension' },
+  { value: 'shell', label: 'Exam app' },
   { value: 'admin', label: 'Invigilator' }
 ];
 
@@ -158,6 +164,7 @@ export default function ProctorReport() {
                       {e.title && <div className="text-muted" style={{ fontSize: 11 }}>{e.title}</div>}
                       {e.keyCombo && <div className="text-muted" style={{ fontSize: 11 }}>Keys: {e.keyCombo}</div>}
                       {e.detail && <div className="text-muted" style={{ fontSize: 11 }}>{e.detail}</div>}
+                      {e.evidenceUrl && <div style={{ marginTop: 6 }}><EvidenceThumb url={e.evidenceUrl} /></div>}
                     </td>
                   </tr>
                 ))}

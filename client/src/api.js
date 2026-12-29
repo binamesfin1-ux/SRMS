@@ -13,9 +13,10 @@ import axios from 'axios';
 // Set it to an absolute origin (http://host:port) only when the API genuinely
 // lives somewhere else.
 const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+const API_BASE = `${API_ORIGIN}/api`;
 
 const api = axios.create({
-  baseURL: `${API_ORIGIN}/api`,
+  baseURL: API_BASE,
   withCredentials: true,
   headers: { 'Content-Type': 'application/json' }
 });
@@ -78,8 +79,18 @@ export const WS_URL = (() => {
 export function assetUrl(filePath) {
   if (!filePath) return '';
   if (/^(https?:)?\/\//i.test(filePath) || filePath.startsWith('data:')) return filePath;
-  const origin = api.defaults.baseURL.replace(/\/api\/?$/, '');
+  const origin = API_BASE.replace(/\/api\/?$/, '');
   return origin + (filePath.startsWith('/') ? filePath : `/${filePath}`);
+}
+
+// A server resource (for example /api/exams/proctor/evidence/...) for a
+// request made through this axios instance. The instance already adds its
+// /api baseURL to relative paths, so passing the public /api/... URL raw would
+// request /api/api/... instead.
+export function apiRequestUrl(filePath) {
+  const resolved = assetUrl(filePath);
+  if (resolved.startsWith(`${API_BASE}/`)) return resolved.slice(API_BASE.length);
+  return resolved;
 }
 
 export function fetchMe() {

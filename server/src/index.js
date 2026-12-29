@@ -74,6 +74,9 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       ...helmet.contentSecurityPolicy.getDefaultDirectives(),
+      // Camera evidence thumbnails are fetched by axios as a private blob and
+      // rendered from URL.createObjectURL(); 'self' alone does not allow blob:.
+      'img-src': ["'self'", 'data:', 'blob:'],
       // Chat, exam sync and the call system use WebSockets on the same host.
       'connect-src': ["'self'", 'ws:', 'wss:'],
     },

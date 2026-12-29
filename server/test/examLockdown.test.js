@@ -460,6 +460,12 @@ describe('camera phone evidence', () => {
     assert.equal(upload.status, 409);
   });
 
+  test('allows authenticated blob evidence thumbnails in the app CSP', async () => {
+    const res = await fetch(`${baseUrl()}/api/health`);
+    const csp = res.headers.get('content-security-policy') || '';
+    assert.match(csp, /img-src[^;]*blob:/, 'the browser must be allowed to render fetched evidence blobs');
+  });
+
   test('records a covered camera as a proctoring event', async () => {
     const exam = await createExam();
     const res = await startSession(exam._id);

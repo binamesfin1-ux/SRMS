@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import api, { assetUrl } from '../api';
+import api, { apiRequestUrl } from '../api';
 
 // A private camera snapshot fetched with the invigilator's own session.
 //
@@ -17,7 +17,7 @@ export default function EvidenceThumb({ url, alt = 'Camera evidence' }) {
     if (!url) return undefined;
     setFailed(false);
     setSrc('');
-    api.get(assetUrl(url), { responseType: 'blob' })
+    api.get(apiRequestUrl(url), { responseType: 'blob' })
       .then((res) => {
         if (cancelled) return;
         objectUrl = URL.createObjectURL(res.data);
