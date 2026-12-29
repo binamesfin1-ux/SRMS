@@ -34,8 +34,14 @@
     h1 { margin: 0 0 10px; font-size: 22px; letter-spacing: -.02em; }
     p { margin: 0 0 8px; color: #94a3b8; font-size: 14px; line-height: 1.55; }
     .detail { min-height: 18px; color: #64748b; font-size: 12px; }
-    button {
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
       margin-top: 20px;
+    }
+    button {
       padding: 11px 22px;
       border: 0;
       border-radius: 10px;
@@ -44,6 +50,11 @@
       font-size: 14px;
       font-weight: 800;
       cursor: pointer;
+    }
+    button.secondary {
+      background: rgba(148, 163, 184, .16);
+      color: #e2e8f0;
+      border: 1px solid rgba(148, 163, 184, .3);
     }
   </style>
 </head>
@@ -54,7 +65,10 @@
     <p>This computer cannot reach <strong id="server">the exam server</strong>.</p>
     <p>Check the network, then try again. If it keeps failing, tell your invigilator.</p>
     <p class="detail" id="detail"></p>
-    <button type="button" id="retry">Try again</button>
+    <div class="actions">
+      <button type="button" id="retry">Try again</button>
+      <button type="button" class="secondary" id="openConfig">Admin configuration</button>
+    </div>
   </main>
   <script>
     const params = new URLSearchParams(window.location.search);
@@ -64,6 +78,11 @@
     if (detail) document.getElementById('detail').textContent = detail;
     document.getElementById('retry').addEventListener('click', () => {
       window.examShell.retry();
+    });
+    document.getElementById('openConfig').addEventListener('click', () => {
+      if (window.examShell && typeof window.examShell.openConfig === 'function') {
+        window.examShell.openConfig();
+      }
     });
   </script>
 </body>
