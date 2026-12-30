@@ -330,7 +330,7 @@ async function ensureStream() {
       return false;
     }
     attachStream(next);
-    coverWatch.reset();
+    resetCoverWatch();
     if (phoneWatch) phoneWatch.reset();
     lastVideoTime = -1;
     lastProgressAt = Date.now();
@@ -345,20 +345,33 @@ async function ensureStream() {
 }
 
 function reportCovered(watch, stats, now) {
-  const result = watch.observe(classifyFrame(stats), now);
-  if (!result.report) return;
-  send('exam-camera:covered', {
-    reason: result.reason,
-    mean: stats ? Math.round(stats.mean) : null,
-    std: stats ? Math.round(stats.std * 10) / 10 : null,
-    edge: stats ? Math.round(stats.edge * 10) / 10 : null
-  });
+  const reason = classifyFrame(stats);
+  const hadIssue = !!watch.current();
+  const result = watch.observe(reason, now);
+  if (result.report) {
+    send('exam-camera:covered', {
+      reason: result.reason,
+      mean: stats ? Math.round(stats.mean) : null,
+      std: stats ? Math.round(stats.std * 10) / 10 : null,
+      edge: stats ? Math.round(stats.edge * 10) / 10 : null
+    });
+    return;
+  }
+  // Tell the page the obstruction cleared so its warning goes away without
+  // waiting for the next alert.
+  if (!reason && hadIssue) send('exam-camera:clear');
 }
 
 function reportDisconnected(watch, reason, now) {
   const result = watch.observe(reason, now);
   if (!result.report) return;
   send('exam-camera:covered', { reason: result.reason });
+}
+
+function resetCoverWatch() {
+  const hadIssue = !!coverWatch.current();
+  coverWatch.reset();
+  if (hadIssue) send('exam-camera:clear');
 }
 
 function maybeReacquire(now) {

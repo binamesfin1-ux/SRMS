@@ -6,7 +6,7 @@
 //
 //   { isShell, platform, version,
 //     setExamActive(active, meta), markAlive(),
-//     onLifecycle(handler), onFlushRequest(handler),
+//     onLifecycle(handler), onFlushRequest(handler), onCameraWarning(handler),
 //     pendingExitReport(), clearExitReport(reportId), retry(),
 //     openConfig(), checkCamera(meta) }
 
@@ -98,6 +98,14 @@ contextBridge.exposeInMainWorld('examShell', {
       }
       ipcRenderer.send('exam-shell:flush-done');
     });
+  },
+
+  // The hidden camera monitor tells the main process when the view is covered,
+  // too dark, frozen or disconnected. The page gets the same notice so the
+  // student can fix it, and a null/empty detail when the camera recovers.
+  onCameraWarning(handler) {
+    if (typeof handler !== 'function') return () => {};
+    return subscribe('exam-shell:camera-warning', handler);
   },
 
   // A sitting marker left by a previous run. Resolves to null when there is

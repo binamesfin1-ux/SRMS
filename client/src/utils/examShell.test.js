@@ -112,3 +112,36 @@ describe('desktop shell camera check bridge', () => {
     });
   });
 });
+
+describe('desktop shell camera warning bridge', () => {
+  it('subscribes to monitor warnings and passes the payload through', async () => {
+    const unsubscribe = vi.fn();
+    let listener = null;
+    window.examShell = {
+      isShell: true,
+      platform: 'win32',
+      version: '0.1.0',
+      onCameraWarning: vi.fn((handler) => {
+        listener = handler;
+        return unsubscribe;
+      })
+    };
+
+    const { onExamShellCameraWarning } = await import('./examShell');
+    const handler = vi.fn();
+    const off = onExamShellCameraWarning(handler);
+    expect(window.examShell.onCameraWarning).toHaveBeenCalledTimes(1);
+    listener({ reason: 'camera-dark', detail: 'The camera view is too dark.' });
+    expect(handler).toHaveBeenCalledWith({ reason: 'camera-dark', detail: 'The camera view is too dark.' });
+    off();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('is a harmless no-op in browsers and older shells', async () => {
+    window.examShell = { isShell: true, platform: 'win32', version: '0.1.0' };
+
+    const { onExamShellCameraWarning } = await import('./examShell');
+    expect(typeof onExamShellCameraWarning(() => {})).toBe('function');
+    expect(onExamShellCameraWarning(() => {})()).toBeUndefined();
+  });
+});

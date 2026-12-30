@@ -676,6 +676,7 @@ function createCameraWindow() {
 function stopCameraMonitor() {
   cameraContext = null;
   cameraUnavailableSessionId = '';
+  notifyCameraWarning('', '');
   const win = cameraWindow;
   cameraWindow = null;
   if (!win || win.isDestroyed()) return;
@@ -842,11 +843,26 @@ async function uploadPhoneEvidence(dataUrl, detection) {
 const CAMERA_COVER_DETAILS = {
   'camera-black': 'The camera view is black. The lens may be covered.',
   'camera-white': 'The camera view is blank white. The lens may be covered.',
-  'camera-featureless': 'The camera view has no visible detail. The lens may be covered or blocked.',
-  'camera-dark': 'The camera view is dark and featureless. The lens may be covered.',
+  'camera-featureless': 'The camera view has no visible detail. The lens may be blocked, or the room may be too dark.',
+  'camera-dark': 'The camera view is too dark to see clearly. Turn on a light and check the lens.',
   'camera-frozen': 'The camera image has stopped updating.',
   'camera-disconnected': 'The camera is disconnected or has been switched off.'
 };
+
+// Keep the student informed too. Before this the hidden monitor only told the
+// invigilator's report, so a covered lens or dark room produced no on-screen
+// warning and the student had no chance to fix it.
+function notifyCameraWarning(reason, detail) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    mainWindow.webContents.send('exam-shell:camera-warning', {
+      reason: String(reason || '').slice(0, 40),
+      detail: String(detail || '').slice(0, 240)
+    });
+  } catch {
+    /* window is navigating or closing */
+  }
+}
 
 async function postCameraEvent(type, detail) {
   const ctx = cameraContext;
@@ -900,6 +916,7 @@ async function reportCameraCovered(rawReason) {
   cameraCoveredReportedAt = now;
   const reason = typeof rawReason === 'string' ? rawReason.slice(0, 40) : 'camera-blocked';
   const detail = CAMERA_COVER_DETAILS[reason] || 'The camera view is blocked or unavailable.';
+  notifyCameraWarning(reason, detail);
   await postCameraEvent('camera_covered', detail);
 }
 
@@ -1728,6 +1745,11 @@ function registerIpc() {
     if (!cameraWindow || event.sender !== cameraWindow.webContents) return;
     if (!payload || typeof payload !== 'object') return;
     void reportCameraCovered(payload.reason);
+  });
+
+  ipcMain.on('exam-camera:clear', (event) => {
+    if (!cameraWindow || event.sender !== cameraWindow.webContents) return;
+    notifyCameraWarning('', '');
   });
 
   ipcMain.on('exam-camera:unavailable', (event, reason) => {

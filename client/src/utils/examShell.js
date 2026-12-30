@@ -152,6 +152,20 @@ export function onShellLifecycle(handler) {
   }
 }
 
+// The hidden camera monitor reports a covered, dark, frozen or disconnected
+// view through the main process. Older shells and browsers do not provide this
+// channel, so subscribing is a harmless no-op there.
+export function onExamShellCameraWarning(handler) {
+  if (typeof bridge?.onCameraWarning !== 'function' || typeof handler !== 'function') {
+    return () => {};
+  }
+  try {
+    return bridge.onCameraWarning(handler) || (() => {});
+  } catch {
+    return () => {};
+  }
+}
+
 // The native side asks for an immediate sync (shutdown, explicit flush). The
 // handler may return a promise; the shell waits for it before closing.
 export function onShellFlush(handler) {

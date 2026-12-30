@@ -95,9 +95,12 @@ bundled in the installer, so this must work with the lab network allowlisted.
       must not open. Re-enable/plug in the camera, click **Check camera again**,
       and confirm the paper opens.
 - [ ] During a practice paper, cover the lens with tape or a hand. After about
-      four seconds the invigilator board must show `camera_covered`; leave it
-      covered and confirm a reminder appears about once a minute, not every
-      frame. Uncover the lens and confirm the next cover reports again.
+      four seconds the invigilator board must show `camera_covered` and the
+      student page must show a **Camera warning** banner; leave it covered and
+      confirm the reminder repeats about once a minute, not every frame. Uncover
+      the lens and confirm the next cover reports again and the banner clears
+      after a clear frame. In a dark room the same banner must mention lighting
+      so the student knows to turn on a light.
 - [ ] During a practice paper, disable the camera in Windows privacy settings or
       unplug a USB webcam. Confirm a `camera_covered` event is recorded, then
       re-enable it and confirm monitoring resumes without restarting the exam.

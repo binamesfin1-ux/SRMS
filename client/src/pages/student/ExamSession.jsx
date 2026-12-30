@@ -5,12 +5,14 @@ import { useAuth } from '../../context/AuthContext';
 import ExamCalculator from '../../components/ExamCalculator';
 import CalculatorUnlock from '../../components/CalculatorUnlock';
 import Markdown from '../../components/studio/Markdown';
+import Modal from '../../components/ui/Modal';
 import {
   isExamShell,
   setExamActive,
   markShellAlive,
   onShellLifecycle,
   onShellFlush,
+  onExamShellCameraWarning,
   nativeLifecycleEvent,
   checkExamShellCamera
 } from '../../utils/examShell';
@@ -55,6 +57,8 @@ export default function ExamSession() {
   const [cameraAttempt, setCameraAttempt] = useState(0);
   const [loadError, setLoadError] = useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
+  const [cameraWarning, setCameraWarning] = useState(null);
 
   const wsRef = useRef(null);
   const timerRef = useRef(null);
@@ -112,21 +116,14 @@ export default function ExamSession() {
 
   // The single submit path, declared before anything that can trigger it and
   // reading the live answers from a ref rather than a captured snapshot.
-  const handleSubmit = useCallback(async (auto = false) => {
+  const submitExam = useCallback(async () => {
     if (submittedRef.current) return;
-    const current = sessionDataRef.current;
-    if (!auto) {
-      const total = current?.questions?.length || 0;
-      const answered = Object.keys(answersRef.current).length;
-      if (!window.confirm(`Submit exam?\n\nAnswered: ${answered}/${total}\nUnanswered: ${total - answered}`)) {
-        return;
-      }
-    }
     submittedRef.current = true;
     setSubmitted(true);
+    setConfirmSubmitOpen(false);
     clearInterval(timerRef.current);
     clearInterval(syncTimerRef.current);
-    const sid = current?.session?._id;
+    const sid = sessionDataRef.current?.session?._id;
     try {
       if (sid) {
         await api.post('/exams/sync', { sessionId: sid, elapsedSeconds: syncCounterRef.current, answers: answersRef.current });
@@ -137,6 +134,18 @@ export default function ExamSession() {
       navigate('/student/exams');
     }
   }, [navigate]);
+
+  // A manual submit opens the in-page confirmation. Native window.confirm is
+  // avoided because the shell treats it as a separate focused window: its
+  // focus guard steals the click back and the student has to click repeatedly.
+  const handleSubmit = useCallback((auto = false) => {
+    if (submittedRef.current) return;
+    if (!auto) {
+      setConfirmSubmitOpen(true);
+      return;
+    }
+    void submitExam();
+  }, [submitExam]);
 
   const recordViolation = useCallback((reason, extra) => {
     // Compute the next count outside the updater: the updater must stay pure
@@ -245,7 +254,6 @@ export default function ExamSession() {
         if (msg.type === 'exam_timer_sync' && msg.remainingSeconds != null) {
           setRemaining(msg.remainingSeconds);
         } else if (msg.type === 'exam_ended') {
-          alert('This exam has ended.');
           handleSubmit(true);
         } else if (msg.type === 'exam_extended') {
           setRemaining((prev) => prev + (msg.addSeconds || 0));
@@ -486,6 +494,25 @@ export default function ExamSession() {
     };
   }, [data, submitted, flushAnswers, reportEvent]);
 
+  // Native camera-monitor warnings. The hidden monitor reports a covered,
+  // dark or disconnected view to the invigilator; showing the same warning here
+  // lets the student uncover the lens or turn on a light before it continues.
+  useEffect(() => {
+    if (!data || submitted) return undefined;
+    if (data.exam?.proctorEnabled === false) return undefined;
+    return onExamShellCameraWarning((payload) => {
+      const detail = payload && typeof payload.detail === 'string' ? payload.detail.trim() : '';
+      if (!detail) {
+        setCameraWarning(null);
+        return;
+      }
+      setCameraWarning({
+        reason: payload && typeof payload.reason === 'string' ? payload.reason : 'camera-blocked',
+        detail
+      });
+    });
+  }, [data, submitted]);
+
   const acknowledgeMonitoring = async () => {
     const sid = sessionDataRef.current?.session?._id;
     try {
@@ -662,6 +689,37 @@ export default function ExamSession() {
 
   return (
     <div className="page" style={{ position: 'relative', minHeight: '100vh' }}>
+      {cameraWarning && (
+        <div
+          role="alert"
+          style={{
+            position: 'fixed', top: 16, left: '50%', transform: 'translateX(-50%)',
+            zIndex: 10000, width: 'min(640px, calc(100% - 32px))',
+            background: 'rgba(220, 38, 38, .96)', color: '#fff',
+            border: '1px solid rgba(255,255,255,.35)', borderRadius: 12,
+            padding: '14px 18px', display: 'flex', alignItems: 'center', gap: 14,
+            boxShadow: '0 12px 32px rgba(0,0,0,.4)'
+          }}
+        >
+          <div style={{ flex: 1, fontSize: 13, lineHeight: 1.45 }}>
+            <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 2 }}>
+              Camera warning — fix your camera
+            </div>
+            <div>
+              {cameraWarning.detail} Make sure the lens is uncovered, the camera is connected,
+              and there is enough light. This has been reported to your invigilator.
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            style={{ borderColor: '#fff', color: '#fff', flexShrink: 0 }}
+            onClick={() => setCameraWarning(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {showViolation && (
         <div style={{
           position: 'fixed', inset: 0, zIndex: 9999,
@@ -843,6 +901,41 @@ export default function ExamSession() {
           Submit Exam
         </button>
       </div>
+
+      <Modal
+        open={confirmSubmitOpen}
+        onClose={() => setConfirmSubmitOpen(false)}
+        title="Submit exam?"
+        maxWidth={440}
+        zIndex={10001}
+        footer={(
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setConfirmSubmitOpen(false)}
+            >
+              Keep working
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => { void submitExam(); }}
+            >
+              Submit exam
+            </button>
+          </>
+        )}
+      >
+        <p style={{ fontSize: 14, marginBottom: 10 }}>
+          Answered: <strong>{answeredCount}/{totalQ}</strong>
+          {' · '}
+          Unanswered: <strong>{totalQ - answeredCount}</strong>
+        </p>
+        <p className="text-muted" style={{ fontSize: 13 }}>
+          Once submitted you cannot change your answers.
+        </p>
+      </Modal>
 
       <style>{`
         @keyframes pulse {
