@@ -53,6 +53,8 @@ export default function ExamSession() {
   // behaviour because it has no hidden monitor.
   const [cameraCheck, setCameraCheck] = useState({ state: 'idle', reason: '' });
   const [cameraAttempt, setCameraAttempt] = useState(0);
+  const [loadError, setLoadError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   const wsRef = useRef(null);
   const timerRef = useRef(null);
@@ -191,6 +193,8 @@ export default function ExamSession() {
   };
 
   useEffect(() => {
+    setLoading(true);
+    setLoadError('');
     api.get(`/exams/${examId}/session`)
       .then((res) => {
         const d = res.data;
@@ -200,11 +204,14 @@ export default function ExamSession() {
         }
         adoptSession(d);
       })
-      .catch(() => {
-        navigate('/student/exams');
+      .catch((err) => {
+        // Keep the student on this page and show why the paper could not open
+        // (closed exam, shell gate, another device, temporary outage) instead
+        // of silently bouncing back to the exam list.
+        setLoadError(err?.response?.data?.error || 'Could not open this exam. Check your connection and try again.');
       })
       .finally(() => setLoading(false));
-  }, [examId]);
+  }, [examId, loadAttempt]);
 
   const handleStart = async (e) => {
     e.preventDefault();
@@ -488,6 +495,25 @@ export default function ExamSession() {
   };
 
   if (loading) return <div className="page"><div className="spinner" /></div>;
+  if (loadError) return (
+    <div className="page fade-in" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '70vh' }}>
+      <div className="glass card" style={{ maxWidth: 480, width: '100%', padding: 28, textAlign: 'center' }}>
+        <div style={{ fontSize: 40, marginBottom: 8 }}>⚠️</div>
+        <h2 style={{ fontFamily: 'Outfit', fontSize: 20, fontWeight: 800, marginBottom: 6 }}>Exam could not open</h2>
+        <p className="text-muted" style={{ fontSize: 13, marginBottom: 18 }}>{loadError}</p>
+        <div className="flex justify-between items-center gap-3">
+          <Link to="/student/exams" className="btn btn-ghost btn-sm">Back to exams</Link>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => setLoadAttempt((value) => value + 1)}
+          >
+            Try again
+          </button>
+        </div>
+      </div>
+    </div>
+  );
   if (passwordRequired) return (
     <div className="page fade-in" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '70vh' }}>
       <div className="glass card" style={{ maxWidth: 460, width: '100%', padding: 28 }}>
