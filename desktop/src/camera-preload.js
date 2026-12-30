@@ -38,6 +38,7 @@ if (!PROBE_MODE) {
 }
 const { createPhoneWatch } = require('./phone');
 const { summarizePixels, classifyFrame, createCoverWatch } = require('./cameraQuality');
+const { rankVideoDevices } = require('./cameraDevice');
 
 const MODEL_URL = 'exam-model://model/ssdlite_mobilenet_v2/model.json';
 const FRAME_INTERVAL_MS = 1200;
@@ -61,6 +62,7 @@ const COVER_DETECTION = readArgument('--exam-camera-cover=') !== '0';
 
 let stopped = false;
 let stream = null;
+let selectedDeviceId = '';
 let video = null;
 let canvas = null;
 let sampleCanvas = null;
@@ -200,15 +202,98 @@ function captureStill() {
   return canvas.toDataURL('image/jpeg', 0.8);
 }
 
-function acquireStream() {
-  return navigator.mediaDevices.getUserMedia({
-    audio: false,
-    video: {
-      width: { ideal: CAPTURE_WIDTH },
-      height: { ideal: CAPTURE_HEIGHT },
-      facingMode: 'user'
+async function listRankedCameras() {
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+    return [];
+  }
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return rankVideoDevices(
+      devices.filter((device) => device.kind === 'videoinput' && device.deviceId)
+    );
+  } catch {
+    return [];
+  }
+}
+
+function openDevice(deviceId) {
+  const videoConstraints = deviceId
+    ? {
+        deviceId: { exact: deviceId },
+        width: { ideal: CAPTURE_WIDTH },
+        height: { ideal: CAPTURE_HEIGHT }
+      }
+    : {
+        width: { ideal: CAPTURE_WIDTH },
+        height: { ideal: CAPTURE_HEIGHT },
+        facingMode: 'user'
+      };
+  return navigator.mediaDevices.getUserMedia({ audio: false, video: videoConstraints });
+}
+
+// A driver can exist and return a MediaStream that never delivers a frame (for
+// example a phone-webcam app that is not connected). Wait for real pixels
+// before accepting a device so the monitor moves on to the next camera.
+async function deliversFrames(streamToCheck, timeoutMs = 3500) {
+  const track = streamToCheck.getVideoTracks()[0];
+  if (!track || track.readyState !== 'live') return false;
+  const testVideo = document.createElement('video');
+  testVideo.muted = true;
+  testVideo.autoplay = true;
+  testVideo.playsInline = true;
+  testVideo.style.display = 'none';
+  (document.body || document.documentElement).appendChild(testVideo);
+  testVideo.srcObject = streamToCheck;
+  const started = Date.now();
+  try {
+    testVideo.play().catch(() => {
+      /* muted autoplay should be allowed; the loop waits for the frame */
+    });
+    while (Date.now() - started < timeoutMs) {
+      if (testVideo.readyState >= 2 && testVideo.videoWidth > 0 && testVideo.currentTime > 0) {
+        return true;
+      }
+      if (track.readyState !== 'live') return false;
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
-  });
+    return testVideo.readyState >= 2 && testVideo.videoWidth > 0 && testVideo.currentTime > 0;
+  } finally {
+    testVideo.pause();
+    testVideo.srcObject = null;
+    testVideo.remove();
+  }
+}
+
+async function acquireStream() {
+  const ranked = await listRankedCameras();
+  const candidates = [];
+  if (selectedDeviceId) candidates.push(selectedDeviceId);
+  for (const device of ranked) {
+    if (device.deviceId && !candidates.includes(device.deviceId)) {
+      candidates.push(device.deviceId);
+    }
+  }
+  // If enumeration is unavailable or empty, still ask for the default camera.
+  if (candidates.length === 0) candidates.push('');
+
+  let lastError = null;
+  for (const deviceId of candidates) {
+    let next;
+    try {
+      next = await openDevice(deviceId);
+    } catch (err) {
+      lastError = err;
+      continue;
+    }
+    if (!(await deliversFrames(next))) {
+      next.getTracks().forEach((track) => track.stop());
+      lastError = new Error('camera-no-frames');
+      continue;
+    }
+    selectedDeviceId = deviceId;
+    return next;
+  }
+  throw lastError || new Error('camera-unavailable');
 }
 
 function attachStream(next) {
@@ -236,6 +321,9 @@ async function ensureStream() {
   if (stopped || acquiring) return false;
   acquiring = true;
   try {
+    // Release the old device first; a frozen or half-closed track can keep the
+    // camera busy so the retry fails with NotReadableError.
+    stopStream();
     const next = await acquireStream();
     if (stopped) {
       next.getTracks().forEach((track) => track.stop());

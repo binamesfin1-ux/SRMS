@@ -117,6 +117,9 @@ bundled in the installer, so this must work with the lab network allowlisted.
 - [ ] Start an unproctored/practice exam; no camera monitor should start.
 - [ ] Submit the paper and confirm the camera indicator light turns off (the
       hidden window is destroyed). Repeat after a forced exit.
+- [ ] On a PC with DroidCam/Iriun or another virtual webcam installed, confirm
+      the monitor opens the built-in/USB camera (its indicator light turns on),
+      not the virtual device, which can return an empty black frame.
 - [ ] Check the privacy notice shown on the student start screen mentions the
       camera check. Physical invigilation is still the control for phones used
       out of the webcam's view.
