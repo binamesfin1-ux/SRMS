@@ -5,6 +5,7 @@ const { School, Admin, Student, SuperAdmin, Parent, BehaviorEvent, Registration 
 const { signToken, requireSuperAdmin } = require('../middleware/auth');
 const { requireStudentActive, requireParent, getToken, verifyToken } = require('../middleware/auth');
 const { generateWsToken } = require('../utils/tokens');
+const { authCookieOptions } = require('../config/cookies');
 // These must be the configured limiters, not the factory. Importing the factory
 // by default meant every route silently fell back to a fresh per-path limiter.
 const { loginLimiter, passwordChangeLimiter } = require('../middleware/rateLimit');
@@ -23,20 +24,13 @@ async function getResumeExamId(schoolId, studentId) {
   }
 }
 
-const COOKIE_OPTIONS = {
-  httpOnly: true,
-  sameSite: 'lax',
-  secure: process.env.NODE_ENV === 'production',
-  path: '/'
-};
-
 function setTokenCookie(res, token) {
-  res.cookie('token', token, { ...COOKIE_OPTIONS, maxAge: 7 * 24 * 60 * 60 * 1000 });
+  res.cookie('token', token, { ...authCookieOptions(), maxAge: 7 * 24 * 60 * 60 * 1000 });
 }
 
 // Must mirror setTokenCookie exactly or the browser will not remove the cookie.
 function clearTokenCookie(res) {
-  res.clearCookie('token', COOKIE_OPTIONS);
+  res.clearCookie('token', authCookieOptions());
 }
 
 // Where a staff account lands after signing in. The role is stored on the Admin

@@ -60,7 +60,7 @@ properly" as a positive signal instead of trying to block everything:
 
 1. When the paper opens the page calls `setExamActive(true, { sessionId,
    examId, studentId, authToken })`. The main process writes
-   `%APPDATA%/exam-center/active-sitting.json` and keeps it fresh on every
+   `%APPDATA%/eduos-exam-shell/active-sitting.json` and keeps it fresh on every
    five-second sync.
 2. Submitting calls `setExamActive(false)` and deletes the marker. A normal
    close between exams has nothing to delete.
@@ -187,7 +187,7 @@ PC.
 The file lives at:
 
 ```text
-%APPDATA%\exam-center\exam-center.examconfig
+%APPDATA%\eduos-exam-shell\exam-center.examconfig
 ```
 
 It is encrypted with AES-256-GCM using a key derived from the admin password
@@ -253,7 +253,7 @@ EXAM_SHELL_URL=http://localhost:5173 npm start --prefix .
 
 Or start it without the env var and enter the server address on the first-run
 screen. The address and exam key are saved to
-`%APPDATA%/exam-center/shell-config.json` (Electron's `userData` folder).
+`%APPDATA%/eduos-exam-shell/shell-config.json` (Electron's `userData` folder).
 
 | Variable | Meaning |
 |---|---|
@@ -264,7 +264,7 @@ screen. The address and exam key are saved to
 | `EXAM_SHELL_DEVTOOLS=1` / `=0` | Allow or block devtools in a packaged build. Never enable this in a lab. |
 
 The setup screen also asks for the exam key when the server uses the gate. The
-key is stored in `%APPDATA%/exam-center/shell-config.json`, encrypted with the OS
+key is stored in `%APPDATA%/eduos-exam-shell/shell-config.json`, encrypted with the OS
 keyring when available, and is never exposed to the exam page.
 
 Reconfigure a machine with:

@@ -7,6 +7,7 @@ const {
 const { requireAnyAuthenticated, signToken } = require('../middleware/auth');
 const { passwordChangeLimiter } = require('../middleware/rateLimit');
 const { logAudit } = require('../services/audit');
+const { authCookieOptions } = require('../config/cookies');
 const {
   RECOVERY_QUESTIONS, validateQuestions, hashAnswer
 } = require('../services/recovery');
@@ -17,16 +18,9 @@ const USERNAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{2,39}$/;
 
 // Mirrors routes/auth.js exactly: a refreshed token must replace the httpOnly
 // cookie with the same flags, or the browser keeps the stale one.
-const COOKIE_OPTIONS = {
-  httpOnly: true,
-  sameSite: 'lax',
-  secure: process.env.NODE_ENV === 'production',
-  path: '/'
-};
-
 function refreshCookie(res, payload) {
   const token = signToken(payload);
-  res.cookie('token', token, { ...COOKIE_OPTIONS, maxAge: 7 * 24 * 60 * 60 * 1000 });
+  res.cookie('token', token, { ...authCookieOptions(), maxAge: 7 * 24 * 60 * 60 * 1000 });
   return token;
 }
 

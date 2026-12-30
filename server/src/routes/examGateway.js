@@ -18,6 +18,7 @@ const jwt = require('jsonwebtoken');
 const { Admin, School, Student, Subject, Exam, ExamQuestion, QuestionBank } = require('../models');
 const { requireAdmin, JWT_SECRET } = require('../middleware/auth');
 const { logAudit } = require('../services/audit');
+const { authCookieOptions } = require('../config/cookies');
 
 const router = express.Router();
 
@@ -69,11 +70,13 @@ function signGateway(req) {
   );
 }
 
+function gatewayCookieOptions() {
+  return { ...authCookieOptions(), path: '/api/admin/exam-gateway' };
+}
+
 function setGatewayCookie(res, token) {
   res.cookie(COOKIE_NAME, token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    path: '/api/admin/exam-gateway',
+    ...gatewayCookieOptions(),
     maxAge: TTL_SECONDS * 1000
   });
 }
@@ -108,7 +111,7 @@ router.post('/unlock', requireAdmin, directorOnly, async (req, res) => {
 });
 
 router.post('/lock', requireAdmin, (req, res) => {
-  res.clearCookie(COOKIE_NAME, { path: '/api/admin/exam-gateway' });
+  res.clearCookie(COOKIE_NAME, gatewayCookieOptions());
   res.json({ ok: true });
 });
 

@@ -201,4 +201,8 @@ with it still open.
 - `server/.env.example` is committed and must never contain real credentials
   (it previously shipped a live TeleBirr `APP_SECRET` and `PRIVATE_KEY` — those
   should be rotated). Secrets belong in `server/.env`, which is git-ignored.
+- Production refuses the public JWT/card dev fallbacks and values under 32
+  characters. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the recommended
+  single-process VPS/Caddy setup, HTTPS cookies, proxy trust, exam-shell gate,
+  and backup commands.
 

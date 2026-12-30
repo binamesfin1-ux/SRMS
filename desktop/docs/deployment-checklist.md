@@ -27,6 +27,15 @@ With electron-builder, `CSC_LINK` (path/base64 to the `.pfx`) and
 
 ## 2. Accounts and install
 
+- [ ] Server production settings are complete (see
+      [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md)): `NODE_ENV=production`,
+      private `JWT_SECRET` (not the dev fallback), `CARD_SIGNING_SECRET`,
+      `AI_KEY_ENCRYPTION_SECRET`, HTTPS with `COOKIE_SECURE=true` (or an
+      explicit `COOKIE_SECURE=false` for a trusted plain-HTTP LAN), and
+      `EXAM_SHELL_REQUIRED=1` + a matching `EXAM_SHELL_KEY` when proctored exams
+      must run only in the shell.
+- [ ] The stale `PUBLIC_URL.txt` tunnel URL has been replaced with the real
+      HTTPS origin (or left blank for local only).
 - [ ] The exam account is a local standard user, never an administrator.
 - [ ] The installer is per-machine; every student account uses the same
       executable.
@@ -35,7 +44,7 @@ With electron-builder, `CSC_LINK` (path/base64 to the `.pfx`) and
 - [ ] `--config` has the intended protected policy (kiosk, shortcuts, clipboard,
       camera, proxy), the admin password is stored in the school's password
       manager, and a known export copy is kept for rollback/other PCs.
-- [ ] Verify `%APPDATA%\exam-center\exam-center.examconfig` is unreadable as
+- [ ] Verify `%APPDATA%\eduos-exam-shell\exam-center.examconfig` is unreadable as
       plaintext (it should be an encrypted JSON envelope, not readable settings).
 - [ ] On a test copy of the config file, confirm launching without the cached
       key asks for the admin password and does not open the exam page.
@@ -45,7 +54,7 @@ With electron-builder, `CSC_LINK` (path/base64 to the `.pfx`) and
 
 ## 3. Power loss and forced exits
 
-The shell writes `%APPDATA%\exam-center\active-sitting.json` while a paper is
+The shell writes `%APPDATA%\eduos-exam-shell\active-sitting.json` while a paper is
 open and reports it on the next launch. The server records one `forced_exit`
 per `reportId`.
 
@@ -64,7 +73,7 @@ per `reportId`.
 - [ ] A deleted/never-created sitting must clear the marker instead of retrying
       forever (the server returns 404).
 
-If a marker never clears, capture `%APPDATA%\exam-center\active-sitting.json`
+If a marker never clears, capture `%APPDATA%\eduos-exam-shell\active-sitting.json`
 and the server log before deleting it. It is evidence that a report was refused.
 
 ## 4. Camera phone monitoring
@@ -158,7 +167,7 @@ If `EXAM_SHELL_REQUIRED=1`:
 - [ ] Keep the previous signed installer to roll back a bad release.
 - [ ] Test an upgrade over the existing install on one PC; confirm the server
       URL, exam key and kiosk policy survive.
-- [ ] Uninstalling keeps `%APPDATA%\exam-center` by design (`deleteAppDataOnUninstall`
+- [ ] Uninstalling keeps `%APPDATA%\eduos-exam-shell` by design (`deleteAppDataOnUninstall`
       is false). Clear it deliberately on a decommissioned PC.
 - [ ] There is no mandatory-version gate yet. If the server needs a minimum
       shell version, add and test one before relying on it.

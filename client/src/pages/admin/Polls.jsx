@@ -889,7 +889,7 @@ export default function Polls() {
                 onChange={event => set('allowVoteChange', event.target.checked)}
                 disabled={form.anonymous}
                 icon="refresh"
-                title="Allow vote changes"
+                title="Allow vote changes while open"
                 description={form.anonymous ? 'Unavailable for private-choice polls.' : 'Students can revise their vote while the poll is open.'}
               />
             </div>

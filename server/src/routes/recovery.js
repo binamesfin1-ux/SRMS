@@ -11,6 +11,7 @@ const {
 } = require('../middleware/rateLimit');
 const { logAudit } = require('../services/audit');
 const mailer = require('../utils/mailer');
+const { resolveOtpSecret } = require('../config/secrets');
 const {
   findAccountByUsername, findRecoveryCandidates, verifyAnswer, applyNewPassword,
   actorTypeFor, actorIdFor
@@ -42,11 +43,7 @@ function challengeExpired(challenge) {
 // challenge token, so a database read cannot be brute-forced offline into the
 // six digits and a code from one recovery session can never verify another.
 function otpSecret() {
-  const secret = process.env.OTP_SECRET
-    || process.env.JWT_SECRET
-    || (process.env.NODE_ENV === 'production' ? '' : 'eduos_local_dev_secret_key_2026_change_in_production');
-  if (!secret) throw new Error('OTP_SECRET or JWT_SECRET must be set for email recovery.');
-  return secret;
+  return resolveOtpSecret();
 }
 
 function hashOtp(challengeToken, otp) {

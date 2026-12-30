@@ -23,6 +23,7 @@ const crypto = require('crypto');
 const https = require('https');
 const axios = require('axios');
 const { AsyncLocalStorage } = require('async_hooks');
+const { resolveAiEncryptionSecret } = require('../config/secrets');
 
 // Node's Happy Eyeballs tries every address family and, on networks with a
 // broken/unroutable IPv6 leg, can burn the whole connect budget before failing
@@ -486,9 +487,7 @@ function publicProviderCatalog() {
 // ---- Secret envelope ------------------------------------------------------
 
 function encryptionKey() {
-  const secret = process.env.AI_KEY_ENCRYPTION_SECRET
-    || process.env.JWT_SECRET
-    || 'eduos_local_dev_secret_key_2026_change_in_production';
+  const secret = resolveAiEncryptionSecret();
   return crypto.createHash('sha256').update(secret).digest();
 }
 

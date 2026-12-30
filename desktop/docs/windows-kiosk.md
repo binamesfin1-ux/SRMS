@@ -142,12 +142,12 @@ land on an instance that has not seen its nonce.
 - To remove the policy quickly: `.\kiosk-policy.ps1 -User examcenter -Remove`
   and `.\shell-launcher.ps1 -Remove -User examcenter`.
 - If the app will not start, sign in as the administrator, run
-  `"Exam Center.exe" --setup`, and check `%APPDATA%\exam-center\shell-config.json`.
+  `"Exam Center.exe" --setup`, and check `%APPDATA%\eduos-exam-shell\shell-config.json`.
   If the protected configuration is locked or rejected, run
   `"Exam Center.exe" --config` and enter the admin password; if it is lost, an
-  OS administrator must delete `%APPDATA%\exam-center\exam-center.examconfig`
+  OS administrator must delete `%APPDATA%\eduos-exam-shell\exam-center.examconfig`
   and recreate or re-import the configuration.
-- Forced-exit markers live in `%APPDATA%\exam-center\active-sitting.json`. The
+- Forced-exit markers live in `%APPDATA%\eduos-exam-shell\active-sitting.json`. The
   shell deletes one only after the server confirms it; a permanent marker means
   the server/network rejected the report and should be investigated, not
   deleted by hand.

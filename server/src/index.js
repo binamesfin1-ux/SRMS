@@ -69,6 +69,18 @@ async function schoolSuspensionGate(req, res, next) {
 const app = express();
 const server = http.createServer(app);
 
+// Behind a local reverse proxy/tunnel (Caddy, nginx, Cloudflare Tunnel, ngrok)
+// req.ip must come from X-Forwarded-For so login rate limiting is per client
+// and audit logs do not show 127.0.0.1 for everyone. Defaulting to loopback
+// only trusts a proxy on this machine, never an arbitrary LAN client that
+// supplies its own header. Set TRUST_PROXY (e.g. 1) for a proxy on another host.
+if (process.env.TRUST_PROXY) {
+  const raw = String(process.env.TRUST_PROXY).trim();
+  app.set('trust proxy', /^\d+$/.test(raw) ? Number(raw) : raw === 'true' ? 1 : raw);
+} else if (process.env.NODE_ENV === 'production') {
+  app.set('trust proxy', 'loopback');
+}
+
 app.use(helmet({
   crossOriginResourcePolicy: false,
   contentSecurityPolicy: {

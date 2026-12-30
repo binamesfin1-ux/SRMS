@@ -1,14 +1,11 @@
 const jwt = require('jsonwebtoken');
 const { Student, School } = require('../models');
+const { resolveJwtSecret } = require('../config/secrets');
 
 // The fallback key must never sign production tokens: the dev value is public
 // in the repo, so a deployment running with it accepts tokens forged by anyone
 // who can read this file. Fail the boot loudly instead of serving quietly.
-const JWT_SECRET = process.env.JWT_SECRET
-  || (process.env.NODE_ENV === 'production' ? '' : 'eduos_local_dev_secret_key_2026_change_in_production');
-if (!JWT_SECRET) {
-  throw new Error('JWT_SECRET must be set (server/.env) when NODE_ENV=production.');
-}
+const JWT_SECRET = resolveJwtSecret();
 
 function signToken(payload) {
   return jwt.sign(payload, JWT_SECRET, { expiresIn: process.env.JWT_EXPIRES_IN || '7d' });

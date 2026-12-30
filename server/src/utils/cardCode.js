@@ -17,6 +17,7 @@
 //  4. School-scoped. Two schools can never verify each other's codes.
 
 const crypto = require('crypto');
+const { resolveCardSigningSecret } = require('../config/secrets');
 
 const TOKEN_VERSION = 'v1';
 // Truncating an HMAC to 8 bytes keeps codes short to type while still giving an
@@ -26,14 +27,10 @@ const SEP = '.';
 
 // A site-wide secret. The school id is mixed in regardless, so sharing a secret
 // never risks two schools cross-verifying each other's codes. Outside
-// production a fixed local value keeps dev/test working; in production it is
-// mandatory, because a known default would let anyone forge a card for any
-// student. Mirrors the JWT_SECRET check in middleware/auth.js.
-const CARD_SIGNING_SECRET = process.env.CARD_SIGNING_SECRET
-  || (process.env.NODE_ENV === 'production' ? '' : 'eduos-local-id-card-signer');
-if (!CARD_SIGNING_SECRET) {
-  throw new Error('CARD_SIGNING_SECRET must be set (server/.env) when NODE_ENV=production.');
-}
+// production a fixed local value keeps dev/test working; in production a
+// private value is mandatory, because a known default would let anyone forge a
+// card for any student.
+const CARD_SIGNING_SECRET = resolveCardSigningSecret();
 
 function keyFor(schoolId) {
   return Buffer.from(`${CARD_SIGNING_SECRET}::${String(schoolId)}`, 'utf8');

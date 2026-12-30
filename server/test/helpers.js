@@ -20,6 +20,13 @@ process.env.AI_MODEL_DISCOVERY = 'false';
 // in with PREMIUM_GATING=on. Pinning it here keeps a developer's shell setting
 // from changing the suite's behaviour.
 process.env.PREMIUM_GATING = '';
+// The suite exercises both sides of these switches explicitly. Pin them off so
+// a local production .env (shell gate on, Secure cookies on) does not make
+// ordinary route tests fail or change their cookie assertions.
+process.env.NODE_ENV = 'test';
+process.env.EXAM_SHELL_REQUIRED = '';
+process.env.EXAM_SHELL_KEY = '';
+process.env.COOKIE_SECURE = '';
 
 const { createApp } = require('../src/index');
 
