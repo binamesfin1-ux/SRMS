@@ -2,16 +2,17 @@
 //
 // The detector itself is COCO-SSD (a local model; see camera-preload.js). This
 // module owns the part that must be predictable and testable: one detection is
-// not enough, a phone-shaped object has to stay in frame for a second
-// confirmation, and the same phone must not create a burst of snapshots.
+// not enough, a phone-shaped object has to be seen again within a short window,
+// and the same phone must not create a burst of snapshots.
 //
 // It never decides a grade. A confirmed detection becomes one proctoring
 // observation with a still image for the invigilator.
 
 const PHONE_CLASS = 'cell phone';
-const DEFAULT_MIN_SCORE = 0.5;
+const DEFAULT_MIN_SCORE = 0.3;
 const DEFAULT_CONFIRMATIONS = 2;
 const DEFAULT_COOLDOWN_MS = 12000;
+const DEFAULT_WINDOW_MS = 2500;
 
 // Best `cell phone` detection at or above the score floor, or null.
 function findPhone(detections, minScore = DEFAULT_MIN_SCORE) {
@@ -34,41 +35,51 @@ function findPhone(detections, minScore = DEFAULT_MIN_SCORE) {
 }
 
 // A tiny state machine: `observe()` is called once per detector frame.
-// - one frame below the score floor clears the streak
-// - `confirmations` consecutive frames above it trigger
+// - one accidental frame is not enough; `confirmations` hits inside `windowMs`
+//   trigger, even when an intervening detector frame missed (a phone held at an
+//   angle can flicker in and out of the model from frame to frame)
+// - hits older than the window expire so a stale match cannot combine with a
+//   fresh one
 // - `cooldownMs` suppresses another trigger for the same phone
 function createPhoneWatch({
   minScore = DEFAULT_MIN_SCORE,
   confirmations = DEFAULT_CONFIRMATIONS,
-  cooldownMs = DEFAULT_COOLDOWN_MS
+  cooldownMs = DEFAULT_COOLDOWN_MS,
+  windowMs = DEFAULT_WINDOW_MS
 } = {}) {
   const need = Math.max(1, Math.floor(Number(confirmations) || DEFAULT_CONFIRMATIONS));
   const cooldown = Math.max(0, Number(cooldownMs) || 0);
-  let streak = 0;
+  const horizon = Math.max(0, Number(windowMs) || 0);
+  let hits = [];
   let lastTriggerAt = null;
+
+  function prune(now) {
+    const cutoff = now - horizon;
+    hits = hits.filter((at) => at >= cutoff);
+  }
 
   return {
     observe(detections, now = Date.now()) {
+      prune(now);
       const hit = findPhone(detections, minScore);
       if (!hit) {
-        streak = 0;
-        return { trigger: false, score: 0, bbox: [], streak };
+        return { trigger: false, score: 0, bbox: [], streak: hits.length };
       }
-      streak += 1;
-      if (streak < need) {
-        return { trigger: false, score: hit.score, bbox: hit.bbox, streak };
+      hits.push(now);
+      if (hits.length < need) {
+        return { trigger: false, score: hit.score, bbox: hit.bbox, streak: hits.length };
       }
       if (lastTriggerAt !== null && now - lastTriggerAt < cooldown) {
-        return { trigger: false, score: hit.score, bbox: hit.bbox, streak, cooldown: true };
+        return { trigger: false, score: hit.score, bbox: hit.bbox, streak: hits.length, cooldown: true };
       }
       lastTriggerAt = now;
-      // Start a fresh streak after a report, so the next snapshot needs the same
+      // Start a fresh window after a report, so the next snapshot needs the same
       // confirmation rather than firing on every following frame.
-      streak = 0;
-      return { trigger: true, score: hit.score, bbox: hit.bbox, streak };
+      hits = [];
+      return { trigger: true, score: hit.score, bbox: hit.bbox, streak: 0 };
     },
     reset() {
-      streak = 0;
+      hits = [];
       lastTriggerAt = null;
     }
   };
@@ -79,6 +90,7 @@ module.exports = {
   DEFAULT_MIN_SCORE,
   DEFAULT_CONFIRMATIONS,
   DEFAULT_COOLDOWN_MS,
+  DEFAULT_WINDOW_MS,
   findPhone,
   createPhoneWatch
 };

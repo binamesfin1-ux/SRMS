@@ -166,6 +166,21 @@ export function onExamShellCameraWarning(handler) {
   }
 }
 
+// Camera observations that the server records as violations (covered/dark
+// camera, phone in frame) arrive here so the student sees the same
+// ACTIVITY RECORDED notice as other proctoring events. The shell already
+// reported the event, so the page must not report it a second time.
+export function onExamShellViolation(handler) {
+  if (typeof bridge?.onViolation !== 'function' || typeof handler !== 'function') {
+    return () => {};
+  }
+  try {
+    return bridge.onViolation(handler) || (() => {});
+  } catch {
+    return () => {};
+  }
+}
+
 // The native side asks for an immediate sync (shutdown, explicit flush). The
 // handler may return a promise; the shell waits for it before closing.
 export function onShellFlush(handler) {

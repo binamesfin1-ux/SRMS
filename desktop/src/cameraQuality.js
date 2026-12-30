@@ -8,7 +8,7 @@
 // This module is deliberately free of Electron and DOM APIs so the thresholds
 // and the debounce state machine can be tested without a camera.
 
-const DEFAULT_MIN_COVERED_MS = 4000;
+const DEFAULT_MIN_COVERED_MS = 1500;
 const DEFAULT_REPEAT_MS = 60000;
 
 // Luminance stats plus a cheap edge score for one small RGB(A) frame.
@@ -100,9 +100,21 @@ function createCoverWatch({
     observe(nextReason, now = Date.now()) {
       const clean = typeof nextReason === 'string' ? nextReason : '';
       if (clean !== reason) {
+        if (!clean) {
+          // Only a clear frame ends the obstruction. A dark or noisy cover can
+          // be classified as black on one frame and featureless on the next;
+          // treating that as a new event would keep restarting the timer and
+          // could delay the report indefinitely.
+          reason = '';
+          since = 0;
+          lastReportedAt = 0;
+          return { report: false, reason: '' };
+        }
+        if (!reason) {
+          since = now;
+          lastReportedAt = 0;
+        }
         reason = clean;
-        since = now;
-        lastReportedAt = 0;
       }
       if (!reason) return { report: false, reason: '' };
       if (now - since < Math.max(0, Number(minCoveredMs) || 0)) {

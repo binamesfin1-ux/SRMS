@@ -13,6 +13,7 @@ import {
   onShellLifecycle,
   onShellFlush,
   onExamShellCameraWarning,
+  onExamShellViolation,
   nativeLifecycleEvent,
   checkExamShellCamera
 } from '../../utils/examShell';
@@ -29,6 +30,7 @@ export default function ExamSession() {
   const [remaining, setRemaining] = useState(0);
   const [syncStatus, setSyncStatus] = useState('synced');
   const [showViolation, setShowViolation] = useState(false);
+  const [violationDetail, setViolationDetail] = useState('');
   const [violationCount, setViolationCount] = useState(0);
   const [submitted, setSubmitted] = useState(false);
   // Calculator state mirrors what the server reported for this exam. The panel
@@ -147,6 +149,13 @@ export default function ExamSession() {
     void submitExam();
   }, [submitExam]);
 
+  const showViolationNotice = useCallback((detail = '') => {
+    setViolationDetail(detail);
+    setShowViolation(true);
+    if (violationTimeoutRef.current) clearTimeout(violationTimeoutRef.current);
+    violationTimeoutRef.current = setTimeout(() => setShowViolation(false), 3000);
+  }, []);
+
   const recordViolation = useCallback((reason, extra) => {
     // Compute the next count outside the updater: the updater must stay pure
     // (StrictMode runs it twice), so no socket send may live inside it.
@@ -154,12 +163,21 @@ export default function ExamSession() {
     violationCountRef.current = next;
     setViolationCount(next);
     reportEvent(reason, extra);
-    setShowViolation(true);
-    if (violationTimeoutRef.current) clearTimeout(violationTimeoutRef.current);
-    violationTimeoutRef.current = setTimeout(() => setShowViolation(false), 3000);
+    showViolationNotice();
     // Deliberately no auto-submit: the student is warned, and the invigilator
     // decides. A count never fails a paper on its own.
-  }, [reportEvent]);
+  }, [reportEvent, showViolationNotice]);
+
+  // A violation already reported by the native shell (covered/dark camera,
+  // phone detected by the hidden monitor). It is on the server already, so
+  // only update the student's count and show the same ACTIVITY RECORDED notice;
+  // reporting it again from the page would double the server count.
+  const recordNativeViolation = useCallback((detail) => {
+    const next = violationCountRef.current + 1;
+    violationCountRef.current = next;
+    setViolationCount(next);
+    showViolationNotice(detail);
+  }, [showViolationNotice]);
 
   const resetIdleTimer = useCallback(() => {
     if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
@@ -513,6 +531,19 @@ export default function ExamSession() {
     });
   }, [data, submitted]);
 
+  // Camera observations the native shell has already recorded as violations:
+  // covered/dark view and phone detected in frame. The page shows the same
+  // ACTIVITY RECORDED notice as for blur/copy/shortcut events.
+  useEffect(() => {
+    if (!data || submitted) return undefined;
+    if (data.exam?.proctorEnabled === false) return undefined;
+    return onExamShellViolation((payload) => {
+      const detail = payload && typeof payload.detail === 'string' ? payload.detail.trim() : '';
+      if (!detail) return;
+      recordNativeViolation(detail);
+    });
+  }, [data, submitted, recordNativeViolation]);
+
   const acknowledgeMonitoring = async () => {
     const sid = sessionDataRef.current?.session?._id;
     try {
@@ -727,6 +758,11 @@ export default function ExamSession() {
           alignItems: 'center', justifyContent: 'center', color: '#fff', padding: 24, textAlign: 'center'
         }}>
           <div style={{ fontSize: 44, fontWeight: 800, marginBottom: 12 }}>ACTIVITY RECORDED</div>
+          {violationDetail && (
+            <div style={{ fontSize: 20, fontWeight: 700, marginBottom: 8, maxWidth: 640 }}>
+              {violationDetail}
+            </div>
+          )}
           <div style={{ fontSize: 18, marginBottom: 8 }}>
             This has been reported to your invigilator.
           </div>

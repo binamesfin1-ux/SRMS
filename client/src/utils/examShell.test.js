@@ -145,3 +145,39 @@ describe('desktop shell camera warning bridge', () => {
     expect(onExamShellCameraWarning(() => {})()).toBeUndefined();
   });
 });
+
+describe('desktop shell camera violation bridge', () => {
+  it('subscribes to native camera violations and passes the payload through', async () => {
+    const unsubscribe = vi.fn();
+    let listener = null;
+    window.examShell = {
+      isShell: true,
+      platform: 'win32',
+      version: '0.1.0',
+      onViolation: vi.fn((handler) => {
+        listener = handler;
+        return unsubscribe;
+      })
+    };
+
+    const { onExamShellViolation } = await import('./examShell');
+    const handler = vi.fn();
+    const off = onExamShellViolation(handler);
+    expect(window.examShell.onViolation).toHaveBeenCalledTimes(1);
+    listener({ type: 'camera_phone', detail: 'Phone detected in the camera frame.' });
+    expect(handler).toHaveBeenCalledWith({
+      type: 'camera_phone',
+      detail: 'Phone detected in the camera frame.'
+    });
+    off();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('is a harmless no-op without the native violation channel', async () => {
+    window.examShell = { isShell: true, platform: 'win32', version: '0.1.0' };
+
+    const { onExamShellViolation } = await import('./examShell');
+    expect(typeof onExamShellViolation(() => {})).toBe('function');
+    expect(onExamShellViolation(() => {})()).toBeUndefined();
+  });
+});

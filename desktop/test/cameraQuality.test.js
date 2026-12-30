@@ -75,6 +75,13 @@ describe('createCoverWatch', () => {
     assert.equal(watch.observe('camera-black', 8000).report, false);
   });
 
+  test('reports a covered camera quickly with the default timing', () => {
+    const watch = createCoverWatch();
+    assert.equal(watch.observe('camera-black', 1000).report, false);
+    assert.equal(watch.observe('camera-black', 2000).report, false);
+    assert.equal(watch.observe('camera-black', 3000).report, true);
+  });
+
   test('repeats slowly while the camera stays covered', () => {
     const watch = createCoverWatch({ minCoveredMs: 0, repeatMs: 60000 });
     assert.equal(watch.observe('camera-black', 1000).report, true);
@@ -89,10 +96,11 @@ describe('createCoverWatch', () => {
     assert.equal(watch.observe('camera-black', 3000).report, true);
   });
 
-  test('changing the reason re-arms the minimum duration', () => {
+  test('a changing obstruction reason keeps the timer running', () => {
     const watch = createCoverWatch({ minCoveredMs: 4000, repeatMs: 0 });
     assert.equal(watch.observe('camera-disconnected', 1000).report, false);
     assert.equal(watch.observe('camera-black', 3000).report, false);
-    assert.equal(watch.observe('camera-black', 7100).report, true);
+    assert.equal(watch.observe('camera-dark', 4500).report, false);
+    assert.equal(watch.observe('camera-black', 5001).report, true);
   });
 });

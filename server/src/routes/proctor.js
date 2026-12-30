@@ -303,7 +303,7 @@ router.post('/shell/exit-report', requireStudent, proctorLimiter, async (req, re
 // Multipart: photo, sessionId, score, labels
 //
 // The hidden camera monitor in the native shell posts one still frame after the
-// local detector confirms a `cell phone` in two consecutive frames. The image is
+// local detector confirms a `cell phone` in more than one frame. The image is
 // stored privately and one `camera_phone` observation is attached to the
 // student's own sitting. REPORT-ONLY: no grade, submit or automatic failure.
 router.post(

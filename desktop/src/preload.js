@@ -7,7 +7,7 @@
 //   { isShell, platform, version,
 //     setExamActive(active, meta), markAlive(),
 //     onLifecycle(handler), onFlushRequest(handler), onCameraWarning(handler),
-//     pendingExitReport(), clearExitReport(reportId), retry(),
+//     onViolation(handler), pendingExitReport(), clearExitReport(reportId), retry(),
 //     openConfig(), checkCamera(meta) }
 
 const { contextBridge, ipcRenderer } = require('electron');
@@ -106,6 +106,14 @@ contextBridge.exposeInMainWorld('examShell', {
   onCameraWarning(handler) {
     if (typeof handler !== 'function') return () => {};
     return subscribe('exam-shell:camera-warning', handler);
+  },
+
+  // A camera observation the server records as a violation (covered view or a
+  // phone in frame). Payload: { type, detail }. The page shows the same
+  // ACTIVITY RECORDED notice it uses for blur/copy/shortcut events.
+  onViolation(handler) {
+    if (typeof handler !== 'function') return () => {};
+    return subscribe('exam-shell:violation', handler);
   },
 
   // A sitting marker left by a previous run. Resolves to null when there is

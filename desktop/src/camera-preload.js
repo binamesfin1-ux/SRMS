@@ -1,10 +1,11 @@
 // Hidden camera monitor for the exam shell.
 //
 // Runs in a dedicated window with no visible UI. It keeps the camera stream
-// local, runs the bundled COCO-SSD model at a low frame rate, and only sends a
-// still image when a `cell phone` is confirmed in two consecutive frames. It
-// also watches the frame quality so a covered, blocked, frozen or disconnected
-// camera is reported instead of silently leaving the sitting unmonitored.
+// local, runs the bundled COCO-SSD model several times a second, and only
+// sends a still image when a `cell phone` is confirmed in more than one frame.
+// It also watches the frame quality so a covered, blocked, frozen or
+// disconnected camera is reported instead of silently leaving the sitting
+// unmonitored.
 //
 // The main process performs the upload, so the student's page never sees the
 // stream or the token.
@@ -36,24 +37,39 @@ if (!PROBE_MODE) {
   }
   cocoSsd = require('@tensorflow-models/coco-ssd');
 }
-const { createPhoneWatch } = require('./phone');
+const { createPhoneWatch, findPhone } = require('./phone');
 const { summarizePixels, classifyFrame, createCoverWatch } = require('./cameraQuality');
 const { rankVideoDevices } = require('./cameraDevice');
 
 const MODEL_URL = 'exam-model://model/ssdlite_mobilenet_v2/model.json';
-const FRAME_INTERVAL_MS = 1200;
-const COVERAGE_INTERVAL_MS = 2000;
+// Inference is fast on WebGL (~45ms on a normal lab PC) and still usable on
+// the CPU fallback. Poll often so a phone that appears for a moment is caught
+// by two frames within about a second instead of several seconds.
+const FRAME_INTERVAL_MS = 300;
+const COVERAGE_INTERVAL_MS = 400;
 const REACQUIRE_INTERVAL_MS = 15000;
 const FROZEN_AFTER_MS = 8000;
-const MIN_COVERED_MS = 4000;
+const MIN_COVERED_MS = 1500;
 const REPEAT_COVERED_MS = 60000;
-const MIN_SCORE = 0.5;
+const MIN_SCORE = 0.3;
+const DETECT_MIN_SCORE = 0.25;
 const CONFIRMATIONS = 2;
 const COOLDOWN_MS = 12000;
 const CAPTURE_WIDTH = 640;
 const CAPTURE_HEIGHT = 480;
 const SAMPLE_WIDTH = 64;
 const SAMPLE_HEIGHT = 48;
+// When the full frame has no phone, scan one overlapping zoomed crop per tick.
+// A phone held at arm's length is small in a 640x480 frame and the detector
+// can miss it; the crop gives the object about twice as many pixels.
+const CROP_WIDTH = 320;
+const CROP_HEIGHT = 240;
+const ZOOM_REGIONS = [
+  { x: 0, y: 0, w: 0.6, h: 0.6 },
+  { x: 0.4, y: 0, w: 0.6, h: 0.6 },
+  { x: 0, y: 0.4, w: 0.6, h: 0.6 },
+  { x: 0.4, y: 0.4, w: 0.6, h: 0.6 }
+];
 
 // Set by the main process from the protected configuration. Defaults stay on
 // for older callers and direct tests.
@@ -67,6 +83,9 @@ let video = null;
 let canvas = null;
 let sampleCanvas = null;
 let sampleCtx = null;
+let cropCanvas = null;
+let cropCtx = null;
+let zoomIndex = 0;
 let model = null;
 let phoneWatch = null;
 let detectTimer = null;
@@ -145,6 +164,11 @@ async function selectBackend() {
   return tf.getBackend();
 }
 
+async function loadPhoneModel() {
+  await selectBackend();
+  return cocoSsd.load({ base: 'lite_mobilenet_v2', modelUrl: MODEL_URL });
+}
+
 function createMediaElements() {
   video = document.createElement('video');
   video.muted = true;
@@ -159,17 +183,24 @@ function createMediaElements() {
   canvas.style.display = 'none';
 
   // A tiny second canvas is sampled for cover/tamper detection. Drawing and
-  // reading 64x48 is cheap enough to do every two seconds even on a lab PC.
+  // reading 64x48 several times a second is cheap even on a lab PC.
   sampleCanvas = document.createElement('canvas');
   sampleCanvas.width = SAMPLE_WIDTH;
   sampleCanvas.height = SAMPLE_HEIGHT;
   sampleCanvas.style.display = 'none';
   sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
 
+  cropCanvas = document.createElement('canvas');
+  cropCanvas.width = CROP_WIDTH;
+  cropCanvas.height = CROP_HEIGHT;
+  cropCanvas.style.display = 'none';
+  cropCtx = cropCanvas.getContext('2d');
+
   const host = document.body || document.documentElement;
   host.appendChild(video);
   host.appendChild(canvas);
   host.appendChild(sampleCanvas);
+  host.appendChild(cropCanvas);
 }
 
 function captureStill() {
@@ -421,7 +452,17 @@ async function detectTick() {
   if (!PHONE_DETECTION || stopped) return;
   try {
     if (model && video && video.readyState >= 2 && video.videoWidth > 0) {
-      const predictions = await model.detect(video, 8, 0.35);
+      let predictions = await model.detect(video, 20, DETECT_MIN_SCORE);
+      if (!findPhone(predictions, MIN_SCORE) && cropCanvas && cropCtx) {
+        const region = ZOOM_REGIONS[zoomIndex % ZOOM_REGIONS.length];
+        zoomIndex += 1;
+        const sx = Math.round(region.x * video.videoWidth);
+        const sy = Math.round(region.y * video.videoHeight);
+        const sw = Math.max(1, Math.min(video.videoWidth - sx, Math.round(region.w * video.videoWidth)));
+        const sh = Math.max(1, Math.min(video.videoHeight - sy, Math.round(region.h * video.videoHeight)));
+        cropCtx.drawImage(video, sx, sy, sw, sh, 0, 0, cropCanvas.width, cropCanvas.height);
+        predictions = await model.detect(cropCanvas, 20, DETECT_MIN_SCORE);
+      }
       const hit = phoneWatch.observe(predictions, Date.now());
       if (hit.trigger) {
         const dataUrl = captureStill();
@@ -478,6 +519,20 @@ async function start() {
     return;
   }
 
+  createMediaElements();
+
+  // Start loading the detector alongside the camera stream. The bundled model
+  // takes several seconds to compile its WebGL graph; cover detection does not
+  // wait for it, so a covered lens is reported within ~2 seconds instead of
+  // waiting for the phone detector to finish loading.
+  let phoneModelPromise = null;
+  if (PHONE_DETECTION) {
+    phoneModelPromise = loadPhoneModel();
+    phoneModelPromise.catch(() => {
+      /* handled below after the stream is open */
+    });
+  }
+
   let first;
   try {
     first = await acquireStream();
@@ -490,7 +545,6 @@ async function start() {
     return;
   }
 
-  createMediaElements();
   attachStream(first);
   await waitForDimensions();
   if (stopped) {
@@ -498,12 +552,26 @@ async function start() {
     return;
   }
 
+  if (COVER_DETECTION) {
+    coverWatch = createCoverWatch({
+      minCoveredMs: MIN_COVERED_MS,
+      repeatMs: REPEAT_COVERED_MS
+    });
+    lastVideoTime = -1;
+    lastProgressAt = Date.now();
+    coverageTimer = setInterval(checkCoverage, COVERAGE_INTERVAL_MS);
+    checkCoverage();
+  }
+
   if (PHONE_DETECTION) {
     try {
-      await selectBackend();
-      model = await cocoSsd.load({ base: 'lite_mobilenet_v2', modelUrl: MODEL_URL });
+      model = await phoneModelPromise;
     } catch (err) {
       reportUnavailable(`model:${String((err && err.message) || err).slice(0, 90)}`);
+      if (coverageTimer) {
+        clearInterval(coverageTimer);
+        coverageTimer = null;
+      }
       stopStream();
       return;
     }
@@ -516,18 +584,8 @@ async function start() {
       confirmations: CONFIRMATIONS,
       cooldownMs: COOLDOWN_MS
     });
+    detectTimer = setTimeout(detectTick, 100);
   }
-  if (COVER_DETECTION) {
-    coverWatch = createCoverWatch({
-      minCoveredMs: MIN_COVERED_MS,
-      repeatMs: REPEAT_COVERED_MS
-    });
-  }
-  lastVideoTime = -1;
-  lastProgressAt = Date.now();
-
-  if (COVER_DETECTION) coverageTimer = setInterval(checkCoverage, COVERAGE_INTERVAL_MS);
-  if (PHONE_DETECTION) detectTimer = setTimeout(detectTick, 400);
 }
 
 if (PROBE_MODE) {

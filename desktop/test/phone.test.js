@@ -33,6 +33,12 @@ describe('findPhone', () => {
     assert.equal(findPhone([{ class: PHONE_CLASS, score: 0.4 }], 0.3).score, 0.4);
     assert.equal(findPhone([{ class: PHONE_CLASS, score: 0.4 }], 0.5), null);
   });
+
+  test('accepts a moderate-confidence phone by default so real webcam hits are not dropped', () => {
+    assert.equal(findPhone([{ class: PHONE_CLASS, score: 0.4 }]).score, 0.4);
+    assert.equal(findPhone([{ class: PHONE_CLASS, score: 0.31 }]).score, 0.31);
+    assert.equal(findPhone([{ class: PHONE_CLASS, score: 0.29 }]), null);
+  });
 });
 
 describe('createPhoneWatch', () => {
@@ -50,14 +56,32 @@ describe('createPhoneWatch', () => {
     assert.equal(watch.observe(phone, 1002).trigger, false);
   });
 
-  test('a clear frame resets the streak', () => {
+  test('a hit after an expired window needs a fresh confirmation', () => {
     const watch = createPhoneWatch({ confirmations: 2, cooldownMs: 0 });
     const phone = [{ class: PHONE_CLASS, score: 0.9 }];
 
     assert.equal(watch.observe(phone, 1).trigger, false);
     assert.equal(watch.observe([], 2).trigger, false);
-    assert.equal(watch.observe(phone, 3).trigger, false, 'streak restarted');
-    assert.equal(watch.observe(phone, 4).trigger, true);
+    assert.equal(watch.observe(phone, 5000).trigger, false, 'earlier hit expired');
+    assert.equal(watch.observe(phone, 5001).trigger, true);
+  });
+
+  test('a missed frame inside the confirmation window does not reset the streak', () => {
+    const watch = createPhoneWatch({ confirmations: 2, cooldownMs: 0, windowMs: 2500 });
+    const phone = [{ class: PHONE_CLASS, score: 0.6 }];
+
+    assert.equal(watch.observe(phone, 1000).trigger, false);
+    assert.equal(watch.observe([], 1300).trigger, false);
+    assert.equal(watch.observe(phone, 1600).trigger, true);
+  });
+
+  test('hits outside the confirmation window expire', () => {
+    const watch = createPhoneWatch({ confirmations: 2, cooldownMs: 0, windowMs: 2500 });
+    const phone = [{ class: PHONE_CLASS, score: 0.6 }];
+
+    assert.equal(watch.observe(phone, 1000).trigger, false);
+    assert.equal(watch.observe(phone, 4000).trigger, false, 'first hit expired');
+    assert.equal(watch.observe(phone, 4200).trigger, true);
   });
 
   test('the cooldown suppresses repeated reports of the same phone', () => {

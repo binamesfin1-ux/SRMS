@@ -601,9 +601,11 @@ function registerModelProtocol(target) {
         headers: {
           'content-type': contentType,
           // The hidden window is a file:// document; the model scheme is a
-          // different origin. Only these static model bytes are exposed.
+          // different origin. Only these static model bytes are exposed. They
+          // are immutable for the life of the bundle, so let the in-memory
+          // camera session cache them for a later sitting.
           'access-control-allow-origin': '*',
-          'cache-control': 'no-store'
+          'cache-control': 'public, max-age=3600'
         }
       });
     } catch {
@@ -832,6 +834,16 @@ async function uploadPhoneEvidence(dataUrl, detection) {
     // Stop watching rather than upload against a dead sitting.
     if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 409) {
       stopCameraMonitor();
+      return;
+    }
+    if (res.ok) {
+      const confidence = Number.isFinite(score) && score > 0
+        ? ` (confidence ${Math.round(score * 100)}%)`
+        : '';
+      notifyCameraViolation(
+        'camera_phone',
+        `Phone detected in the camera frame${confidence}.`
+      );
     }
   } catch {
     /* offline or aborted; the next confirmed detection retries */
@@ -857,6 +869,21 @@ function notifyCameraWarning(reason, detail) {
   try {
     mainWindow.webContents.send('exam-shell:camera-warning', {
       reason: String(reason || '').slice(0, 40),
+      detail: String(detail || '').slice(0, 240)
+    });
+  } catch {
+    /* window is navigating or closing */
+  }
+}
+
+// Camera observations that the server records as violations (covered view,
+// phone in frame) also raise the same on-page ACTIVITY RECORDED notice the
+// page uses for blur/copy/shortcut events, with the specific reason.
+function notifyCameraViolation(type, detail) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    mainWindow.webContents.send('exam-shell:violation', {
+      type: String(type || '').slice(0, 40),
       detail: String(detail || '').slice(0, 240)
     });
   } catch {
@@ -912,11 +939,12 @@ async function reportCameraUnavailable(reason) {
 async function reportCameraCovered(rawReason) {
   if (!cameraContext || !cameraContext.token) return;
   const now = Date.now();
-  if (now - cameraCoveredReportedAt < 5000) return;
+  if (now - cameraCoveredReportedAt < 1000) return;
   cameraCoveredReportedAt = now;
   const reason = typeof rawReason === 'string' ? rawReason.slice(0, 40) : 'camera-blocked';
   const detail = CAMERA_COVER_DETAILS[reason] || 'The camera view is blocked or unavailable.';
   notifyCameraWarning(reason, detail);
+  notifyCameraViolation('camera_covered', detail);
   await postCameraEvent('camera_covered', detail);
 }
 
