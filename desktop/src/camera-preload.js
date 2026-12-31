@@ -2,7 +2,8 @@
 //
 // Runs in a dedicated window with no visible UI. It keeps the camera stream
 // local, runs the bundled COCO-SSD model several times a second, and only
-// sends a still image when a `cell phone` is confirmed in more than one frame.
+// sends a still image when a `cell phone` is detected with confidence (one very
+// clear frame, or two hits inside a short window).
 // It also watches the frame quality so a covered, blocked, frozen or
 // disconnected camera is reported instead of silently leaving the sitting
 // unmonitored.
@@ -40,12 +41,13 @@ if (!PROBE_MODE) {
 const { createPhoneWatch, findPhone } = require('./phone');
 const { summarizePixels, classifyFrame, createCoverWatch } = require('./cameraQuality');
 const { rankVideoDevices } = require('./cameraDevice');
+const { computeEvidenceCrop, mapCropBBox } = require('./cameraEvidence');
 
 const MODEL_URL = 'exam-model://model/ssdlite_mobilenet_v2/model.json';
 // Inference is fast on WebGL (~45ms on a normal lab PC) and still usable on
-// the CPU fallback. Poll often so a phone that appears for a moment is caught
-// by two frames within about a second instead of several seconds.
-const FRAME_INTERVAL_MS = 300;
+// the CPU fallback. Target several inference frames per second and schedule the
+// next tick from the start time so inference time does not add to the interval.
+const FRAME_INTERVAL_MS = 150;
 const COVERAGE_INTERVAL_MS = 400;
 const REACQUIRE_INTERVAL_MS = 15000;
 const FROZEN_AFTER_MS = 8000;
@@ -53,6 +55,7 @@ const MIN_COVERED_MS = 1500;
 const REPEAT_COVERED_MS = 60000;
 const MIN_SCORE = 0.3;
 const DETECT_MIN_SCORE = 0.25;
+const FAST_SCORE = 0.85;
 const CONFIRMATIONS = 2;
 const COOLDOWN_MS = 12000;
 const CAPTURE_WIDTH = 640;
@@ -203,14 +206,29 @@ function createMediaElements() {
   host.appendChild(cropCanvas);
 }
 
-function captureStill() {
-  const width = video.videoWidth || CAPTURE_WIDTH;
-  const height = video.videoHeight || CAPTURE_HEIGHT;
+function captureStill(bbox) {
+  const sourceWidth = video.videoWidth || CAPTURE_WIDTH;
+  const sourceHeight = video.videoHeight || CAPTURE_HEIGHT;
+  const width = CAPTURE_WIDTH;
+  const height = CAPTURE_HEIGHT;
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext('2d');
   if (!context) return '';
-  context.drawImage(video, 0, 0, width, height);
+
+  // Frame the evidence photo on the detected phone with surrounding context.
+  // Without a usable box, or if a driver refuses the sub-rect draw, keep the
+  // full camera frame so a detection is never lost.
+  const crop = computeEvidenceCrop(bbox, sourceWidth, sourceHeight, width / height);
+  try {
+    context.drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, 0, width, height);
+  } catch {
+    try {
+      context.drawImage(video, 0, 0, width, height);
+    } catch {
+      return '';
+    }
+  }
 
   // A visible timestamp makes the still useful on its own when it is exported
   // from the proctoring report. The authoritative time is still the server's
@@ -366,7 +384,7 @@ async function ensureStream() {
     lastVideoTime = -1;
     lastProgressAt = Date.now();
     unavailableSent = false;
-    if (PHONE_DETECTION && !detectTimer) detectTimer = setTimeout(detectTick, 400);
+    if (PHONE_DETECTION && !detectTimer) detectTimer = setTimeout(detectTick, 50);
     return true;
   } catch {
     return false;
@@ -450,6 +468,7 @@ function checkCoverage() {
 async function detectTick() {
   detectTimer = null;
   if (!PHONE_DETECTION || stopped) return;
+  const startedAt = Date.now();
   try {
     if (model && video && video.readyState >= 2 && video.videoWidth > 0) {
       let predictions = await model.detect(video, 20, DETECT_MIN_SCORE);
@@ -461,11 +480,19 @@ async function detectTick() {
         const sw = Math.max(1, Math.min(video.videoWidth - sx, Math.round(region.w * video.videoWidth)));
         const sh = Math.max(1, Math.min(video.videoHeight - sy, Math.round(region.h * video.videoHeight)));
         cropCtx.drawImage(video, sx, sy, sw, sh, 0, 0, cropCanvas.width, cropCanvas.height);
-        predictions = await model.detect(cropCanvas, 20, DETECT_MIN_SCORE);
+        const cropped = await model.detect(cropCanvas, 20, DETECT_MIN_SCORE);
+        const cropRect = { x: sx, y: sy, width: sw, height: sh };
+        predictions = Array.isArray(cropped)
+          ? cropped.map((item) => {
+              if (!item || typeof item !== 'object') return item;
+              const bbox = mapCropBBox(item.bbox, cropRect, cropCanvas.width, cropCanvas.height);
+              return { ...item, bbox };
+            })
+          : [];
       }
       const hit = phoneWatch.observe(predictions, Date.now());
       if (hit.trigger) {
-        const dataUrl = captureStill();
+        const dataUrl = captureStill(hit.bbox);
         if (dataUrl) {
           send('exam-camera:phone', {
             dataUrl,
@@ -479,7 +506,10 @@ async function detectTick() {
     // A transient decode/back-end error must not stop the monitor. The next
     // frame tries again; a fatal model error already reported above.
   }
-  if (!stopped) detectTimer = setTimeout(detectTick, FRAME_INTERVAL_MS);
+  if (!stopped) {
+    const elapsed = Date.now() - startedAt;
+    detectTimer = setTimeout(detectTick, Math.max(25, FRAME_INTERVAL_MS - elapsed));
+  }
 }
 
 // One-shot camera check before a proctored exam opens. It requests the real
@@ -582,9 +612,10 @@ async function start() {
     phoneWatch = createPhoneWatch({
       minScore: MIN_SCORE,
       confirmations: CONFIRMATIONS,
-      cooldownMs: COOLDOWN_MS
+      cooldownMs: COOLDOWN_MS,
+      fastScore: FAST_SCORE
     });
-    detectTimer = setTimeout(detectTick, 100);
+    detectTimer = setTimeout(detectTick, 50);
   }
 }
 
