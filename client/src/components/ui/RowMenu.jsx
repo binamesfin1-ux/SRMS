@@ -91,9 +91,13 @@ export default function RowMenu({
       setOpen(false);
       triggerRef.current?.focus();
     };
-    // Re-anchor while the user scrolls a table under the menu; closing on
-    // scroll is safer than letting the menu drift away from its row.
-    const onScroll = () => setOpen(false);
+    // Close when the page or a table scrolls under the menu so a fixed panel
+    // never drifts away from its row. Scrolling inside the menu itself is
+    // scrolling its own long action list, so leave it open in that case.
+    const onScroll = (e) => {
+      if (e.target instanceof Node && menuRef.current?.contains(e.target)) return;
+      setOpen(false);
+    };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
     window.addEventListener('scroll', onScroll, true);

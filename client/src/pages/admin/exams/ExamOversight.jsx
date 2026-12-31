@@ -3,10 +3,9 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '../../../context/AuthContext';
 import { useRoleFlags } from '../../../utils/portal';
 import Icon from '../../../components/Icon';
-import api, { WS_URL } from '../../../api';
-import EvidenceThumb from '../../../components/EvidenceThumb';
+import api from '../../../api';
 import ExamDetailDrawer from './ExamDetailDrawer';
-import { labelOf, severityOf, severityTone, sourceLabel } from '../../../utils/proctor';
+import ExamMonitor from './ExamMonitor';
 import './examOversight.css';
 import '../../pages.css';
 
@@ -109,41 +108,6 @@ function computePrintStats(rows, passMark, passMarkRaw, maxMarks) {
   };
 }
 
-function EType({ type }) {
-  const sev = severityOf(type);
-  const { background, color } = severityTone(sev);
-  return <span className="exam-ov-chip" style={{ background, color, borderColor: 'transparent' }}>{labelOf(type)}</span>;
-}
-
-function TimelineView({ timeline, loading, onRefresh }) {
-  if (loading) return <div className="spinner" />;
-  if (timeline.length === 0) return <div className="exam-ov-empty">No proctoring events recorded yet.</div>;
-  return (
-    <div>
-      <div className="exam-ov-panel__header" style={{ padding: '18px 26px' }}>
-        <div>
-          <h3 className="exam-ov-panel__title" style={{ fontSize: 16 }}>Proctoring Timeline</h3>
-          <p className="exam-ov-panel__subtitle">Chronological audit trail across all sessions</p>
-        </div>
-        <button className="exam-ov-btn" onClick={onRefresh}><Icon name="refresh" size={14} /> Refresh</button>
-      </div>
-      <div className="exam-ov-list">
-        {timeline.map((ev, idx) => (
-          <div className="exam-ov-list__item" key={idx}>
-            <div className="exam-ov-card__item-text">
-              <span className="exam-ov-card__item-title">{ev.name || ev.studentId} · {labelOf(ev.type)}</span>
-              <span className="exam-ov-card__item-sub">{ev.studentId}{ev.grade ? ` · Grade ${ev.grade}` : ''}{ev.section ? ` · Sec ${ev.section}` : ''} · {sourceLabel(ev.source)} · {ev.at ? new Date(ev.at).toLocaleString() : '—'}</span>
-              {(ev.detail || ev.note) && <span className="exam-ov-card__item-sub">{ev.detail || ev.note}</span>}
-              {ev.evidenceUrl && <span style={{ marginTop: 6 }}><EvidenceThumb url={ev.evidenceUrl} /></span>}
-            </div>
-            <EType type={ev.type} />
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 const TABS = [
   { id: 'overview', label: 'Overview', icon: 'dashboard' },
   { id: 'exams', label: 'All Exams', icon: 'fileText' },
@@ -156,7 +120,7 @@ const TABS = [
 
 export default function ExamOversight() {
   const { session } = useAuth();
-  const { base, isDirector, isAcademic } = useRoleFlags();
+  const { base, isDirector } = useRoleFlags();
   const [activeTab, setActiveTab] = useState('overview');
   const [overview, setOverview] = useState(null);
   const [options, setOptions] = useState({ subjects: [], creators: [], academicYears: [] });
@@ -173,17 +137,7 @@ export default function ExamOversight() {
 
   // Proctoring state
   const [proctorExamId, setProctorExamId] = useState('');
-  const [proctorExam, setProctorExam] = useState(null);
-  const [board, setBoard] = useState([]);
-  const [counts, setCounts] = useState({ total: 0, inProgress: 0, submitted: 0, withViolations: 0 });
-  const [proctorLoading, setProctorLoading] = useState(false);
-  const [lastSync, setLastSync] = useState(null);
   const [toast, setToast] = useState(null);
-  const [online, setOnline] = useState(false);
-  const [proctorTabView, setProctorTabView] = useState('board');
-  const [timeline, setTimeline] = useState([]);
-  const [timelineLoading, setTimelineLoading] = useState(false);
-  const wsRef = useRef(null);
   const toastTimer = useRef(null);
 
   // Print state
@@ -311,85 +265,6 @@ export default function ExamOversight() {
       alert(e.response?.data?.error || 'Failed to update results publication.');
     } finally {
       setReleasingId('');
-    }
-  };
-
-  // Proctoring functions
-  const fetchLive = useCallback(async () => {
-    if (!proctorExamId) return;
-    try {
-      const res = await api.get(`/admin/exams/${proctorExamId}/live`);
-      setProctorExam(res.data.exam);
-      setBoard(res.data.board || []);
-      setCounts(res.data.counts || { total: 0, inProgress: 0, submitted: 0, withViolations: 0 });
-      setLastSync(new Date());
-    } catch (e) {
-      if (e.response?.status === 404) setProctorExam({ notFound: true });
-    } finally {
-      setProctorLoading(false);
-    }
-  }, [proctorExamId]);
-
-  const fetchTimeline = useCallback(async () => {
-    if (!proctorExamId) return;
-    setTimelineLoading(true);
-    try {
-      const res = await api.get(`/admin/exams/${proctorExamId}/proctor-report`);
-      const events = (res.data.sessions || []).flatMap(s => (s.events || []).map(ev => ({ ...ev, name: s.name, studentId: s.studentId, grade: s.grade, section: s.section, sessionId: s.sessionId })));
-      events.sort((a, b) => new Date(b.at) - new Date(a.at));
-      setTimeline(events);
-    } catch {
-      setTimeline([]);
-    } finally {
-      setTimelineLoading(false);
-    }
-  }, [proctorExamId]);
-
-  useEffect(() => {
-    if (proctorExamId && activeTab === 'proctor') {
-      setProctorLoading(true);
-      fetchLive();
-      const iv = setInterval(fetchLive, 4000);
-      return () => clearInterval(iv);
-    }
-  }, [proctorExamId, activeTab, fetchLive]);
-
-  useEffect(() => {
-    if (!proctorExamId || activeTab !== 'proctor') return;
-    const token = localStorage.getItem('token') || session?.token || '';
-    try {
-      const ws = new WebSocket(`${WS_URL}?token=${token}&portal=admin`);
-      wsRef.current = ws;
-      ws.onopen = () => setOnline(true);
-      ws.onclose = () => setOnline(false);
-      ws.onerror = () => setOnline(false);
-      ws.onmessage = (e) => {
-        try {
-          const msg = JSON.parse(e.data);
-          if (msg.type === 'cheat_alert' && msg.examId === proctorExamId) {
-            setToast({ msg: `${msg.studentId} — ${labelOf(msg.event)} (violation #${msg.flags}${msg.score != null ? ' · score ' + msg.score + '%' : ''})`, kind: 'alert' });
-            if (toastTimer.current) clearTimeout(toastTimer.current);
-            toastTimer.current = setTimeout(() => setToast(null), 6000);
-            fetchLive();
-          } else if (msg.type === 'exam_live_update' && msg.examId === proctorExamId) {
-            fetchLive();
-          }
-        } catch {}
-      };
-      return () => { try { ws.close(); } catch {} };
-    } catch {}
-  }, [proctorExamId, activeTab, fetchLive]);
-
-  const flagSession = async (row) => {
-    if (!window.confirm(`Flag ${row.studentName || row.studentId} for a live-displayed violation?`)) return;
-    try {
-      await api.post(`/admin/exams/${proctorExamId}/live/flag`, { sessionId: row.sessionId, note: 'flagged by invigilator' });
-      setToast({ msg: `Flagged ${row.studentName || row.studentId} — discipline evidence added`, kind: 'ok' });
-      if (toastTimer.current) clearTimeout(toastTimer.current);
-      toastTimer.current = setTimeout(() => setToast(null), 6000);
-      fetchLive();
-    } catch (e) {
-      alert(e.response?.data?.error || 'Failed to flag.');
     }
   };
 
@@ -531,7 +406,6 @@ export default function ExamOversight() {
   };
 
   const doPrint = () => { window.print(); };
-  const severity = row => row.cheatFlags === 0 ? 'ok' : row.cheatFlags <= 3 ? 'warn' : 'danger';
   const stats = overview?.stats || { totalExams: 0, activeNow: 0, upcoming: 0, awaitingResults: 0, resultsReleased: 0 };
   const pagesTotal = Math.max(1, Math.ceil((exams.total || 0) / (exams.limit || 50)));
   const gradeOptions = [...new Set([
@@ -999,148 +873,12 @@ export default function ExamOversight() {
       )}
 
       {activeTab === 'proctor' && (
-        <div className="exam-ov-page" style={{ gap: 20 }}>
-          {toast && (
-            <div style={{
-              position: 'fixed', top: 18, right: 18, zIndex: 9999, maxWidth: 380,
-              padding: '14px 20px', borderRadius: 999, boxShadow: '0 20px 40px rgba(0,0,0,.5)',
-              background: toast.kind === 'ok' ? 'linear-gradient(90deg, rgba(16,185,129,.95), rgba(5,150,105,.95))' : 'linear-gradient(90deg, rgba(239,68,68,.95), rgba(220,38,38,.95))',
-              color: '#fff', fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 10
-            }}>
-              <Icon name={toast.kind === 'ok' ? 'check' : 'shield'} size={16} /> {toast.msg}
-            </div>
-          )}
-          <section className="exam-ov-panel">
-            <header className="exam-ov-panel__header">
-              <div>
-                <h2 className="exam-ov-panel__title">Live Proctoring</h2>
-                <p className="exam-ov-panel__subtitle">Monitor active exams in real-time with violation tracking</p>
-              </div>
-            </header>
-            <div style={{ padding: '20px 26px', display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'end' }}>
-              <div className="exam-ov-filter">
-                <span className="exam-ov-filter__label">Select Exam</span>
-                <select className="exam-ov-filter__select" value={proctorExamId} onChange={e => { setProctorExamId(e.target.value); setProctorLoading(true); setBoard([]); }}>
-                  <option value="">Choose an exam to monitor</option>
-                  {(exams.exams || []).map(ex => <option key={ex._id} value={ex._id}>{ex.title} (Grade {ex.gradeLevel})</option>)}
-                </select>
-              </div>
-              {proctorExamId && (
-                <>
-                  <div className="exam-ov-meta-pill">
-                    <span className="exam-ov-meta-pill__label">Connection</span>
-                    <span className="exam-ov-meta-pill__value">{online ? 'Real-time connected' : 'Reconnecting...'}</span>
-                  </div>
-                  {lastSync && <div className="exam-ov-meta-pill"><span className="exam-ov-meta-pill__label">Updated</span><span className="exam-ov-meta-pill__value">{lastSync.toLocaleTimeString()}</span></div>}
-                  <button className="exam-ov-btn" onClick={fetchLive}><Icon name="refresh" size={14} /> Refresh Live</button>
-                </>
-              )}
-            </div>
-          </section>
-
-          {proctorExamId && (
-            <>
-              <section className="exam-ov-stats">
-                <article className="exam-ov-stat">
-                  <span className="exam-ov-stat__label">Total Sessions</span>
-                  <span className="exam-ov-stat__value">{counts.total}</span>
-                  <span className="exam-ov-stat__detail">Students assigned</span>
-                </article>
-                <article className="exam-ov-stat">
-                  <span className="exam-ov-stat__label">In Progress</span>
-                  <span className="exam-ov-stat__value" style={{ color: '#60a5fa' }}>{counts.inProgress}</span>
-                  <span className="exam-ov-stat__detail">Actively writing</span>
-                </article>
-                <article className="exam-ov-stat">
-                  <span className="exam-ov-stat__label">Submitted</span>
-                  <span className="exam-ov-stat__value" style={{ color: '#34d399' }}>{counts.submitted}</span>
-                  <span className="exam-ov-stat__detail">Completed</span>
-                </article>
-                <article className="exam-ov-stat">
-                  <span className="exam-ov-stat__label">With Violations</span>
-                  <span className="exam-ov-stat__value" style={{ color: counts.withViolations ? '#f87171' : 'var(--text-muted)' }}>{counts.withViolations}</span>
-                  <span className="exam-ov-stat__detail">Require review</span>
-                </article>
-              </section>
-
-              <nav className="exam-ov-tabs">
-                <button className={`exam-ov-tab ${proctorTabView === 'board' ? 'is-active' : ''}`} onClick={() => setProctorTabView('board')}><Icon name="users" size={14} /> Live Board</button>
-                <button className={`exam-ov-tab ${proctorTabView === 'timeline' ? 'is-active' : ''}`} onClick={() => { setProctorTabView('timeline'); fetchTimeline(); }}><Icon name="fileText" size={14} /> Proctoring Timeline</button>
-              </nav>
-
-              <section className="exam-ov-panel">
-                {proctorTabView === 'timeline' ? (
-                  <TimelineView timeline={timeline} loading={timelineLoading} onRefresh={fetchTimeline} />
-                ) : proctorLoading ? (
-                  <div className="spinner" />
-                ) : board.length === 0 ? (
-                  <div className="exam-ov-empty">No students have started this exam yet. Scores update live as they answer.</div>
-                ) : (
-                  <div className="exam-ov-table-wrap">
-                    <table className="exam-ov-table">
-                      <thead>
-                        <tr>
-                          <th>Student</th>
-                          <th>Status</th>
-                          <th>Live Score</th>
-                          <th>Answered</th>
-                          <th>Elapsed</th>
-                          <th>Calculator</th>
-                          <th>Violations</th>
-                          <th></th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {board.map(row => {
-                          const sev = severity(row);
-                          return (
-                            <tr key={row.sessionId} style={{ background: sev === 'danger' ? 'rgba(239,68,68,.08)' : sev === 'warn' ? 'rgba(245,158,11,.06)' : 'none' }}>
-                              <td>
-                                <div className="exam-ov-table__title">{row.studentName || row.studentId}</div>
-                                <div className="exam-ov-table__sub">{row.studentId}{row.grade ? ` · Grade ${row.grade}` : ''}{row.section ? ` · Sec ${row.section}` : ''}</div>
-                              </td>
-                              <td>{row.status === 'in_progress' ? <span className="exam-ov-chip exam-ov-chip--green">LIVE</span> : <span className="exam-ov-chip exam-ov-chip--gray">Submitted</span>}</td>
-                              <td>
-                                {row.total > 0 ? (
-                                  <div>
-                                    <span style={{ fontWeight: 800, fontSize: 16, color: row.score >= 50 ? '#34d399' : '#f87171' }}>{row.score}%</span>
-                                    <span className="exam-ov-table__sub">  {row.earned}/{row.total} pts</span>
-                                  </div>
-                                ) : <span className="exam-ov-table__sub">—</span>}
-                              </td>
-                              <td><span style={{ fontWeight: 600 }}>{row.answered}</span> / {row.total}</td>
-                              <td className="exam-ov-table__sub">{row.elapsed || '—'}</td>
-                              <td>
-                                {row.calculatorUnlocked ? <span className="exam-ov-chip exam-ov-chip--amber">Unlocked ({row.calculatorUnlocks || 0})</span> : <span className="exam-ov-chip exam-ov-chip--gray">Locked</span>}
-                              </td>
-                              <td>
-                                <span className={`exam-ov-chip ${row.cheatFlags > 3 ? 'exam-ov-chip--red' : row.cheatFlags > 0 ? 'exam-ov-chip--amber' : 'exam-ov-chip--green'}`}>
-                                  {row.cheatFlags || 0} {row.cheatFlags === 1 ? 'flag' : 'flags'}
-                                </span>
-                                {(row.cheatEvents || []).filter((ev) => ev.evidenceUrl).slice(-1).map((ev, i) => (
-                                  <div key={`ev-${i}`} style={{ marginTop: 6 }}>
-                                    <EvidenceThumb url={ev.evidenceUrl} />
-                                  </div>
-                                ))}
-                              </td>
-                              <td><button className="exam-ov-btn" onClick={() => flagSession(row)}><Icon name="shield" size={14} /> Flag</button></td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </section>
-            </>
-          )}
-
-          {!proctorExamId && (
-            <section className="exam-ov-panel">
-              <div className="exam-ov-empty">Select an exam above to start live proctoring and view violation history.</div>
-            </section>
-          )}
-        </div>
+        <ExamMonitor
+          examId={proctorExamId}
+          exams={exams.exams || []}
+          examsLoading={loading}
+          onExamChange={setProctorExamId}
+        />
       )}
       {activeTab === 'print' && (
         <div className="exam-ov-page" style={{ gap: 20 }}>

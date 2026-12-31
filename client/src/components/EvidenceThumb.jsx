@@ -6,7 +6,13 @@ import api, { apiRequestUrl } from '../api';
 // Camera evidence is not a public /uploads URL, so a bare <img src> would be
 // refused. Fetch it as a blob first, then show a thumbnail that opens the full
 // still in a new tab. The blob URL is revoked when the row unmounts or refreshes.
-export default function EvidenceThumb({ url, alt = 'Camera evidence' }) {
+export default function EvidenceThumb({
+  url,
+  alt = 'Camera evidence',
+  width = 72,
+  height = 54,
+  buttonStyle = {}
+}) {
   const [src, setSrc] = useState('');
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
@@ -48,10 +54,11 @@ export default function EvidenceThumb({ url, alt = 'Camera evidence' }) {
         title="Open camera evidence"
         style={{
           padding: 0, border: '1px solid rgba(148, 163, 184, .45)', borderRadius: 8,
-          overflow: 'hidden', background: '#0f172a', cursor: 'zoom-in', lineHeight: 0
+          overflow: 'hidden', background: '#0f172a', cursor: 'zoom-in', lineHeight: 0,
+          ...buttonStyle
         }}
       >
-        <img src={src} alt={alt} style={{ width: 72, height: 54, objectFit: 'cover', display: 'block' }} />
+        <img src={src} alt={alt} style={{ width, height, objectFit: 'cover', display: 'block' }} />
       </button>
       {open && (
         <div

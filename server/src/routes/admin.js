@@ -1588,6 +1588,92 @@ router.delete('/students/:id/documents/:docId', requireAdmin, requirePermission(
   }
 });
 
+// ---- Student exam integrity record ----
+// Every proctored observation recorded on a sitting belonging to this student,
+// newest first. Camera snapshots stay in the private evidence store; this only
+// returns the authenticated staff URL for each referenced file, so the student
+// file can show the same evidence the proctoring report shows without copying
+// the image into public uploads.
+async function loadStudentExamRecord(schoolId, student) {
+  const sessions = await ExamSession.find({
+    schoolId,
+    studentId: student.studentId,
+    'cheatEvents.0': { $exists: true }
+  }).select('examId status startTime cheatEvents').lean();
+
+  const examIds = [...new Set(sessions.map((s) => String(s.examId)))];
+  const exams = examIds.length
+    ? await Exam.find({ _id: { $in: examIds }, schoolId }).select('title gradeLevel').lean()
+    : [];
+  const examMap = {};
+  exams.forEach((e) => { examMap[String(e._id)] = e; });
+
+  const studentName = `${student.firstName || ''} ${student.lastName || ''}`.trim() || student.studentId;
+  const events = [];
+  for (const session of sessions) {
+    const exam = examMap[String(session.examId)];
+    for (const raw of (session.cheatEvents || [])) {
+      const e = serializeProctorEvent(raw);
+      const record = {
+        ...e,
+        sessionId: String(session._id),
+        examId: String(session.examId),
+        examTitle: exam ? exam.title : 'Exam',
+        examGradeLevel: exam ? exam.gradeLevel : null,
+        sessionStatus: session.status,
+        sessionStartTime: session.startTime,
+        studentId: student.studentId,
+        studentObjectId: String(student._id),
+        studentName,
+        grade: student.grade,
+        section: student.section
+      };
+      if (e.evidenceFile) {
+        record.evidenceUrl = `/api/exams/proctor/evidence/${session._id}/${encodeURIComponent(e.evidenceFile)}`;
+      }
+      events.push(record);
+    }
+  }
+  events.sort((a, b) => new Date(b.at) - new Date(a.at));
+  return {
+    events,
+    evidence: events.filter((e) => e.evidenceUrl)
+  };
+}
+
+async function findStudentForRecord(schoolId, id) {
+  let student = null;
+  if (mongoose.Types.ObjectId.isValid(String(id))) {
+    student = await Student.findOne({ _id: id, schoolId }).lean();
+  }
+  if (!student) student = await Student.findOne({ studentId: String(id), schoolId }).lean();
+  return student;
+}
+
+// Camera photos attached to a student's proctored sittings. The registrar and
+// academic coordinator both open the student file, so this follows the student
+// record's read permission rather than exams-only academic data access.
+router.get('/students/:id/exam-evidence', requireAdmin, requirePermission(PERMISSIONS.STUDENTS_VIEW), async (req, res) => {
+  const { school_id } = req.session;
+  try {
+    const student = await findStudentForRecord(school_id, req.params.id);
+    if (!student) return res.status(404).json({ error: 'Not found' });
+    const { evidence } = await loadStudentExamRecord(school_id, student);
+    res.json({
+      student: {
+        _id: String(student._id),
+        studentId: student.studentId,
+        name: `${student.firstName || ''} ${student.lastName || ''}`.trim()
+      },
+      evidence,
+      total: evidence.length
+    });
+  } catch (err) {
+    console.error('[admin.js]', req.method, req.originalUrl, err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // ---- Student audit timeline (Stage 2) ----
 // One read over the student's own record, in the order consent/care staff mean
 // when they ask "what happened to this student?". The big work of finding the
@@ -1595,21 +1681,39 @@ router.delete('/students/:id/documents/:docId', requireAdmin, requirePermission(
 router.get('/students/:id/timeline', requireAdmin, requirePermission(PERMISSIONS.STUDENTS_VIEW), async (req, res) => {
   const { school_id } = req.session;
   try {
-    const student = await Student.findOne({ _id: req.params.id, schoolId: school_id }).lean();
+    const student = await findStudentForRecord(school_id, req.params.id);
     if (!student) return res.status(404).json({ error: 'Not found' });
     const entries = [];
-    const push = (date, kind, title, details, by) => {
-      if (!date) return;
-      entries.push({ date: new Date(date).toISOString(), kind, title, details: details || '', by: by || '' });
+    const push = (date, kind, title, details, by, extra) => {
+      if (!date) return null;
+      const entry = { date: new Date(date).toISOString(), kind, title, details: details || '', by: by || '' };
+      if (extra) Object.assign(entry, extra);
+      entries.push(entry);
+      return entry;
     };
     push(student.createdAt || student.lastUpdated, 'created', 'Student record created');
-    student.academicHistory.forEach((h) => push(h.date, 'academic', h.type, h.reason || h.notes || '', h.changedBy));
-    student.statusHistory.forEach((h) => push(h.date, 'status', h.status, h.reason || '', h.changedBy));
-    student.documents.forEach((d) => push(d.uploadedAt, 'document', `Document uploaded: ${d.fileName}`, d.description || '', d.uploadedBy));
-push(student.admissionDate, 'academic', 'Admission recorded', student.admissionNotes || '', '');
-        if (student.address && Object.keys(student.address).length) {
-          push(student.createdAt || student.lastUpdated, 'profile', 'Profile updated', 'Home address on record', '');
-        }
+    (student.academicHistory || []).forEach((h) => push(h.date, 'academic', h.type, h.reason || h.notes || '', h.changedBy));
+    (student.statusHistory || []).forEach((h) => push(h.date, 'status', h.status, h.reason || '', h.changedBy));
+    (student.documents || []).forEach((d) => push(d.uploadedAt, 'document', `Document uploaded: ${d.fileName}`, d.description || '', d.uploadedBy));
+    push(student.admissionDate, 'academic', 'Admission recorded', student.admissionNotes || '', '');
+    if (student.address && Object.keys(student.address).length) {
+      push(student.createdAt || student.lastUpdated, 'profile', 'Profile updated', 'Home address on record', '');
+    }
+    // Exam observations (camera alerts, invigilator flags, focus loss) are part
+    // of the same record. Camera events keep their private evidence URL so the
+    // activity feed can show the photo inline too.
+    const examRecord = await loadStudentExamRecord(school_id, student);
+    for (const ev of examRecord.events) {
+      const extra = ev.evidenceUrl ? { evidenceUrl: ev.evidenceUrl, evidenceLabel: ev.label } : undefined;
+      push(
+        ev.at,
+        'exam',
+        `${ev.label} — ${ev.examTitle}`,
+        ev.detail || (ev.by ? `Recorded by ${ev.by}` : ''),
+        ev.by || (ev.source === 'shell' ? 'Exam app' : ev.source === 'extension' ? 'Extension' : 'Exam monitor'),
+        extra
+      );
+    }
     entries.sort((a, b) => new Date(a.date) - new Date(b.date));
     res.json({ timeline: entries });
   } catch (err) {
@@ -4617,7 +4721,8 @@ router.get('/exams/:id/live', requireAdmin, academicDataOnly, async (req, res) =
         total: board.length,
         inProgress: active.length,
         submitted: board.filter(r => r.status === 'submitted').length,
-        withViolations: active.filter(r => r.cheatFlags > 0).length
+        withViolations: board.filter(r => r.cheatFlags > 0).length,
+        evidenceCount: board.reduce((n, r) => n + (r.cheatEvents || []).filter(ev => ev.evidenceUrl).length, 0)
       }
     });
   } catch (err) {
@@ -4650,6 +4755,18 @@ router.post('/exams/:id/live/flag', requireAdmin, academicDataOnly, async (req, 
       action: 'exam_proctor_flag', targetType: 'exam_session', targetId: String(session._id),
       details: { examId: String(session.examId), studentId: session.studentId, note: note || '' }
     });
+    // Let every open invigilator board refresh immediately instead of waiting
+    // for its next poll.
+    try {
+      const { notifyAdmins } = require('../ws');
+      notifyAdmins(String(req.session.school_id), {
+        type: 'exam_live_update',
+        examId: String(session.examId),
+        sessionId: String(session._id),
+        studentId: session.studentId,
+        flags: session.cheatFlags
+      });
+    } catch { /* realtime is best-effort */ }
     res.json({ ok: true, cheatFlags: session.cheatFlags });
   } catch (err) {
     console.error('[admin.js] live flag error', err);

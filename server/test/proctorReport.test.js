@@ -1,6 +1,8 @@
 const { test, before, after, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const bcrypt = require('bcryptjs');
+const fs = require('node:fs');
+const path = require('node:path');
 const { startServer, closeServer, request, login } = require('./helpers');
 const { Exam, ExamSession, School, Admin, Student } = require('../src/models');
 
@@ -290,5 +292,132 @@ describe('proctor reports', () => {
 
   test('the reports require authentication', async () => {
     assert.equal((await request('GET', '/api/admin/proctor-report')).status, 401);
+  });
+});
+
+describe('student exam evidence record', () => {
+  const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+
+  async function uploadEvidence(sessionId, cookie = studentCookie) {
+    const form = new FormData();
+    form.set('sessionId', sessionId);
+    form.set('score', '0.91');
+    form.set('labels', JSON.stringify(['cell phone']));
+    form.set('photo', new Blob([JPEG], { type: 'image/jpeg' }), 'phone.jpg');
+    const res = await fetch(`${ctx.baseUrl}/api/exams/proctor/camera-evidence`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: form
+    });
+    let data = null;
+    try { data = await res.json(); } catch { data = null; }
+    return { status: res.status, data };
+  }
+
+  function removeStored(file) {
+    if (!file) return;
+    try {
+      fs.unlinkSync(path.join(__dirname, '..', 'uploads', 'exam-evidence', path.basename(file)));
+    } catch { /* already gone */ }
+  }
+
+  test('camera evidence is attached to the student file and the unified timeline', async () => {
+    const exam = await createExam({ title: 'Evidence Record Exam' });
+    const session = await startSession(exam._id);
+    const upload = await uploadEvidence(session._id);
+    assert.equal(upload.status, 200, JSON.stringify(upload.data));
+
+    try {
+      const director = await login('director', { schoolId: ctx.seeded.schoolId });
+
+      const byObjectId = await request('GET', `/api/admin/students/${ctx.seeded.studentDocId}/exam-evidence`, {
+        cookie: director.cookie
+      });
+      assert.equal(byObjectId.status, 200, JSON.stringify(byObjectId.data));
+      const record = byObjectId.data.evidence.find((ev) => ev.examId === String(exam._id));
+      assert.ok(record, 'the camera photo should be listed on the student record');
+      assert.equal(record.evidenceFile, upload.data.evidenceFile);
+      assert.match(record.evidenceUrl, new RegExp(`^/api/exams/proctor/evidence/${session._id}/`));
+      assert.equal(record.examTitle, 'Evidence Record Exam');
+      assert.equal(record.label, 'Phone detected by camera');
+
+      const byStudentId = await request('GET', `/api/admin/students/${ctx.seeded.studentId}/exam-evidence`, {
+        cookie: director.cookie
+      });
+      assert.equal(byStudentId.status, 200);
+      assert.ok(byStudentId.data.evidence.some((ev) => ev.evidenceFile === upload.data.evidenceFile));
+
+      // The link returned for the student file must resolve for staff...
+      const view = await fetch(`${ctx.baseUrl}${record.evidenceUrl}`, {
+        headers: { Cookie: director.cookie }
+      });
+      assert.equal(view.status, 200);
+
+      // ...and the same photo is visible in the student's activity timeline.
+      const timeline = await request('GET', `/api/admin/students/${ctx.seeded.studentDocId}/timeline`, {
+        cookie: director.cookie
+      });
+      assert.equal(timeline.status, 200, JSON.stringify(timeline.data));
+      const entry = timeline.data.timeline.find((ev) => ev.kind === 'exam' && ev.evidenceUrl === record.evidenceUrl);
+      assert.ok(entry, 'timeline should include the exam evidence entry');
+      assert.match(entry.title, /Evidence Record Exam/);
+      assert.equal(entry.evidenceLabel, 'Phone detected by camera');
+    } finally {
+      removeStored(upload.data?.evidenceFile);
+    }
+  });
+
+  test('another school cannot read a student record or its exam evidence', async () => {
+    const exam = await createExam({ title: 'Isolated Evidence Exam' });
+    const session = await startSession(exam._id);
+    const upload = await uploadEvidence(session._id);
+    assert.equal(upload.status, 200, JSON.stringify(upload.data));
+
+    try {
+      const otherSchool = await School.create({ name: 'Other Evidence School' });
+      await Student.create({
+        schoolId: otherSchool._id, studentId: 'STU1001', firstName: 'Other', lastName: 'Student',
+        grade: 11, section: 'A',
+        passwordHash: await bcrypt.hash('student123', 10), mustChangePassword: false
+      });
+      await Admin.create({
+        schoolId: otherSchool._id, username: 'evdirector', fullName: 'Other Evidence Director',
+        passwordHash: await bcrypt.hash('director123', 10), role: 'admin'
+      });
+      const loginRes = await request('POST', '/api/auth/login', {
+        body: { schoolId: String(otherSchool._id), username: 'evdirector', password: 'director123' }
+      });
+      assert.equal(loginRes.status, 200, JSON.stringify(loginRes.data));
+
+      // Same studentId exists in both schools; the other school must see none of
+      // this school's evidence.
+      const otherRecord = await request('GET', '/api/admin/students/STU1001/exam-evidence', {
+        cookie: loginRes.cookie
+      });
+      assert.equal(otherRecord.status, 200);
+      assert.equal(otherRecord.data.evidence.length, 0);
+
+      // The first school's Mongo id is out of scope for the other tenant.
+      const crossTenant = await request('GET', `/api/admin/students/${ctx.seeded.studentDocId}/exam-evidence`, {
+        cookie: loginRes.cookie
+      });
+      assert.equal(crossTenant.status, 404);
+
+      const crossTimeline = await request('GET', `/api/admin/students/${ctx.seeded.studentDocId}/timeline`, {
+        cookie: loginRes.cookie
+      });
+      assert.equal(crossTimeline.status, 404);
+    } finally {
+      removeStored(upload.data?.evidenceFile);
+    }
+  });
+
+  test('student evidence endpoints require staff authentication', async () => {
+    const noAuth = await request('GET', `/api/admin/students/${ctx.seeded.studentDocId}/exam-evidence`);
+    assert.equal(noAuth.status, 401);
+    const asStudent = await request('GET', `/api/admin/students/${ctx.seeded.studentDocId}/exam-evidence`, {
+      cookie: studentCookie
+    });
+    assert.equal(asStudent.status, 403);
   });
 });

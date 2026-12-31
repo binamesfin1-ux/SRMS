@@ -45,10 +45,20 @@ async function computeLiveProgress(sessionId) {
 
   const score = total > 0 ? Math.round((earned / total) * 10000) / 100 : 0;
 
+  const elapsedSeconds = session.status === 'in_progress'
+    ? Math.max(
+      session.activeElapsedSeconds || 0,
+      Math.floor((Date.now() - new Date(session.startTime).getTime()) / 1000)
+    )
+    : (session.activeElapsedSeconds || 0);
+
   return {
     sessionId,
     examId: session.examId,
     studentId: session.studentId,
+    // Mongo id of the student record, so the live monitor can open the file
+    // (with its attached camera evidence) without another lookup.
+    studentObjectId: student ? String(student._id) : '',
     studentName: student ? `${student.firstName} ${student.lastName}` : session.studentId,
     grade: student ? student.grade : null,
     section: student ? student.section : null,
@@ -72,6 +82,7 @@ async function computeLiveProgress(sessionId) {
     calculatorUnlocked: !!session.calculatorUnlocked,
     calculatorUnlocks: session.calculatorUnlocks || 0,
     activeElapsedSeconds: session.activeElapsedSeconds || 0,
+    elapsedSeconds,
     startTime: session.startTime,
     startTimeISO: session.startTime.toISOString(),
     final: session.status === 'submitted'

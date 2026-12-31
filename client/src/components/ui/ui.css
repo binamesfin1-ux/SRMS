@@ -32,7 +32,10 @@
    bounding box, so a scrolling table with overflow clipping cannot cut it off. */
 .row-menu-list {
   position: fixed;
-  z-index: var(--ui-menu-z, 900);
+  /* Menus are the topmost transient layer: they can open inside a table,
+     drawer or modal and must still paint above all of them. */
+  z-index: var(--ui-menu-z, 2000);
+  box-sizing: border-box;
   min-width: 190px;
   max-width: calc(100vw - 16px);
   display: flex;
@@ -40,10 +43,15 @@
   padding: 5px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  background: var(--card-bg, #111827);
+  /* Composite the translucent raised token over the solid base so the row
+     underneath can never ghost through the menu and look "hidden". */
+  background-color: var(--bg-base, #0f172a);
+  background-image: linear-gradient(var(--surface-raised, #1e293b), var(--surface-raised, #1e293b));
+  color: var(--text-main, var(--text, #f8fafc));
   border: 1px solid var(--card-border);
   border-radius: 10px;
-  box-shadow: var(--glass-shadow);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .42), var(--glass-shadow);
+  isolation: isolate;
 }
 .row-menu-item {
   display: flex;

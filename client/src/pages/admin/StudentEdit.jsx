@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useRoleFlags } from '../../utils/portal';
 import { P } from '../../auth/permissions';
 import api from '../../api';
 import Icon from '../../components/Icon';
 import RowMenu from '../../components/ui/RowMenu';
+import EvidenceThumb from '../../components/EvidenceThumb';
 import '../pages.css';
 
 const EMPTY_ADDRESS = { country: '', region: '', city: '', subCity: '', woreda: '', kebele: '', houseNumber: '', street: '', postal: '' };
@@ -49,6 +50,8 @@ export default function AdminStudentEdit() {
   });
   const [documents, setDocuments] = useState([]);
   const [timeline, setTimeline] = useState([]);
+  const [examEvidence, setExamEvidence] = useState([]);
+  const [evidenceState, setEvidenceState] = useState('loading');
   const [upload, setUpload] = useState({ file: null, type: 'other', description: '' });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -99,6 +102,17 @@ export default function AdminStudentEdit() {
     api.get(`/admin/students/${id}/timeline`)
       .then((res) => setTimeline(res.data.timeline || []))
       .catch(() => setTimeline([]));
+
+    setEvidenceState('loading');
+    api.get(`/admin/students/${id}/exam-evidence`)
+      .then((res) => {
+        setExamEvidence(res.data.evidence || []);
+        setEvidenceState('ready');
+      })
+      .catch(() => {
+        setExamEvidence([]);
+        setEvidenceState('error');
+      });
   }, [id]);
 
   // Correcting an enrolled student record is admissions work: the registrar owns
@@ -549,6 +563,66 @@ export default function AdminStudentEdit() {
           )}
         </div>
 
+        <div className="glass panel" id="student-exam-evidence">
+          <div className="flex items-center justify-between" style={{ gap: 12, flexWrap: 'wrap', marginBottom: 4 }}>
+            <div className="panel-title" style={{ marginBottom: 0 }}>Exam Evidence</div>
+            {evidenceState === 'ready' && (
+              <span className={`tag ${examEvidence.length ? 'tag-red' : 'tag-gray'}`}>
+                {examEvidence.length} photo{examEvidence.length === 1 ? '' : 's'}
+              </span>
+            )}
+          </div>
+          <p className="text-muted" style={{ fontSize: 12.5, margin: '0 0 12px', lineHeight: 1.5 }}>
+            Camera snapshots captured automatically during proctored exams are attached to this student&apos;s file.
+          </p>
+          {evidenceState === 'loading' && <p className="text-muted" style={{ margin: 0, fontSize: 13 }}>Loading exam evidence…</p>}
+          {evidenceState === 'error' && (
+            <p className="text-muted" style={{ margin: 0, fontSize: 13 }}>
+              Exam evidence could not be loaded right now. The student record itself is unaffected.
+            </p>
+          )}
+          {evidenceState === 'ready' && examEvidence.length === 0 && (
+            <p className="text-muted" style={{ margin: 0, fontSize: 13 }}>No camera evidence has been recorded for this student.</p>
+          )}
+          {evidenceState === 'ready' && examEvidence.length > 0 && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: 12 }}>
+              {examEvidence.map((ev) => (
+                <article
+                  key={`${ev.sessionId}-${ev.at}-${ev.evidenceFile || ev.type}`}
+                  style={{
+                    display: 'flex', gap: 12, alignItems: 'flex-start', padding: 12,
+                    border: '1px solid var(--card-border)', borderRadius: 12,
+                    background: 'var(--surface-hover, rgba(148,163,184,.06))'
+                  }}
+                >
+                  <EvidenceThumb
+                    url={ev.evidenceUrl}
+                    width={112}
+                    height={84}
+                    alt={`${ev.label || ev.type} evidence`}
+                  />
+                  <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <span className="tag tag-red" style={{ alignSelf: 'flex-start' }}>{ev.label || ev.type}</span>
+                    <div style={{ fontWeight: 600, fontSize: 13, lineHeight: 1.35 }}>{ev.examTitle || 'Exam'}</div>
+                    <div className="text-muted" style={{ fontSize: 12 }}>
+                      {ev.at ? new Date(ev.at).toLocaleString() : '—'}
+                    </div>
+                    {ev.detail ? <div className="text-muted" style={{ fontSize: 12, lineHeight: 1.45 }}>{ev.detail}</div> : null}
+                    {ev.examId && !isRegistrar && (
+                      <Link
+                        to={`${base}/exam-live/${ev.examId}`}
+                        style={{ fontSize: 12, fontWeight: 600, marginTop: 2 }}
+                      >
+                        Open exam monitor
+                      </Link>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+
         <div className="glass panel">
           <div className="panel-title">Activity</div>
           {timeline.length === 0
@@ -556,13 +630,21 @@ export default function AdminStudentEdit() {
             : (
               <ul className="list" style={{ listStyle: 'none', padding: 0, margin: 0 }}>
                 {timeline.slice().reverse().map((t, i) => (
-                  <li key={i} className="flex items-center" style={{ gap: 12, padding: '7px 0', borderBottom: '1px solid var(--border)' }}>
+                  <li key={i} className="flex items-center" style={{ gap: 12, padding: '7px 0', borderBottom: '1px solid var(--card-border)' }}>
                     <span className="tag tag-dark" style={{ textTransform: 'capitalize', minWidth: 90, textAlign: 'center' }}>{t.kind}</span>
-                    <div style={{ minWidth: 0 }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
                       <div style={{ fontSize: 14 }}>{t.title}</div>
                       <div className="text-muted" style={{ fontSize: 12 }}>{new Date(t.date).toLocaleString()}{t.by ? ` · by ${t.by}` : ''}</div>
                       {t.details ? <div className="text-muted" style={{ fontSize: 12 }}>{t.details}</div> : null}
                     </div>
+                    {t.evidenceUrl && (
+                      <EvidenceThumb
+                        url={t.evidenceUrl}
+                        width={58}
+                        height={44}
+                        alt={t.evidenceLabel || 'Exam evidence'}
+                      />
+                    )}
                   </li>
                 ))}
               </ul>
