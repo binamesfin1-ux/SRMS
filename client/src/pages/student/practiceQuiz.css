@@ -1221,50 +1221,129 @@
    ========================================================================== */
 
 .pqa-hero { align-items: flex-end; }
-.pqa-editor { scroll-margin-top: 18px; }
-.pqa-library { min-width: 0; }
-.pqa-section-head {
+.pqa-layout {
   display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 8px 0 2px;
-  padding-top: 14px;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+.pqa-editor {
+  scroll-margin-top: 88px;
+  padding: 24px;
+}
+.pqa-editor-head { align-items: flex-start; }
+.pqa-editor-head-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  flex: 0 0 auto;
+}
+.pqa-close-btn { min-height: 34px; padding: 0 11px; font-size: 11.5px; }
+.pqa-library { min-width: 0; }
+.pqa-form { gap: 20px; }
+.pqa-step {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 20px;
   border-top: 1px solid var(--divider);
 }
-.pqa-question-stack { display: flex; flex-direction: column; gap: 10px; }
+.pqa-step:first-child { padding-top: 0; border-top: 0; }
+.pqa-step-head { display: flex; align-items: center; gap: 12px; }
+.pqa-step-copy { flex: 1; min-width: 0; }
+.pqa-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 10px;
+  background: var(--tint-blue);
+  color: var(--primary);
+  font-family: var(--font-head);
+  font-size: 13px;
+  font-weight: 800;
+}
+.pqa-step-title {
+  margin: 2px 0 0;
+  font-family: var(--font-head);
+  font-size: 18px;
+  letter-spacing: -.015em;
+}
+.pqa-step-pill { margin-left: auto; }
+.pqa-details-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+.pqa-field-wide { grid-column: span 2; }
+.pqa-details-grid .pm-field > label { font-size: 11px; }
+.pqa-details-grid .pm-field input,
+.pqa-details-grid .pm-field select {
+  min-height: 44px;
+  padding: 10px 12px;
+  font-size: 13.5px;
+}
+.pqa-question-stack { display: flex; flex-direction: column; gap: 16px; }
 .pqa-question {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px;
+  gap: 14px;
+  padding: 20px;
   border: 1px solid var(--card-border);
-  border-radius: 14px;
+  border-radius: 16px;
   background: color-mix(in srgb, var(--input-bg) 48%, transparent);
 }
-.pqa-question-head { display: flex; align-items: center; gap: 9px; }
-.pqa-question-title { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; }
-.pqa-question-title strong { font-size: 12px; }
-.pqa-question-title span { overflow: hidden; color: var(--text-faint); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
-.pqa-option-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.pqa-question-head { display: flex; align-items: center; gap: 12px; }
+.pqa-question-title { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+.pqa-question-title strong { font-size: 13.5px; }
+.pqa-question-title span { overflow: hidden; color: var(--text-faint); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.pqa-question .pm-field textarea {
+  min-height: 88px;
+  padding: 12px 14px;
+  font-size: 14px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.pqa-question .pm-field input {
+  min-height: 44px;
+  padding: 10px 12px;
+  font-size: 13.5px;
+}
+.pqa-choices { display: flex; flex-direction: column; gap: 8px; }
+.pqa-choices-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.pqa-option-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .pqa-option {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 10px;
   min-width: 0;
-  padding: 7px 8px;
+  min-height: 52px;
+  padding: 10px 12px;
   border: 1px solid var(--card-border);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--input-bg);
   cursor: text;
   transition: .15s ease;
 }
+.pqa-option:hover { border-color: color-mix(in srgb, var(--primary) 40%, var(--card-border)); }
 .pqa-option.is-correct {
   border-color: color-mix(in srgb, var(--success) 48%, var(--card-border));
   background: var(--tint-green);
 }
 .pqa-option input[type="radio"] {
-  width: auto;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
   margin: 0;
   padding: 0;
   accent-color: var(--success);
@@ -1274,77 +1353,152 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
-  flex: 0 0 22px;
-  border-radius: 6px;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 8px;
   background: var(--surface-hover);
   color: var(--text-muted);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 800;
 }
+.pqa-option.is-correct .pqa-option-key { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
 .pqa-option input:not([type="radio"]) {
+  flex: 1;
   min-width: 0;
-  padding: 5px 0;
+  min-height: 0;
+  padding: 8px 2px;
   border: 0;
   background: transparent;
   box-shadow: none;
-  font-size: 11.5px;
+  font-size: 13.5px;
+  line-height: 1.45;
 }
 .pqa-option input:not([type="radio"]):focus { box-shadow: none; }
 .pqa-option > svg { color: var(--success); flex: 0 0 auto; }
-.pqa-option-hint { color: var(--text-faint); font-size: 9.5px; margin-top: -4px; }
+.pqa-option-hint { margin: 0; color: var(--text-faint); font-size: 10.5px; }
 .pqa-optional { color: var(--text-faint); font-weight: 500; text-transform: none; letter-spacing: 0; }
 .pqa-add-question {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 10px;
+  padding: 13px;
   border: 1px dashed var(--card-border);
-  border-radius: 11px;
+  border-radius: 12px;
   background: transparent;
   color: var(--primary);
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
 }
 .pqa-add-question:hover { border-color: var(--primary); background: var(--tint-blue); }
 .pqa-ai-panel {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 14px;
-  align-items: center;
-  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 22px;
   border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--card-border));
-  border-radius: 14px;
+  border-radius: 18px;
   background:
     radial-gradient(120% 170% at 100% 0%, color-mix(in srgb, var(--secondary) 18%, transparent), transparent 60%),
     color-mix(in srgb, var(--primary) 7%, var(--card-bg));
 }
+.pqa-ai-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
 .pqa-ai-copy { min-width: 0; }
-.pqa-ai-copy strong { display: block; font-size: 12.5px; }
-.pqa-ai-copy p { margin: 3px 0 0; color: var(--text-muted); font-size: 10.5px; line-height: 1.4; }
-.pqa-ai-controls { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.pqa-ai-controls > input { width: 64px; min-height: 36px; }
-.pqa-ai-controls .btn { min-height: 36px; }
-.pqa-form-actions { border-top: 1px solid var(--divider); padding-top: 13px; }
-.pqa-toolbar { display: grid; grid-template-columns: minmax(170px, 1fr) 150px; gap: 8px; margin-bottom: 12px; }
+.pqa-ai-copy .pm-panel-kicker { display: inline-flex; align-items: center; gap: 6px; }
+.pqa-ai-copy p {
+  max-width: 760px;
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.pqa-ai-badge { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.pqa-ai-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.pqa-ai-instructions textarea {
+  min-height: 118px;
+  padding: 12px 14px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.pqa-field-hint { color: var(--text-faint); font-size: 10.5px; text-align: right; }
+.pqa-ai-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.pqa-type-toggle { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.pqa-type-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  background: var(--input-bg);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: .15s ease;
+}
+.pqa-type-btn:hover { color: var(--text-main); border-color: color-mix(in srgb, var(--primary) 40%, var(--card-border)); }
+.pqa-type-btn.is-active {
+  border-color: color-mix(in srgb, var(--primary) 52%, var(--card-border));
+  background: var(--tint-blue);
+  color: var(--primary);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 22%, transparent);
+}
+.pqa-ai-controls {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.pqa-ai-count input { min-height: 44px; font-size: 13.5px; }
+.pqa-ai-model .bnexus-models { width: 100%; min-width: 0 !important; gap: 5px; }
+.pqa-ai-model .ai-label { color: var(--text-muted); font-size: 10.5px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; }
+.pqa-ai-model .bnexus-models select { min-height: 44px; font-size: 13px; }
+.pqa-ai-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-top: 14px;
+  border-top: 1px solid color-mix(in srgb, var(--primary) 18%, var(--divider));
+}
+.pqa-ai-note {
+  flex: 1;
+  min-width: 220px;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.pqa-generate-btn { min-height: 44px; padding: 0 20px; gap: 8px; font-size: 13px; flex: 0 0 auto; }
+.pqa-form-actions { border-top: 1px solid var(--divider); padding-top: 16px; gap: 10px; }
+.pqa-actions-note { margin-left: auto; }
+.pqa-toolbar { display: grid; grid-template-columns: minmax(220px, 1fr) 170px; gap: 10px; margin-bottom: 14px; }
 .pqa-search {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 0 11px;
+  padding: 0 12px;
   border: 1px solid var(--card-border);
   border-radius: 10px;
   background: var(--input-bg);
   color: var(--text-faint);
 }
-.pqa-search input { flex: 1; min-width: 0; padding: 9px 0; border: 0; background: transparent; box-shadow: none; font-size: 12px; }
+.pqa-search input { flex: 1; min-width: 0; padding: 10px 0; border: 0; background: transparent; box-shadow: none; font-size: 12.5px; }
 .pqa-search input:focus { box-shadow: none; }
-.pqa-toolbar select { min-height: 38px; font-size: 12px; }
-.pqa-card-grid { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
-.pqa-quiz-card { gap: 11px; }
+.pqa-toolbar select { min-height: 42px; font-size: 12.5px; }
+.pqa-card-grid { grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); }
+.pqa-quiz-card { gap: 12px; }
 .pqa-tone-blue { --pm-tone: var(--primary); }
 .pqa-tone-green { --pm-tone: var(--success); }
 .pqa-tone-amber { --pm-tone: var(--amber); }
@@ -1389,7 +1543,9 @@
   }
   .pa-rail-submit { grid-column: 1 / -1; }
   .pa-navigator { grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)); }
-  .pqa-ai-panel { grid-template-columns: 1fr; }
+  .pqa-details-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pqa-ai-grid { grid-template-columns: 1fr; }
+  .pqa-ai-instructions textarea { min-height: 96px; }
 }
 @media (max-width: 820px) {
   .pa-builder > .pa-section-head { align-items: flex-start; }
@@ -1457,8 +1613,18 @@
   .pqa-toolbar { grid-template-columns: 1fr; }
   .pqa-attempt-summary { gap: 5px; }
   .pqa-attempt-summary strong { font-size: 16px; }
-  .pqa-ai-controls { width: 100%; }
-  .pqa-ai-controls .btn { width: 100%; justify-content: center; }
+  .pqa-editor { padding: 18px 16px; }
+  .pqa-editor-head { flex-direction: column; }
+  .pqa-editor-head-side { justify-content: flex-start; }
+  .pqa-details-grid { grid-template-columns: 1fr; }
+  .pqa-field-wide { grid-column: auto; }
+  .pqa-question { padding: 16px; }
+  .pqa-ai-panel { padding: 18px 16px; }
+  .pqa-ai-controls { grid-template-columns: 1fr; }
+  .pqa-ai-footer { flex-direction: column; align-items: stretch; }
+  .pqa-generate-btn { width: 100%; justify-content: center; }
+  .pqa-actions-note { margin-left: 0; }
+  .pqa-form-actions .btn { flex: 1 1 auto; justify-content: center; }
 }
 @media (max-width: 520px) {
   .pa-stat-grid { grid-template-columns: minmax(0, 1fr); }

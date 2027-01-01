@@ -206,6 +206,16 @@ router.post('/:id/generate', requireAdmin, authorsOnly, async (req, res) => {
     await quiz.save();
     res.json({ started: true, quizId: String(quiz._id) });
 
+    // Optional AI brief from the creation panel. The service trims and
+    // normalizes these (unknown types fall back to multiple choice), so pass
+    // them straight through instead of duplicating that policy here.
+    const instructions = typeof req.body?.instructions === 'string'
+      ? req.body.instructions.trim().slice(0, 500)
+      : '';
+    const questionTypes = Array.isArray(req.body?.questionTypes)
+      ? req.body.questionTypes.filter((t) => typeof t === 'string')
+      : ['mcq'];
+
     (async () => {
       try {
         const questions = await generatePracticeQuiz({
@@ -214,7 +224,9 @@ router.post('/:id/generate', requireAdmin, authorsOnly, async (req, res) => {
           difficulty: quiz.difficulty,
           count,
           gradeLevel: quiz.gradeLevel ? `Grade ${quiz.gradeLevel}` : '',
-          model
+          model,
+          instructions,
+          questionTypes
         });
         if (!questions.length) {
           quiz.aiGenerating = { generating: false, error: 'BnexusAI could not produce a usable quiz for that topic.' };

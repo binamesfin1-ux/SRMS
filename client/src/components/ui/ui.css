@@ -32,9 +32,11 @@
    bounding box, so a scrolling table with overflow clipping cannot cut it off. */
 .row-menu-list {
   position: fixed;
-  /* Menus are the topmost transient layer: they can open inside a table,
-     drawer or modal and must still paint above all of them. */
-  z-index: var(--ui-menu-z, 2000);
+  /* The menu also opts into the top layer via the popover API in JS; this
+     very high fallback z-index covers browsers without top-layer support. */
+  z-index: var(--ui-menu-z, 2147483000);
+  inset: auto;
+  margin: 0;
   box-sizing: border-box;
   min-width: 190px;
   max-width: calc(100vw - 16px);

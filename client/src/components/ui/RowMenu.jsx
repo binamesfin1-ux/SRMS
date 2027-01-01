@@ -33,6 +33,11 @@ export default function RowMenu({
   const triggerRef = useRef(null);
   const menuRef = useRef(null);
   const menuId = useId();
+  // Only mark the menu as a popover where the API exists. Older browsers and
+  // jsdom style `[popover]` as display:none until showPopover() is called, and
+  // a hidden menu would be unreachable if promotion silently failed.
+  const supportsPopover = typeof HTMLElement !== 'undefined'
+    && typeof HTMLElement.prototype.showPopover === 'function';
 
   const focusFirst = useCallback(() => {
     const first = menuRef.current?.querySelector('[role="menuitem"]:not([disabled])');
@@ -68,7 +73,16 @@ export default function RowMenu({
   }, [align]);
 
   useLayoutEffect(() => {
-    if (open) place();
+    if (!open) return;
+    // Put the menu in the browser's top layer when supported. Top-layer
+    // elements paint above every z-index and escape any backdrop-filter /
+    // transform / overflow ancestor, so a menu opened from a lower card can
+    // never end up underneath the next card or a sticky bar.
+    const menu = menuRef.current;
+    if (menu && typeof menu.showPopover === 'function') {
+      try { menu.showPopover(); } catch { /* already open */ }
+    }
+    place();
   }, [open, place]);
 
   // Move focus into the menu so keyboard users land on the first action rather
@@ -141,11 +155,18 @@ export default function RowMenu({
     options[next].focus();
   };
 
+  const actionable = items.filter(Boolean);
+  // A trigger that opens an empty panel is worse than no trigger at all: on
+  // shared lists (for example exams another teacher owns) every action can be
+  // permission-filtered out, leaving a blank ⋮ box.
+  if (!actionable.some((item) => !item.divider)) return null;
+
   const menu = (
     <div
       ref={menuRef}
       id={menuId}
       className={`row-menu-list row-menu-fixed row-menu-${align}`}
+      popover={supportsPopover ? 'manual' : undefined}
       role="menu"
       aria-label={title}
       onKeyDown={onMenuKeyDown}
@@ -153,7 +174,7 @@ export default function RowMenu({
         ? { top: pos.top, left: pos.left, maxHeight: 'calc(100vh - 16px)' }
         : { top: -9999, left: -9999 }}
     >
-      {items.filter(Boolean).map((item, i) => {
+      {actionable.map((item, i) => {
         if (item.divider) return <div key={`divider-${i}`} className="row-menu-divider" role="separator" />;
         const cls = `row-menu-item${item.danger ? ' danger' : ''}`;
         const content = (

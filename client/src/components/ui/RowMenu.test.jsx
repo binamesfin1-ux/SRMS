@@ -62,6 +62,21 @@ describe('RowMenu', () => {
     expect(screen.queryByRole('menu', { name: 'Exam actions' })).toBeNull();
   });
 
+  it('promotes the open menu into the top layer when the Popover API is available', () => {
+    const showPopover = vi.fn();
+    HTMLElement.prototype.showPopover = showPopover;
+    try {
+      renderMenu();
+      fireEvent.click(screen.getByRole('button', { name: 'Exam actions' }));
+      expect(showPopover).toHaveBeenCalledTimes(1);
+      const menu = document.querySelector('.row-menu-list');
+      expect(menu.getAttribute('popover')).toBe('manual');
+      expect(menu.textContent).toContain('Questions');
+    } finally {
+      delete HTMLElement.prototype.showPopover;
+    }
+  });
+
   it('closes after choosing an action and on Escape', () => {
     const { onClick } = renderMenu();
     const trigger = screen.getByRole('button', { name: 'Exam actions' });
@@ -75,6 +90,16 @@ describe('RowMenu', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('menu')).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it('renders no trigger when every action is filtered out', () => {
+    const { container } = render(
+      <MemoryRouter>
+        <RowMenu items={[false, null, undefined, { divider: true }]} />
+      </MemoryRouter>
+    );
+    expect(container.querySelector('.row-menu-trigger')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('closes on an outside click', () => {
