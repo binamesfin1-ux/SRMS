@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, within } from '@testing-library/react';
+import { render, screen, cleanup, within, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import TeacherDashboard from './Dashboard';
 import TeacherSchedule from './Schedule';
@@ -10,7 +10,10 @@ import TeacherAssignments from './Assignments';
 import api from '../../api';
 
 const mockAuth = vi.hoisted(() => ({
-  session: { role: 'homeroom_teacher', admin_id: 'teacher-1', full_name: 'Aisha Bekele', school_id: 'school-1' }
+  session: {
+    role: 'homeroom_teacher', admin_id: 'teacher-1', full_name: 'Aisha Bekele',
+    school_id: 'school-1', homeroom_grade: 11
+  }
 }));
 
 vi.mock('../../api', () => ({
@@ -111,6 +114,11 @@ function mockNetwork() {
             durationMinutes: 60, maxMarks: 100, semester: 1, includeInFinalMark: true,
             calculatorEnabled: false, status: 'pending', scheduledStart: '2026-11-20T08:00:00.000Z',
             createdBy: 'teacher-1', resultsReleasedAt: null
+          }, {
+            _id: 'exam-shared', title: 'Shared Mathematics Paper', subjectId: 'subj-1', gradeLevel: 11,
+            durationMinutes: 60, maxMarks: 100, semester: 1, includeInFinalMark: true,
+            calculatorEnabled: false, status: 'active', scheduledStart: null,
+            createdBy: 'director-1', resultsReleasedAt: null
           }]
         }
       });
@@ -202,6 +210,19 @@ describe('Teacher-only workspace pages', () => {
     expect(within(card).getByText('Results: Hidden')).toBeTruthy();
     expect(screen.getByRole('button', { name: /new exam/i })).toBeTruthy();
     expect(api.get).toHaveBeenCalledWith('/admin/exams');
+  });
+
+  it('keeps release actions on a shared exam the homeroom teacher can release', async () => {
+    renderPage(<TeacherExams />);
+    expect(await screen.findByRole('heading', { name: 'My exams' })).toBeTruthy();
+
+    const card = screen.getByText('Shared Mathematics Paper').closest('article');
+    const trigger = within(card).getByRole('button', { name: 'More exam actions' });
+    fireEvent.click(trigger);
+
+    expect(await screen.findByRole('menuitem', { name: 'Release results now' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /Schedule or hide results/ })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Edit exam' })).toBeNull();
   });
 
   it('shows only the teacher own assignments and opens grading', async () => {

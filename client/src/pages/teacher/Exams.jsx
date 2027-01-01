@@ -176,6 +176,21 @@ export default function TeacherExams() {
 
   const canManage = canAuthorExams(subjects.length);
   const subjectName = (id) => subjects.find((row) => String(row._id) === String(id))?.name || 'No subject';
+  // Mirrors PUT /admin/exams/:id/results-release. A shared paper created by
+  // another teacher is still visible here when it belongs to this teacher's
+  // assigned subject or homeroom grade, and the release actions must remain
+  // available for it instead of leaving an empty actions menu.
+  const canReleaseExam = (exam) => {
+    if (session?.role === 'admin' || session?.role === 'director') return true;
+    if (String(exam.createdBy) === String(session?.admin_id)) return true;
+    if (session?.role === 'subject_teacher' && exam.subjectId) {
+      return subjects.some((subject) => String(subject._id) === String(exam.subjectId));
+    }
+    if (session?.role === 'homeroom_teacher') {
+      return Number(session?.homeroom_grade) === Number(exam.gradeLevel);
+    }
+    return false;
+  };
 
   const openCreate = () => {
     setEditingId(null);
@@ -437,7 +452,7 @@ export default function TeacherExams() {
               subjects={subjects}
               base={base}
               canManage={canManage && String(exam.createdBy) === String(session?.admin_id)}
-              canRelease={(session?.role === 'admin' || session?.role === 'director') ? true : String(exam.createdBy) === String(session?.admin_id)}
+              canRelease={canReleaseExam(exam)}
               acting={acting}
               onEdit={openEdit}
               onDelete={removeExam}
