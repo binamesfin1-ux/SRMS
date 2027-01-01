@@ -33,14 +33,31 @@ function workspaceScope() {
   const seg = typeof window !== 'undefined' ? (window.location.pathname.split('/')[1] || '') : '';
   return seg === 'academics' || seg === 'registrar' ? seg : '';
 }
-
+//edited block to
 api.interceptors.request.use((config) => {
+  // Attach the saved login token to API requests.
+  if (typeof window !== 'undefined') {
+    const token = localStorage.getItem('token');
+
+    if (token) {
+      config.headers = config.headers || {};
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+  }
+
+  // Preserve existing workspace-scoping functionality.
   const scope = workspaceScope();
-  if (scope) config.headers['X-Workspace'] = scope;
-  else if (config.headers) delete config.headers['X-Workspace'];
+
+  if (scope) {
+    config.headers['X-Workspace'] = scope;
+  } else if (config.headers) {
+    delete config.headers['X-Workspace'];
+  }
+
   return config;
 });
 
+//here
 api.interceptors.response.use(
   (res) => res,
   (err) => {
