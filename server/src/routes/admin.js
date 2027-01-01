@@ -13,6 +13,7 @@ const {
   PlatformAnnouncement, SchoolAISetting
 } = require('../models');
 const { requireAdmin, requirePermission, requireDirector, isDirector, isRegistrar, isAcademic, isHomeroomTeacher, isSubjectTeacher } = require('../middleware/auth');
+const { canManageExam } = require('../middleware/examAuthor');
 const { PERMISSIONS } = require('../auth/permissions');
 const {
   catalogueForClient, capabilityFor, isRestrictedPermission,
@@ -3819,8 +3820,8 @@ router.get('/exams', requireAdmin, academicDataOnly, async (req, res) => {
 
 // Reading an exam's paper is broader than editing it: the creator, the director
 // and the academic coordinator can all inspect any exam in the school, and a
-// teacher can inspect a paper for a subject assigned to them. Writes stay with
-// the creator (see the examAuthorOnly + createdBy checks below).
+// teacher can inspect a paper for a subject assigned to them. Writes belong to
+// the creator and to teachers assigned to that subject (canManageExam).
 async function canViewExam(session, exam) {
   if (!session || !exam) return false;
   if (isDirector(session) || isAcademic(session) || session.higherExamCreator === true) return true;
@@ -3834,13 +3835,6 @@ async function canViewExam(session, exam) {
     subjectId: exam.subjectId
   });
   return !!assigned;
-}
-
-// Mutating an exam (metadata, questions, AI generation) belongs to the account
-// that created it. Directors and academics oversee exams, they do not edit them.
-function isExamCreator(session, exam) {
-  return !!session && !!exam && !!exam.createdBy
-    && String(exam.createdBy) === String(session.admin_id);
 }
 
 // ---------- Exam calculator ----------
@@ -4043,8 +4037,8 @@ router.put('/exams/:id', requireAdmin, examAuthorOnly, async (req, res) => {
   try {
     const exam = await Exam.findOne({ _id: req.params.id, schoolId: req.session.school_id });
     if (!exam) return res.status(404).json({ error: 'Not found' });
-    if (!isExamCreator(req.session, exam)) {
-      return res.status(403).json({ error: 'Only the exam creator can edit this exam.' });
+    if (!(await canManageExam(req.session, exam))) {
+      return res.status(403).json({ error: 'Only the exam creator or a teacher assigned to this subject can edit this exam.' });
     }
     const { title, durationMinutes, status, maxMarks, subjectId, semester } = req.body;
     // Parse the schedule up front so a typo is reported as a 400 rather than
@@ -4180,8 +4174,8 @@ router.delete('/exams/:id', requireAdmin, examAuthorOnly, async (req, res) => {
   try {
     const exam = await Exam.findOne({ _id: req.params.id, schoolId: req.session.school_id });
     if (!exam) return res.status(404).json({ error: 'Not found' });
-    if (!isExamCreator(req.session, exam)) {
-      return res.status(403).json({ error: 'Only the exam creator can edit this exam.' });
+    if (!(await canManageExam(req.session, exam))) {
+      return res.status(403).json({ error: 'Only the exam creator or a teacher assigned to this subject can edit this exam.' });
     }
     await ExamQuestion.deleteMany({ examId: exam._id });
     await Exam.deleteOne({ _id: exam._id });
@@ -4215,8 +4209,8 @@ router.post('/exams/:id/questions', requireAdmin, examAuthorOnly, async (req, re
   try {
     const exam = await Exam.findOne({ _id: req.params.id, schoolId: req.session.school_id });
     if (!exam) return res.status(404).json({ error: 'Not found' });
-    if (!isExamCreator(req.session, exam)) {
-      return res.status(403).json({ error: 'Only the exam creator can edit this exam.' });
+    if (!(await canManageExam(req.session, exam))) {
+      return res.status(403).json({ error: 'Only the exam creator or a teacher assigned to this subject can edit this exam.' });
     }
     const { questionText, questionType, options, correctAnswer, points } = req.body;
     const q = await ExamQuestion.create({
@@ -4241,10 +4235,11 @@ router.put('/questions/:qid', requireAdmin, examAuthorOnly, async (req, res) => 
   if (!q) return res.status(404).json({ error: 'Not found' });
   const exam = await Exam.findOne({ _id: q.examId, schoolId: req.session.school_id });
   if (!exam) return res.status(404).json({ error: 'Not found' });
-  // Same authorship rule as the GET/POST siblings: only the paper's creator may
-  // change its questions. Directors and academics review read-only.
-  if (!isExamCreator(req.session, exam)) {
-    return res.status(403).json({ error: 'Only the exam creator can edit this exam.' });
+  // Same authorship rule as the GET/POST siblings: the paper's creator or a
+  // teacher assigned to its subject may change its questions. Directors and
+  // academics review read-only.
+  if (!(await canManageExam(req.session, exam))) {
+    return res.status(403).json({ error: 'Only the exam creator or a teacher assigned to this subject can edit this exam.' });
   }
   // Copy rather than spread req.body: an id or examId in the payload must not be
   // able to move the question to a different exam or overwrite its own id.
@@ -4263,8 +4258,8 @@ router.delete('/questions/:qid', requireAdmin, examAuthorOnly, async (req, res) 
   if (!q) return res.status(404).json({ error: 'Not found' });
   const exam = await Exam.findOne({ _id: q.examId, schoolId: req.session.school_id });
   if (!exam) return res.status(404).json({ error: 'Not found' });
-  if (!isExamCreator(req.session, exam)) {
-    return res.status(403).json({ error: 'Only the exam creator can edit this exam.' });
+  if (!(await canManageExam(req.session, exam))) {
+    return res.status(403).json({ error: 'Only the exam creator or a teacher assigned to this subject can edit this exam.' });
   }
   await ExamQuestion.deleteOne({ _id: q._id });
   res.json({ ok: true });
@@ -4497,8 +4492,8 @@ router.post('/exams/:id/questions/from-bank', requireAdmin, examAuthorOnly, asyn
   try {
     const exam = await Exam.findOne({ _id: req.params.id, schoolId: req.session.school_id });
     if (!exam) return res.status(404).json({ error: 'Not found' });
-    if (!isExamCreator(req.session, exam)) {
-      return res.status(403).json({ error: 'Only the exam creator can edit this exam.' });
+    if (!(await canManageExam(req.session, exam))) {
+      return res.status(403).json({ error: 'Only the exam creator or a teacher assigned to this subject can edit this exam.' });
     }
     const ids = Array.isArray(req.body.questionIds) ? req.body.questionIds : [];
     if (ids.length === 0) return res.status(400).json({ error: 'Select at least one question.' });
@@ -4549,8 +4544,8 @@ router.post('/exams/:id/questions/:qid/to-bank', requireAdmin, examAuthorOnly, a
   try {
     const exam = await Exam.findOne({ _id: req.params.id, schoolId: req.session.school_id });
     if (!exam) return res.status(404).json({ error: 'Not found' });
-    if (!isExamCreator(req.session, exam)) {
-      return res.status(403).json({ error: 'Only the exam creator can edit this exam.' });
+    if (!(await canManageExam(req.session, exam))) {
+      return res.status(403).json({ error: 'Only the exam creator or a teacher assigned to this subject can edit this exam.' });
     }
     const question = await ExamQuestion.findOne({ _id: req.params.qid, examId: exam._id });
     if (!question) return res.status(404).json({ error: 'Not found' });

@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { Exam, ExamQuestion, Subject } = require('../models');
 const { requireAdmin, requirePermission } = require('../middleware/auth');
-const { examAuthorOnly } = require('../middleware/examAuthor');
+const { examAuthorOnly, canManageExam } = require('../middleware/examAuthor');
 const { requirePremium } = require('../services/premium');
 const { PERMISSIONS } = require('../auth/permissions');
 const { generateMCQQuestions, ollamaHealthCheck, publicHealthMessage, getUserPreferredModel } = require('../services/ai');
@@ -53,11 +53,11 @@ router.post('/:examId/generate-questions', requireAdmin, requirePremium, examAut
   try {
     const exam = await Exam.findOne({ _id: examId, schoolId: req.session.school_id });
     if (!exam) return res.status(404).json({ error: 'Exam not found' });
-    // Generating writes questions onto the paper, so only its creator may ask
-    // for a batch. Directors, academics and other teachers may read the paper
-    // but never author into it.
-    if (!exam.createdBy || String(exam.createdBy) !== String(req.session.admin_id)) {
-      return res.status(403).json({ error: 'Only the exam creator can generate questions for this exam.' });
+    // Generating writes questions onto the paper, so only someone who may
+    // manage this exam (its creator or a teacher assigned to its subject) can
+    // ask for a batch. Directors, academics and other teachers stay read-only.
+    if (!(await canManageExam(req.session, exam))) {
+      return res.status(403).json({ error: 'Only the exam creator or a teacher assigned to this subject can generate questions for this exam.' });
     }
     if (exam.aiGenerating && exam.aiGenerating.generating) {
       return res.status(409).json({ error: 'Question generation is already in progress.' });
@@ -212,8 +212,8 @@ router.post(
     try {
       const exam = await Exam.findOne({ _id: examId, schoolId: req.session.school_id });
       if (!exam) return res.status(404).json({ error: 'Exam not found' });
-      if (!exam.createdBy || String(exam.createdBy) !== String(req.session.admin_id)) {
-        return res.status(403).json({ error: 'Only the exam creator can stop generation for this exam.' });
+      if (!(await canManageExam(req.session, exam))) {
+        return res.status(403).json({ error: 'Only the exam creator or a teacher assigned to this subject can stop generation for this exam.' });
       }
       const state = exam.aiGenerating || {};
       if (!state.generating) {

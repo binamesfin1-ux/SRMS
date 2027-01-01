@@ -212,7 +212,7 @@ describe('Teacher-only workspace pages', () => {
     expect(api.get).toHaveBeenCalledWith('/admin/exams');
   });
 
-  it('keeps release actions on a shared exam the homeroom teacher can release', async () => {
+  it('shows the full action menu on a shared exam for its subject teacher', async () => {
     renderPage(<TeacherExams />);
     expect(await screen.findByRole('heading', { name: 'My exams' })).toBeTruthy();
 
@@ -222,7 +222,9 @@ describe('Teacher-only workspace pages', () => {
 
     expect(await screen.findByRole('menuitem', { name: 'Release results now' })).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: /Schedule or hide results/ })).toBeTruthy();
-    expect(screen.queryByRole('menuitem', { name: 'Edit exam' })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: 'Close exam' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Edit exam' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Delete exam' })).toBeTruthy();
   });
 
   it('shows only the teacher own assignments and opens grading', async () => {

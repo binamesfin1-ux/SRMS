@@ -10,7 +10,7 @@ import '../pages.css';
 
 export default function ExamQuestions() {
   const { examId } = useParams();
-  const { canAuthorExams, userId } = useRoleFlags();
+  const { canAuthorExams, higherExamCreator, userId } = useRoleFlags();
   const [exam, setExam] = useState(null);
   const [questions, setQuestions] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -39,12 +39,15 @@ export default function ExamQuestions() {
   // screen on a small display.
   const [tab, setTab] = useState('questions');
 
-  // Who may author here, mirroring the server: the creator of this exam, who
-  // must also be a teacher with a subject assigned (or a flagged higher exam
-  // creator). Directors, academics and other teachers read the paper only.
+  // Who may author here, mirroring the server's canManageExam: the creator, a
+  // flagged higher exam creator, or a teacher assigned to this exam's subject.
+  // Directors, academics and teachers of other subjects read the paper only.
   const isCreator = !!exam?.createdBy && !!userId
     && String(exam.createdBy) === String(userId);
-  const canManage = canAuthorExams(mySubjects.length) && isCreator;
+  const teachesSubject = Boolean(exam?.subjectId)
+    && mySubjects.some((subject) => String(subject._id) === String(exam.subjectId));
+  const canManage = canAuthorExams(mySubjects.length)
+    && (isCreator || higherExamCreator || teachesSubject);
 
   const fetchData = () => {
     api.get(`/admin/exams/${examId}/questions`).then(res => {
@@ -349,7 +352,7 @@ export default function ExamQuestions() {
       {!canManage ? (
         <div className="glass panel mb-4" style={{ borderColor: 'var(--accent)' }}>
           <div className="text-muted" style={{ fontSize: 13 }}>
-            You're viewing these questions read-only. Only the exam's creator can add, edit, or delete questions.
+            You're viewing these questions read-only. Only the exam's creator or a teacher assigned to its subject can add, edit, or delete questions.
           </div>
         </div>
       ) : null}

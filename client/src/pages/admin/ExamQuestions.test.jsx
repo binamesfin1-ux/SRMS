@@ -14,6 +14,7 @@ vi.mock('react-router-dom', () => ({
 
 const roleState = vi.hoisted(() => ({
   canAuthorExams: () => true,
+  higherExamCreator: false,
   userId: 'teacher-1'
 }));
 
@@ -61,6 +62,7 @@ function mockApi({ post } = {}) {
 beforeEach(() => {
   vi.clearAllMocks();
   roleState.canAuthorExams = () => true;
+  roleState.higherExamCreator = false;
   roleState.userId = 'teacher-1';
   generationStatus = { aiGenerating: { generating: false }, totalQuestions: 0 };
   aiServiceStatus = {
@@ -233,6 +235,8 @@ describe('ExamQuestions generation controls', () => {
 
   it('is read-only for staff who did not create the exam', async () => {
     roleState.userId = 'academic-1';
+    // Academic coordinators can read every paper but cannot author one.
+    roleState.canAuthorExams = () => false;
     mockApi();
     render(<ExamQuestions />);
 
@@ -240,4 +244,15 @@ describe('ExamQuestions generation controls', () => {
     expect(screen.queryByRole('button', { name: /Add Question/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /AI Generate/i })).toBeNull();
   });
+
+  it('allows a subject teacher to manage a shared exam they did not create', async () => {
+    roleState.userId = 'teacher-2';
+    mockApi();
+
+    render(<ExamQuestions />);
+
+    expect(await screen.findByRole('button', { name: /\+ Add Question/i })).toBeTruthy();
+    expect(screen.queryByText(/viewing these questions read-only/i)).toBeNull();
+  });
+
 });

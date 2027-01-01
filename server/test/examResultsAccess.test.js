@@ -1,8 +1,9 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const bcrypt = require('bcryptjs');
 const { startServer, closeServer, request, login } = require('./helpers');
 const {
-  Exam, ExamQuestion, ExamSession, ExamAnswer, Subject, TeacherAssignment
+  Admin, Exam, ExamQuestion, ExamSession, ExamAnswer, Subject, TeacherAssignment
 } = require('../src/models');
 const { passMarkFor } = require('../src/services/passMark');
 
@@ -205,4 +206,62 @@ test('only the creator may edit the exam or its questions', async () => {
   assert.equal(creatorQuestion.status, 200, JSON.stringify(creatorQuestion.data));
   const storedQuestion = await ExamQuestion.findById(question._id).lean();
   assert.equal(storedQuestion.questionText, 'What is the SI unit of force?');
+});
+
+
+test('a teacher assigned to the exam subject can manage a shared exam; an unrelated teacher cannot', async () => {
+  const passwordHash = await bcrypt.hash('teacher123', 10);
+  const coTeacher = await Admin.create({
+    schoolId: ctx.seeded.schoolId, username: 'coteacher', fullName: 'Co Teacher',
+    passwordHash, role: 'subject_teacher'
+  });
+  const otherTeacher = await Admin.create({
+    schoolId: ctx.seeded.schoolId, username: 'otherteacher', fullName: 'Other Teacher',
+    passwordHash, role: 'subject_teacher'
+  });
+  await TeacherAssignment.create({
+    schoolId: ctx.seeded.schoolId, adminId: coTeacher._id,
+    assignmentType: 'subject', subjectId: subject._id, gradeLevel: 11
+  });
+  const otherSubject = await Subject.create({
+    schoolId: ctx.seeded.schoolId, name: 'Unrelated Access Subject', gradeLevel: 11
+  });
+  await TeacherAssignment.create({
+    schoolId: ctx.seeded.schoolId, adminId: otherTeacher._id,
+    assignmentType: 'subject', subjectId: otherSubject._id, gradeLevel: 11
+  });
+
+  const coLogin = await request('POST', '/api/auth/login', {
+    body: { schoolId: ctx.seeded.schoolId, username: 'coteacher', password: 'teacher123' }
+  });
+  const otherLogin = await request('POST', '/api/auth/login', {
+    body: { schoolId: ctx.seeded.schoolId, username: 'otherteacher', password: 'teacher123' }
+  });
+  assert.equal(coLogin.status, 200, JSON.stringify(coLogin.data));
+  assert.equal(otherLogin.status, 200, JSON.stringify(otherLogin.data));
+
+  const coEdit = await request('PUT', `/api/admin/exams/${exam._id}`, {
+    cookie: coLogin.cookie,
+    body: { title: 'Shared exam managed by subject teacher' }
+  });
+  assert.equal(coEdit.status, 200, JSON.stringify(coEdit.data));
+  assert.equal(coEdit.data.exam.title, 'Shared exam managed by subject teacher');
+
+  const coAdd = await request('POST', `/api/admin/exams/${exam._id}/questions`, {
+    cookie: coLogin.cookie,
+    body: { questionText: 'Shared question', questionType: 'text', correctAnswer: 'ok', points: 1 }
+  });
+  assert.equal(coAdd.status, 200, JSON.stringify(coAdd.data));
+
+  const otherEdit = await request('PUT', `/api/admin/exams/${exam._id}`, {
+    cookie: otherLogin.cookie,
+    body: { title: 'Should not save' }
+  });
+  assert.equal(otherEdit.status, 403, JSON.stringify(otherEdit.data));
+
+  const otherAdd = await request('POST', `/api/admin/exams/${exam._id}/questions`, {
+    cookie: otherLogin.cookie,
+    body: { questionText: 'Blocked', questionType: 'text', correctAnswer: 'x' }
+  });
+  assert.equal(otherAdd.status, 403, JSON.stringify(otherAdd.data));
 });

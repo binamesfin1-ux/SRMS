@@ -29,4 +29,26 @@ function examAuthorOnly(req, res, next) {
   return res.status(403).json({ error: 'Only teachers with assigned subjects (or a higher exam creator) can create exams.' });
 }
 
-module.exports = { examAuthorOnly };
+// Who may change an existing exam and its questions. The creator always can.
+// A teacher assigned to the exam's subject can as well: those papers are shown
+// in their workspace (GET /admin/exams filters by createdBy or subject), so the
+// action menu on every visible card must correspond to real permissions.
+// Directors and the academic coordinator stay read-only unless they created the
+// paper themselves (or carry the higher-exam-creator flag).
+async function canManageExam(session, exam) {
+  if (!session || !exam) return false;
+  if (String(exam.createdBy) === String(session.admin_id)) return true;
+  if (session.higherExamCreator === true) return true;
+  const role = session.liveRole || session.role;
+  if (role !== 'homeroom_teacher' && role !== 'subject_teacher') return false;
+  if (!exam.subjectId) return false;
+  const { TeacherAssignment } = require('../models');
+  return !!(await TeacherAssignment.exists({
+    schoolId: session.school_id,
+    adminId: session.admin_id,
+    assignmentType: 'subject',
+    subjectId: exam.subjectId
+  }));
+}
+
+module.exports = { examAuthorOnly, canManageExam };

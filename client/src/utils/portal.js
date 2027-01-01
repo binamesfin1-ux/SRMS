@@ -77,6 +77,7 @@ export function useRoleFlags() {
     viewAs,
     // Teachers: read the pages they are shown, edit only their own marks.
     isTeacher,
+    higherExamCreator: session?.higher_exam_creator === true,
     // Who may create and author exams, mirroring the server's `examAuthorOnly`:
     // a teacher with at least one subject assigned, or a flagged higher exam
     // creator (the district/regional exam account). Callers pass the number of

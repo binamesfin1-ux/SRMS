@@ -176,6 +176,18 @@ export default function TeacherExams() {
 
   const canManage = canAuthorExams(subjects.length);
   const subjectName = (id) => subjects.find((row) => String(row._id) === String(id))?.name || 'No subject';
+  // Mirrors the server's canManageExam: the creator, a flagged higher exam
+  // creator, or a teacher assigned to the exam's subject may manage the paper.
+  // Directors and academics stay read-only.
+  const canManageExam = (exam) => {
+    if (!canManage) return false;
+    if (String(exam.createdBy) === String(session?.admin_id)) return true;
+    if (session?.higher_exam_creator === true) return true;
+    const role = session?.role;
+    if (role !== 'homeroom_teacher' && role !== 'subject_teacher') return false;
+    return Boolean(exam.subjectId)
+      && subjects.some((subject) => String(subject._id) === String(exam.subjectId));
+  };
   // Mirrors PUT /admin/exams/:id/results-release. A shared paper created by
   // another teacher is still visible here when it belongs to this teacher's
   // assigned subject or homeroom grade, and the release actions must remain
@@ -451,7 +463,7 @@ export default function TeacherExams() {
               exam={exam}
               subjects={subjects}
               base={base}
-              canManage={canManage && String(exam.createdBy) === String(session?.admin_id)}
+              canManage={canManageExam(exam)}
               canRelease={canReleaseExam(exam)}
               acting={acting}
               onEdit={openEdit}
