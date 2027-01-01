@@ -35,17 +35,25 @@ function workspaceScope() {
 }
 //edited block to
 api.interceptors.request.use((config) => {
-  // Attach the saved login token to API requests.
-  if (typeof window !== 'undefined') {
-    const token = localStorage.getItem('token');
+  const token = localStorage.getItem('token');
 
-    if (token) {
-      config.headers = config.headers || {};
+  console.log('[AUTH DEBUG]', {
+    tokenExists: Boolean(token),
+    tokenLength: token ? token.length : 0,
+    requestURL: config.url,
+    interceptorExecuted: true
+  });
+
+  if (token) {
+    config.headers = config.headers || {};
+
+    if (typeof config.headers.set === 'function') {
+      config.headers.set('Authorization', `Bearer ${token}`);
+    } else {
       config.headers.Authorization = `Bearer ${token}`;
     }
   }
 
-  // Preserve existing workspace-scoping functionality.
   const scope = workspaceScope();
 
   if (scope) {
