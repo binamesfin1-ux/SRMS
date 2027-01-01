@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup, within } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import ExamOversight from './ExamOversight';
 import api from '../../../api';
+
+const roleState = vi.hoisted(() => ({
+  value: { base: '/academics', isDirector: false, isAcademic: true }
+}));
 
 vi.mock('../../../api', () => ({
   default: { get: vi.fn(), put: vi.fn(), post: vi.fn() },
@@ -23,11 +27,7 @@ vi.mock('../../../context/AuthContext', () => ({
 }));
 
 vi.mock('../../../utils/portal', () => ({
-  useRoleFlags: () => ({
-    base: '/academics',
-    isDirector: false,
-    isAcademic: true
-  })
+  useRoleFlags: () => roleState.value
 }));
 
 const examRow = {
@@ -60,6 +60,7 @@ const oldExamRow = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  roleState.value = { base: '/academics', isDirector: false, isAcademic: true };
   api.get.mockImplementation((url) => {
     if (url === '/exam-oversight/overview') {
       return Promise.resolve({
@@ -318,5 +319,76 @@ describe('ExamOversight panels', () => {
     fireEvent.click(screen.getByRole('button', { name: /Print Class Sheet/i }));
     expect(printSpy).toHaveBeenCalledTimes(1);
     printSpy.mockRestore();
+  });
+
+  it('filters exams from the search field and exposes row actions in the three-dot menu', async () => {
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /All Exams/i }));
+    const search = await screen.findByLabelText('Search exams');
+    fireEvent.change(search, { target: { value: 'Physics' } });
+
+    await waitFor(() => {
+      expect(api.get).toHaveBeenCalledWith('/exam-oversight/exams', expect.objectContaining({
+        params: expect.objectContaining({ q: 'Physics', page: 1 })
+      }));
+    });
+
+    const triggers = screen.getAllByRole('button', { name: 'Exam actions' });
+    fireEvent.click(triggers[0]);
+    const menu = await screen.findByRole('menu', { name: 'Exam actions' });
+    expect(within(menu).getByRole('menuitem', { name: /View details/i })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: /Open questions/i }).getAttribute('href'))
+      .toBe('/academics/exam-questions/exam-1');
+    expect(within(menu).getByRole('menuitem', { name: /View results/i }).getAttribute('href'))
+      .toBe('/academics/exam-results/exam-1');
+    expect(within(menu).getByRole('menuitem', { name: /Live monitor/i })).toBeTruthy();
+  });
+
+  it('filters the publication list by status and supports publication controls for directors', async () => {
+    roleState.value = { base: '/admin', isDirector: true, isAcademic: false };
+    api.put.mockResolvedValue({ data: {} });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Results & Publication/i }));
+    await screen.findByText('Awaiting release');
+
+    const publicationSelect = screen.getByLabelText('Filter by publication status');
+    fireEvent.change(publicationSelect, { target: { value: 'released' } });
+    expect(screen.getByText('No results match these filters')).toBeTruthy();
+    fireEvent.change(publicationSelect, { target: { value: 'awaiting' } });
+    expect(await screen.findByText('Awaiting release')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Result actions' }));
+    const menu = await screen.findByRole('menu', { name: 'Result actions' });
+    expect(within(menu).getByRole('menuitem', { name: /Schedule release/i })).toBeTruthy();
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /Release results now/i }));
+
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledWith(
+        '/admin/exams/exam-1/results-release',
+        expect.objectContaining({ releaseDate: expect.any(String) })
+      );
+    });
+  });
+
+  it('navigates calendar months and searches insights', async () => {
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Calendar/i }));
+    await screen.findByText('Exam Calendar');
+    const callsBefore = api.get.mock.calls.filter(([url]) => url === '/exam-oversight/calendar').length;
+    fireEvent.click(screen.getByRole('button', { name: 'Next month' }));
+    await waitFor(() => {
+      const calls = api.get.mock.calls.filter(([url]) => url === '/exam-oversight/calendar');
+      expect(calls.length).toBeGreaterThan(callsBefore);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Assessment Insights/i }));
+    const search = await screen.findByLabelText('Search assessment insights');
+    fireEvent.change(search, { target: { value: 'Chemistry' } });
+    expect(await screen.findByText('No assessment data available')).toBeTruthy();
+    fireEvent.change(search, { target: { value: 'Physics' } });
+    expect(await screen.findByText('73.5%')).toBeTruthy();
   });
 });
