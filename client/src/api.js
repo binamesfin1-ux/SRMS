@@ -34,34 +34,8 @@ function workspaceScope() {
   return seg === 'academics' || seg === 'registrar' ? seg : '';
 }
 //edited block to
-api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('token');
-
-  console.log('[AUTH DEBUG]', {
-    tokenExists: Boolean(token),
-    tokenLength: token ? token.length : 0,
-    requestURL: config.url,
-    interceptorExecuted: true
-  });
-
-  if (token) {
-    config.headers = config.headers || {};
-
-    if (typeof config.headers.set === 'function') {
-      config.headers.set('Authorization', `Bearer ${token}`);
-    } else {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
-  }
-
-  const scope = workspaceScope();
-
-  if (scope) {
-    config.headers['X-Workspace'] = scope;
-  } else if (config.headers) {
-    delete config.headers['X-Workspace'];
-  }
-
+  if (scope) config.headers['X-Workspace'] = scope;
+  else if (config.headers) delete config.headers['X-Workspace'];
   return config;
 });
 
